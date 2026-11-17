@@ -27,8 +27,9 @@ bash ./algotrader.sh start
 bash ./algotrader.sh reconnect
 ```
 
-Keep the extracted launcher folder. After an upgrade you can use it to manage
-the newly installed version.
+Keep running these commands from the folder where you extracted the launcher.
+A v0.0.2 or newer launcher uses the currently installed version, even if the
+launcher's folder name contains an older version number.
 
 `stop` preserves volumes. Services resume when Docker restarts unless explicitly
 stopped. `reconnect` can change access permissions or application credentials, but
@@ -84,12 +85,21 @@ and available versions. Confirm to download the release ZIP, verify its checksum
 and upgrade your installation. To include prereleases such as alpha builds in the
 search, add `--prerelease` on macOS or Linux, or `-Prerelease` on Windows.
 
-**Upgrading from v0.0.1?** Download and extract a newer installer ZIP that
-includes this guide, available from [GitHub Releases](https://github.com/s-stolz/algotrader/releases).
-From the **new** folder run `bash ./algotrader.sh upgrade --from-bundle` or
-`powershell -ExecutionPolicy Bypass -File .\algotrader.ps1 upgrade -FromBundle`,
-using the directory of your existing installation. Keep the new launcher folder.
-For subsequent updates, use the regular `upgrade` command above.
+### One-time launcher update for v0.0.1
+
+Download the newer installer ZIP from [GitHub Releases](https://github.com/s-stolz/algotrader/releases/latest).
+Copy **all its extracted contents** into your original launcher folder, alongside
+the old `algotrader.sh` and `algotrader.ps1`. Replace the existing bundle files
+when prompted.
+
+If the installed version is still v0.0.1, run
+`bash ./algotrader.sh upgrade --from-bundle` from that folder, or
+`powershell -ExecutionPolicy Bypass -File .\algotrader.ps1 upgrade -FromBundle`
+on Windows. Include the same installation directory option you used for setup.
+
+If you already upgraded from a different folder, you only need to copy those
+bundle files back into your original launcher folder and run `status` there.
+Use plain `upgrade` from that folder for future releases.
 
 ### What happens to my data?
 

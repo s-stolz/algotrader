@@ -25,7 +25,8 @@ will not work. You do not need an account ID or access token in advance.
 ## 2. Download the installer
 
 From [GitHub Releases](https://github.com/s-stolz/algotrader/releases/latest),
-download **`algotrader-VERSION.zip`** and extract the whole ZIP.
+download **`algotrader-VERSION.zip`**. Extract its contents into a folder you
+plan to keep, for example `Documents/AlgoTrader`. This is your launcher folder.
 The same installer supports macOS, Linux, and Windows; Docker selects the image
 for your computer. Downloads require internet access but no GitHub login.
 
@@ -79,13 +80,14 @@ bash ./algotrader.sh stop
 bash ./algotrader.sh start
 ```
 
-Stopping preserves your data. Keep the extracted folder for future commands. If
-you chose a custom installation directory, supply it for later commands too.
+Stopping preserves your data. If you chose a custom installation directory,
+supply it for later commands too.
 
 To check for the latest stable version, run `bash ./algotrader.sh upgrade`
 on macOS or Linux, or
 `powershell -ExecutionPolicy Bypass -File .\algotrader.ps1 upgrade` on Windows.
-The launcher shows the installed and available versions and asks before upgrading.
+Starting with v0.0.2, the launcher downloads future updates when you confirm.
+Keep using the same commands from the same folder after each upgrade.
 See the [upgrade guide](docs/operations.md#upgrade) for alpha releases and the
 one-time download for v0.0.1.
 
