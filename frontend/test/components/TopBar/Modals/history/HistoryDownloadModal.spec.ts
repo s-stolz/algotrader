@@ -1,3 +1,4 @@
+import { NProgress } from 'naive-ui';
 import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -88,5 +89,54 @@ it.each(['queued', 'downloading'] as const)(
     expect(changeHistoryDownload).not.toHaveBeenCalled();
     wrapper.unmount();
     expect(changeHistoryDownload).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  { candle_count: 100, start_ms: null, percentage: 25 },
+  { candle_count: null, start_ms: 0, percentage: 50 },
+])(
+  'shows stored coverage and request progress, then closes on Done',
+  async ({ candle_count, start_ms, percentage }) => {
+    vi.mocked(fetchMarketCoverage).mockResolvedValue({
+      market_id: 7,
+      candle_count: 1025,
+      oldest_timestamp_ms: 120000,
+      latest_timestamp_ms: 180000,
+    });
+    vi.mocked(fetchHistoryDownloads).mockResolvedValue([
+      {
+        id: 'last',
+        market_id: 7,
+        status: 'completed',
+        candle_count,
+        start_ms,
+        end_exclusive_ms: 240000,
+        cursor_ms: 120000,
+        inserted_count: 25,
+        fetched_count: 30,
+        revision: 4,
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:02:00Z',
+        failure_reason: null,
+        availability_reason: 'Reached available history',
+      },
+    ]);
+    const wrapper = mount(HistoryDownloadModal, { props: { market } });
+    await flushPromises();
+    expect(wrapper.get('.stored-count').text()).toContain(
+      (1025).toLocaleString(),
+    );
+    expect(wrapper.getComponent(NProgress).props('percentage')).toBe(
+      percentage,
+    );
+    expect(wrapper.text()).toContain('Reached available history');
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === 'Done')!
+      .trigger('click');
+    expect(useModalStore().activeModal).toBeNull();
+    expect(wrapper.find('.modal').exists()).toBe(false);
+    wrapper.unmount();
   },
 );

@@ -11,65 +11,66 @@
         label="Loading stored history"
       />
       <template v-else>
-        <dl
-          v-if="coverage?.candle_count"
-          class="coverage"
+        <div
+          v-if="coverage"
+          class="stored-count"
+          ><span>Stored M1 candles</span
+          ><strong>{{ coverage.candle_count.toLocaleString() }}</strong></div
         >
-          <dt>Oldest candle</dt
-          ><dd>{{ timestamp(coverage.oldest_timestamp_ms) }}</dd>
-          <dt>Latest candle</dt
-          ><dd>{{ timestamp(coverage.latest_timestamp_ms) }}</dd>
-          <dt>Stored M1 candles</dt
-          ><dd>{{ coverage.candle_count.toLocaleString() }}</dd>
-        </dl>
-        <p v-else>No candles stored.</p>
-        <p class="hint"
-          >Extend history before the oldest stored candle. Stored dates do not
-          guarantee gap-free data.</p
-        >
-        <template v-if="!active">
-          <label>Download by</label>
-          <BaseSelect
+        <template v-if="requestVisible">
+          <n-radio-group
             v-model:value="mode"
             aria-label="Download by"
-            :options="requestOptions"
-          />
-          <template v-if="mode === 'date'">
-            <label for="history-start-date">Back to date (UTC)</label>
-            <n-input
-              id="history-start-date"
-              v-model:value="startDate"
-              type="text"
-              placeholder="YYYY-MM-DD"
-              aria-label="Back to date (UTC)"
-            />
-          </template>
-          <template v-else>
-            <label>Additional one-minute candles</label>
+          >
+            <n-radio-button value="count">Candle count</n-radio-button>
+            <n-radio-button value="date">Start date</n-radio-button>
+          </n-radio-group>
+          <label v-if="mode === 'count'"
+            >Additional M1 candles
             <n-input-number
               v-model:value="candleCount"
               :min="1"
               :max="1000000"
               :precision="0"
-              aria-label="Additional one-minute candles"
+              aria-label="Additional M1 candles"
             />
-          </template>
+          </label>
+          <label v-else
+            >Back to date (UTC)
+            <BaseDatePicker
+              type="date"
+              :formatted-value="startDate || null"
+              value-format="yyyy-MM-dd"
+              format="yyyy-MM-dd"
+              :is-date-disabled="dateDisabled"
+              aria-label="Back to date (UTC)"
+              @update:formatted-value="startDate = $event ?? ''"
+            />
+          </label>
         </template>
         <section
-          v-if="current"
+          v-else-if="current"
           class="download-status"
           aria-label="Download status"
         >
-          <strong>{{ statusLabels[current.status] }}</strong>
-          <span
-            >{{ current.inserted_count.toLocaleString() }} one-minute candles
-            downloaded</span
-          >
+          <strong role="status">{{ statusLabels[current.status] }}</strong>
+          <n-progress
+            type="line"
+            :percentage="percentage"
+            :status="progressStatus"
+            :aria-label="
+              current.candle_count
+                ? 'Requested candles downloaded'
+                : 'Date range checked'
+            "
+          />
           <span v-if="current.candle_count"
-            >Requested {{ current.candle_count.toLocaleString() }} candles</span
+            >{{ current.inserted_count.toLocaleString() }} of
+            {{ current.candle_count.toLocaleString() }} candles downloaded</span
           >
-          <span v-if="current.status === 'downloading'"
-            >Checked back to {{ timestamp(current.cursor_ms) }}</span
+          <span v-else
+            >{{ current.inserted_count.toLocaleString() }} candles downloaded ·
+            Checked back to {{ timestamp(current.cursor_ms) }}</span
           >
           <span
             v-if="current.failure_reason"
@@ -80,23 +81,6 @@
             current.availability_reason
           }}</span>
           <span v-if="active && !connected">Live progress is unavailable.</span>
-          <n-button
-            v-if="active"
-            :loading="submitting"
-            :disabled="current.cancel_requested"
-            @click="change('cancel')"
-            >{{
-              current.cancel_requested ? 'Cancelling…' : 'Cancel download'
-            }}</n-button
-          >
-          <n-button
-            v-else-if="
-              current.status === 'failed' || current.status === 'cancelled'
-            "
-            :loading="submitting"
-            @click="change('retry')"
-            >Retry download</n-button
-          >
         </section>
       </template>
       <div
@@ -112,25 +96,67 @@
       >
     </div>
     <template #footer>
-      <n-button @click="modal?.close()">{{
-        offer && !current ? 'Skip' : 'Close'
-      }}</n-button>
-      <n-button
-        v-if="!active"
-        :loading="submitting"
-        :disabled="loading || !coverage"
-        @click="submit"
-        >Download</n-button
-      >
+      <div class="actions">
+        <n-button
+          v-if="requestVisible || active"
+          @click="modal?.close()"
+          >{{ offer && !current ? 'Skip' : 'Close' }}</n-button
+        >
+        <n-button
+          v-if="requestVisible"
+          type="primary"
+          :loading="submitting"
+          :disabled="
+            loading ||
+            !coverage ||
+            (mode === 'date' ? !startDate : !candleCount)
+          "
+          @click="submit"
+          >Download</n-button
+        >
+        <n-button
+          v-else-if="active"
+          :loading="submitting"
+          :disabled="current?.cancel_requested"
+          @click="change('cancel')"
+          >{{
+            current?.cancel_requested ? 'Cancelling…' : 'Cancel download'
+          }}</n-button
+        >
+        <template v-else-if="current">
+          <n-button
+            v-if="current.status === 'failed' || current.status === 'cancelled'"
+            :loading="submitting"
+            @click="change('retry')"
+            >Retry download</n-button
+          >
+          <n-button
+            :disabled="submitting"
+            @click="previousJob = current.id"
+            >Download more</n-button
+          >
+          <n-button
+            type="primary"
+            @click="modal?.close()"
+            >Done</n-button
+          >
+        </template>
+      </div>
     </template>
   </BaseModal>
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue';
-import { NButton, NInput, NInputNumber } from 'naive-ui';
+import { computed, ref } from 'vue';
+import {
+  NButton,
+  NInputNumber,
+  NProgress,
+  NRadioButton,
+  NRadioGroup,
+} from 'naive-ui';
 import BaseModal from '@/components/Common/BaseModal.vue';
-import BaseSelect from '@/components/Common/BaseSelect.vue';
+import BaseDatePicker from '@/components/Common/BaseDatePicker.vue';
 import BaseAsyncState from '@/components/Common/BaseAsyncState.vue';
 import type { Market } from '@/types/contracts';
 import { useHistoryDownloads } from './useHistoryDownloads';
@@ -152,45 +178,83 @@ const {
   change,
   refresh,
 } = useHistoryDownloads(props.market.symbol_id);
-const requestOptions = [
-  { label: 'Start date', value: 'date' },
-  { label: 'Candle count', value: 'count' },
-];
+const previousJob = ref<string>();
+const requestVisible = computed(
+  () =>
+    !current.value || (!active.value && previousJob.value === current.value.id),
+);
 const statusLabels = {
   queued: 'Queued',
   downloading: 'Downloading',
-  completed: 'Completed',
+  completed: 'Download complete',
   failed: 'Download failed',
-  cancelled: 'Cancelled',
+  cancelled: 'Download cancelled',
 };
-function timestamp(value: number | null): string {
-  return value === null
-    ? 'None'
-    : `${new Date(value).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+const progressStatus = computed(() => {
+  switch (current.value?.status) {
+    case 'failed':
+      return 'error';
+    case 'cancelled':
+      return 'warning';
+    case 'completed':
+      return 'success';
+    default:
+      return 'default';
+  }
+});
+const percentage = computed(() => {
+  const job = current.value;
+  if (!job) return 0;
+  const total =
+    job.candle_count ??
+    job.end_exclusive_ms - (job.start_ms ?? job.end_exclusive_ms);
+  const progress =
+    job.candle_count !== null
+      ? job.inserted_count
+      : job.end_exclusive_ms - job.cursor_ms;
+  return total > 0
+    ? Math.max(0, Math.min(100, Math.floor((progress / total) * 100)))
+    : 0;
+});
+function dateDisabled(localTimestamp: number): boolean {
+  const day = new Date(localTimestamp);
+  const utc = Date.UTC(day.getFullYear(), day.getMonth(), day.getDate());
+  const boundary =
+    coverage.value?.oldest_timestamp_ms ??
+    Math.floor(Date.now() / 60000) * 60000;
+  return utc < 0 || utc >= boundary;
+}
+function timestamp(value: number): string {
+  return new Date(value).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
 }
 </script>
-
 <style scoped>
+.history-download,
+.download-status,
+label {
+  display: grid;
+  gap: var(--design-space-sm);
+}
 .history-download {
-  display: grid;
-  gap: var(--design-space-sm);
   padding: var(--design-space-lg);
+  gap: var(--design-space-md);
 }
-.coverage {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: var(--design-space-xs) var(--design-space-md);
-  margin: 0;
-}
-.coverage dd {
-  margin: 0;
-}
-.hint {
-  color: var(--design-color-muted);
-}
-.download-status {
-  display: grid;
+.stored-count,
+.actions {
+  display: flex;
+  align-items: center;
   gap: var(--design-space-sm);
+}
+.stored-count {
+  justify-content: space-between;
+}
+.actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.stored-count,
+.download-status {
+  font-variant-numeric: tabular-nums;
 }
 [role='alert'] {
   color: var(--design-color-error);

@@ -22,7 +22,7 @@ export function useHistoryDownloads(marketId: number) {
   const submitting = ref(false);
   const error = ref('');
   const connected = ref(false);
-  const mode = ref<'date' | 'count'>('date');
+  const mode = ref<'date' | 'count'>('count');
   const startDate = ref('');
   const candleCount = ref<number | null>(10000);
   const current = computed(

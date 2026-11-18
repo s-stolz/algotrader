@@ -203,6 +203,7 @@ describe('background history download dialog', () => {
   it('cancels explicitly and requests UTC dates without making a market setting', async () => {
     const { model, wrapper } = mountModel();
     await flushPromises();
+    model.mode.value = 'date';
     model.startDate.value = '1970-01-01';
     await model.submit();
     expect(requestHistoryDownload).toHaveBeenCalledWith({

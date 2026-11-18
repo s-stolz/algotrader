@@ -23,7 +23,8 @@ Source binding, history requests, and delivery recovery follow the
   checks both the current Market and its recorded live subscription.
 - `TopBar/Modals/history/` owns the optional reusable history-download dialog.
   A start date or M1 count creates a one-time durable request, not a Market setting.
-  Coverage reports earliest/latest stored candles without claiming gap-free data.
+  The stored M1 total comes from coverage. Count progress uses inserted candles,
+  and date progress uses the cursor within the frozen request interval.
   Closing the dialog removes only its browser subscription; Cancel is explicit.
 - `useHistoryDownloads.ts` reads authoritative snapshots on mount, browser
   reconnect, upstream `historyDownloadsConnection` recovery, and matching change
