@@ -60,10 +60,15 @@ are the same for every Run count.
 ## Strategy identity and copying
 
 **Strategy Version** is the positive, monotonically increasing integer paired
-with a registered strategy ID. Bump it for public parameter or behavior changes.
-It identifies the declared strategy contract, not the complete runtime, and does
-not retain retired code for execution. Request schema v3 records this identity
-and fully resolved parameter values.
+with a registered strategy ID. Shipped builders declare their version. In release
+installations, **Reload strategies** assigns each private builder a version from
+its exact file contents. A successful change increments the version. A failed
+edit keeps the previous working version, and deletion removes the current catalog
+entry on reload. The installation retains accepted private source revisions
+across restarts and upgrades. Workers resolve a submitted ID and version against
+that archive even after a later edit or deletion. Compatibility with the installed
+runtime and availability of historical data still apply. Request schema v3
+records the identity and fully resolved parameter values.
 
 The **Current Strategy Catalog** comes from annotated single-file builders. Their
 signatures define names, order, types, defaults, and independent constraints.

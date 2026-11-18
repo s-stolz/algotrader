@@ -5,9 +5,16 @@ from __future__ import annotations
 import importlib
 import inspect
 import math
+import os
 import pkgutil
-from dataclasses import dataclass
-from types import UnionType
+import sys
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
+from functools import lru_cache
+from hashlib import sha256
+from pathlib import Path
+from threading import RLock
+from types import ModuleType, UnionType
 from typing import (
     Annotated,
     Callable,
@@ -22,6 +29,7 @@ from typing import (
 from domain.types import StrategyConfig
 
 from strategies.base import StrategyDefinition
+from strategies.source_archive import read_sources, reload_sources, retain_examples
 
 
 @dataclass(frozen=True)
@@ -72,20 +80,29 @@ def reject_combination(*fields: str, message: str) -> None:
 
 _REGISTRY: dict[str, RegisteredStrategy] = {}
 _DISCOVERED = False
+_CAPTURE: ContextVar[dict[str, RegisteredStrategy] | None] = ContextVar(
+    "strategy_capture", default=None
+)
+_IMPORT_LOCK = RLock()
 
 
 def register_strategy(
     strategy_id: str,
-    strategy_version: int,
+    strategy_version: int = 1,
     *,
     display_name: str | None = None,
     validator: Callable[[Mapping[str, object]], None] | None = None,
     execution_mode: Literal["targets", "orders"] = "targets",
 ) -> Callable[[Callable[..., StrategyDefinition]], Callable[..., StrategyDefinition]]:
     def decorate(builder: Callable[..., StrategyDefinition]) -> Callable[..., StrategyDefinition]:
-        if not strategy_id or type(strategy_version) is not int or strategy_version <= 0:
+        if not isinstance(strategy_id, str) or not strategy_id.strip():
+            raise ValueError("Strategy ID must be a nonempty string")
+        if type(strategy_version) is not int or strategy_version <= 0:
             raise ValueError("Strategy identity requires an ID and positive integer version")
-        if strategy_id in _REGISTRY:
+        target = _CAPTURE.get()
+        if target is None:
+            target = _REGISTRY
+        if strategy_id in target:
             raise ValueError(f"Duplicate strategy_id {strategy_id!r}")
         if execution_mode not in ("targets", "orders"):
             raise ValueError("Unsupported strategy execution mode")
@@ -93,7 +110,7 @@ def register_strategy(
             strategy_id, strategy_version, builder, display_name, validator, execution_mode
         )
         _parameter_schema(entry)
-        _REGISTRY[strategy_id] = entry
+        target[strategy_id] = entry
         return builder
 
     return decorate
@@ -101,26 +118,81 @@ def register_strategy(
 
 def _discover() -> None:
     global _DISCOVERED
-    if _DISCOVERED:
-        return
-    for package_name in ("strategies.examples", "strategies.custom"):
-        package = importlib.import_module(package_name)
-        for module in pkgutil.iter_modules(package.__path__, package.__name__ + "."):
-            if not module.ispkg:
-                importlib.import_module(module.name)
-    _DISCOVERED = True
+    with _IMPORT_LOCK:
+        if _DISCOVERED:
+            return
+        for package_name in ("strategies.examples", "strategies.custom"):
+            package = importlib.import_module(package_name)
+            for module in pkgutil.iter_modules(package.__path__, package.__name__ + "."):
+                if not module.ispkg:
+                    importlib.import_module(module.name)
+        if "STRATEGY_PRIVATE_DIR" in os.environ:
+            examples = []
+            for entry in _REGISTRY.values():
+                if entry.builder.__module__.startswith("strategies.examples."):
+                    path = Path(inspect.getfile(entry.builder))
+                    examples.append(
+                        (entry.strategy_id, entry.strategy_version, path.name, path.read_bytes())
+                    )
+            for identity in retain_examples(examples):
+                _REGISTRY.pop(identity, None)
+        _DISCOVERED = True
+
+
+@lru_cache(maxsize=128)
+def _load_source(filename: str, source: bytes) -> RegisteredStrategy:
+    name = "_algotrader_strategy_" + sha256(source).hexdigest()
+    module = ModuleType(name)
+    module.__file__ = filename
+    entries: dict[str, RegisteredStrategy] = {}
+    with _IMPORT_LOCK:
+        token = _CAPTURE.set(entries)
+        sys.modules[name] = module
+        try:
+            exec(compile(source, filename, "exec", dont_inherit=True), module.__dict__)
+        except SystemExit as exc:
+            raise ValueError(f"Strategy exited while loading: {exc}") from exc
+        finally:
+            _CAPTURE.reset(token)
+            sys.modules.pop(name, None)
+    if len(entries) != 1:
+        raise ValueError("Each file must register exactly one strategy")
+    return next(iter(entries.values()))
+
+
+def reload_private_strategies() -> list[str]:
+    _discover()
+    return reload_sources(
+        lambda name, source: _load_source(name, source).strategy_id, set(_REGISTRY)
+    )
+
+
+def _archived_entry(row: tuple[str, int, str, bytes]) -> RegisteredStrategy:
+    _, version, filename, source = row
+    return replace(_load_source(filename, source), strategy_version=version)
 
 
 def current_strategy(strategy_id: str) -> RegisteredStrategy:
     _discover()
-    try:
+    if strategy_id in _REGISTRY:
         return _REGISTRY[strategy_id]
-    except KeyError as exc:
-        raise ValueError(f"Unknown strategy_id {strategy_id!r}") from exc
+    rows = read_sources(strategy_id)
+    if rows:
+        return _archived_entry(rows[0])
+    raise ValueError(f"Unknown strategy_id {strategy_id!r}")
 
 
 def strategy_catalog() -> list[dict[str, object]]:
     _discover()
+    entries = dict(_REGISTRY)
+    for row in read_sources():
+        if row[0] in entries:
+            continue
+        try:
+            entries[row[0]] = _archived_entry(row)
+        except Exception:
+            # A private source can lose an import after an engine upgrade.
+            continue
     return [
         {
             "strategy_id": entry.strategy_id,
@@ -129,7 +201,7 @@ def strategy_catalog() -> list[dict[str, object]]:
             "parameters": _parameter_schema(entry),
             "execution_mode": entry.execution_mode,
         }
-        for entry in sorted(_REGISTRY.values(), key=lambda item: item.strategy_id)
+        for entry in sorted(entries.values(), key=lambda item: item.strategy_id)
     ]
 
 
@@ -242,6 +314,10 @@ def _valid_choice(kind: str, choice: object) -> bool:
 
 def validate_parameters(config: StrategyConfig) -> StrategyConfig:
     entry = current_strategy(config.strategy_id)
+    return _validate_entry(config, entry)
+
+
+def _validate_entry(config: StrategyConfig, entry: RegisteredStrategy) -> StrategyConfig:
     if config.strategy_version is not None and config.strategy_version != entry.strategy_version:
         raise StrategyVersionUnavailableError("strategy_version_unavailable")
     schema = _parameter_schema(entry)
@@ -326,9 +402,25 @@ def _validate_constraints(name: str, value: object, field: Mapping[str, object])
 def resolve_strategy_and_parameters(
     config: StrategyConfig,
 ) -> tuple[StrategyDefinition, StrategyConfig]:
-    resolved = validate_parameters(config)
-    entry = current_strategy(resolved.strategy_id)
+    entry = current_strategy(config.strategy_id)
+    resolved = _validate_entry(config, entry)
     return entry.builder(**resolved.parameters), resolved
+
+
+def resolve_submitted_strategy(config: StrategyConfig) -> StrategyDefinition:
+    _discover()
+    rows = read_sources(config.strategy_id, config.strategy_version)
+    if rows:
+        try:
+            entry = _archived_entry(rows[0])
+        except Exception as exc:
+            raise StrategyVersionUnavailableError("strategy_version_unavailable") from exc
+    else:
+        entry = _REGISTRY.get(config.strategy_id)
+        if entry is None:
+            raise StrategyVersionUnavailableError("strategy_version_unavailable")
+    resolved = _validate_entry(config, entry)
+    return entry.builder(**resolved.parameters)
 
 
 def resolve_strategy(config: StrategyConfig) -> StrategyDefinition:

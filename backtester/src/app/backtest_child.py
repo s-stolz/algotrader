@@ -23,8 +23,7 @@ from domain.progress import STAGES, ProgressStage, observe_progress
 from domain.types import BacktestRequest, BacktestRequestSnapshot, BacktestResult, Fill, Trade
 from strategies.registry import (
     StrategyVersionUnavailableError,
-    current_strategy,
-    resolve_strategy_and_parameters,
+    resolve_submitted_strategy,
 )
 
 from app.backtest_runner import run_backtest_with_market_data
@@ -370,11 +369,7 @@ def execute_backtest_child(
         request = snapshot.to_request()
         if request.strategy.strategy_version is None:
             raise StrategyVersionUnavailableError("strategy_version_unavailable")
-        try:
-            current_strategy(request.strategy.strategy_id)
-        except ValueError as exc:
-            raise StrategyVersionUnavailableError("strategy_version_unavailable") from exc
-        strategy, _ = resolve_strategy_and_parameters(request.strategy)
+        strategy = resolve_submitted_strategy(request.strategy)
         started_at = perf_counter()
         result = run_backtest_with_market_data(
             request=request,

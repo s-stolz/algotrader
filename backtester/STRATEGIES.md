@@ -1,12 +1,12 @@
 # Registering a backtest strategy
 
-Put public strategy builders under `src/strategies/examples/` and local-only
+In a source checkout, put public strategy builders under `src/strategies/examples/` and local-only
 builders under `src/strategies/custom/`, one builder per Python file. Decorate it
 with `register_strategy(strategy_id, strategy_version)` from
 `strategies.registry`. The identifier stays stable;
 increase the positive integer version whenever the public parameters **or
 executable behavior** change. The live catalog publishes only the current
-version. Retired code is not retained for future execution.
+version.
 
 Annotate every public builder parameter with `bool`, `int`, `float`, `str`, or
 `T | None`. Signature order is catalog and parameter order. A parameter with
@@ -33,6 +33,19 @@ strategy_version)` pair. A stale pair is rejected; the client refreshes the
 catalog and requires explicit review. Already saved requests remain immutable.
 Queued work with an unavailable exact version fails closed, while historical
 requests and results remain inspectable.
+
+## Release installations
+
+The strategy selector's info icon shows the installed example files and the
+persistent private strategies folder. To adapt an example, copy its Python file
+into the private folder and change the strategy ID in the decorator and returned
+definition. Choose a distinct display name. Each file registers one builder and
+uses dependencies already present in the backtester image.
+
+Click **Reload strategies** after adding, editing, or removing files. The release
+assigns private versions automatically, including for copies that still declare a
+version in the decorator. Inspect reported filenames for load errors. The worker
+loads the accepted source revision for each Run from the installation archive.
 
 ## Private strategy workspace
 

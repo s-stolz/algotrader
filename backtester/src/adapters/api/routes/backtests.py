@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any, Literal
 
 from app.backtest_definitions import BacktestPreviewService
@@ -26,8 +27,10 @@ from strategies.registry import (
     InvalidParameterCombinationError,
     InvalidStrategyParameterError,
     StrategyVersionUnavailableError,
+    reload_private_strategies,
     strategy_catalog,
 )
+from strategies.source_archive import archive_path
 
 from adapters.api.execution_log import ExecutionLogPageSchema, get_execution_log_service
 from adapters.api.schemas import (
@@ -189,6 +192,23 @@ def rename_backtest(
 @router.get("/strategies")
 def list_strategies() -> list[dict[str, object]]:
     return strategy_catalog()
+
+
+@router.get("/strategies/folders")
+def strategy_folders() -> dict[str, str] | None:
+    if archive_path() is None:
+        return None
+    return {
+        "examples": os.environ["STRATEGY_EXAMPLES_DISPLAY"],
+        "private": os.environ["STRATEGY_PRIVATE_DISPLAY"],
+    }
+
+
+@router.post("/strategies/reload")
+def reload_strategies() -> list[str]:
+    if archive_path() is None:
+        raise HTTPException(status_code=409, detail="Private strategy folder is not configured")
+    return reload_private_strategies()
 
 
 @router.get(

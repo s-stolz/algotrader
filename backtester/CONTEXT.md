@@ -34,7 +34,9 @@ For Backtest/Run commands, queue invariants, versions, or replay format, read
 - `src/domain/types.py`, `enums.py`, and `events.py` own shared runtime concepts.
   `src/adapters/` maps external APIs and persistence into these contracts.
 - Strategy authoring or parameter changes: read [STRATEGIES.md](STRATEGIES.md).
-  Local modules belong in the ignored `src/strategies/custom/` package; their
+  The release API imports private files on explicit reload and owns the source archive.
+  Release workers open this archive read-only to execute pinned private revisions.
+  In source checkouts, local modules belong in the ignored `src/strategies/custom/` package; their
   supporting artifacts belong in ignored `private/`. Docker build contexts exclude
   both; local API/worker Compose mounts supply them at runtime. See the
   [private workspace contract](STRATEGIES.md#private-strategy-workspace).
