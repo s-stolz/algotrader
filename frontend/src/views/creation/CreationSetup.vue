@@ -52,6 +52,7 @@
             Version {{ selectedStrategy.strategy_version }}
           </n-tag>
           <CreationStrategyReview />
+          <StrategyFolders @reload="loadCatalog" />
         </span>
         <BaseSelect
           :input-props="{ 'aria-labelledby': 'creation-strategy-label' }"
@@ -119,6 +120,7 @@
   </div>
 </template>
 <script setup lang="ts">
+import StrategyFolders from './StrategyFolders.vue';
 import CreationStrategyReview from './CreationStrategyReview.vue';
 import { nextTick, ref, watch } from 'vue';
 import { NInput, NTag, NButton } from 'naive-ui';
@@ -133,6 +135,7 @@ const {
   nameIssue,
   selectedStrategy,
   strategyOptions,
+  loadCatalog,
   selectStrategy,
   store,
   strategyNeedsReview,

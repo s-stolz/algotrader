@@ -296,6 +296,9 @@ cancellation, provisional previews, and manual retry. Transport parsing lives in
 - Chart toolbar dialogs load on first opening. Keep Symbol search mounted after
   its first use to retain the search; other dialogs retain their existing close
   lifecycle. Loading and retry states use the dialog shell so clicks respond immediately.
+- In release installations, the strategy selector displays host folder paths
+  supplied by the backtester API. An explicit reload refreshes the catalog and
+  reports per-file errors while keeping the creation draft open.
 - Backtest history does not mount creation or inspection. Creation loads on first
   opening per creation session and stays mounted across close/reopen; a submitted
   session does not initialize the next draft until requested. Inspection loads on

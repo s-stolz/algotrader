@@ -312,7 +312,7 @@ export function useBacktestCreation(emit: CreationEvents) {
 
   async function loadCatalog(): Promise<void> {
     catalogError.value = null;
-    catalogPending.value = true;
+    catalogPending.value = !catalog.value.length;
     try {
       catalog.value = await fetchStrategyCatalog();
       if (!catalog.value.length)

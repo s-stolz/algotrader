@@ -64,6 +64,39 @@ export async function fetchStrategyCatalog(): Promise<StrategyCatalogEntry[]> {
   return payload;
 }
 
+export async function fetchStrategyFolders(): Promise<{
+  examples: string;
+  private: string;
+} | null> {
+  const value = await parseJsonResponse(
+    await fetch(`${BACKTESTS_BASE_URL}/strategies/folders`),
+    'Could not load strategy folders',
+  );
+  if (value === null) return null;
+  if (
+    typeof value !== 'object' ||
+    !('examples' in value) ||
+    typeof value.examples !== 'string' ||
+    !('private' in value) ||
+    typeof value.private !== 'string'
+  )
+    throw new Error('Invalid strategy folders');
+  return { examples: value.examples, private: value.private };
+}
+
+export async function reloadPrivateStrategies(): Promise<string[]> {
+  const errors = await parseJsonResponse(
+    await fetch(`${BACKTESTS_BASE_URL}/strategies/reload`, { method: 'POST' }),
+    'Could not reload strategies',
+  );
+  if (
+    !Array.isArray(errors) ||
+    !errors.every((error): error is string => typeof error === 'string')
+  )
+    throw new Error('Invalid strategy reload response');
+  return errors;
+}
+
 export async function fetchBacktestCapabilities(): Promise<{
   max_backtest_candidate_count: number;
 }> {
