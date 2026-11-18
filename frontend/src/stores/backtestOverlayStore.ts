@@ -19,6 +19,7 @@ import { normalizeTimeframeCode } from '@/utils/timeframes';
 
 import { useCurrentMarketStore } from './currentMarketStore';
 import { useCurrentTimeframeStore } from './currentTimeframeStore';
+import { useExecutionLogStore } from './executionLogStore';
 import { useMarketsStore } from './marketsStore';
 
 export interface BacktestRunSelectability {
@@ -107,6 +108,7 @@ function getBacktestRunSelectabilityForMarkets(
 }
 
 export const useBacktestOverlayStore = defineStore('backtestOverlay', () => {
+  const executionLog = useExecutionLogStore();
   const selectedRunId = ref<string | null>(readStoredRunId());
   const selectedRun = ref<BacktestRun | null>(null);
   const closedTrades = ref<BacktestClosedTrade[]>([]);
@@ -256,6 +258,7 @@ export const useBacktestOverlayStore = defineStore('backtestOverlay', () => {
       selectedRun.value = run;
       fills.value = runFills;
       closedTrades.value = trades;
+      if (!executionLog.selectedRun) executionLog.selectRun(run, false);
       return selectability;
     } catch (err) {
       if (revision !== selectionRevision) return null;

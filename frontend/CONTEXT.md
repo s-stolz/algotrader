@@ -280,7 +280,8 @@ its proportional height preserves mounted chart/workspace instances. Inspection 
 unexecuted Orders. Normal workspace/member reads omit diagnostics. Opening a Run on the
 Chart still fetches full diagnostics and execution artifacts because chart indicators,
 pending-entry lines and execution overlays need them; it selects the log without opening it.
-The log selection is session-only and separate from persisted chart overlay selection.
+Restoring a saved chart Run also selects its execution log when the session has
+no explicit log selection. Both use the same persisted chart Run ID on refresh.
 Fetch its first page only when the panel opens; preserve loaded pages across toggles.
 On chart startup, restore the persisted overlay after the first current-session
 Candle snapshot loads, so optional backtester reads follow chart history.

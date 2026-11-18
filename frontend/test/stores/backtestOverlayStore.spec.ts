@@ -1,4 +1,6 @@
 import { HttpResponseError } from '@/api/http';
+import { fetchExecutionLog } from '@/api/executionLogClient';
+import { flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -8,6 +10,7 @@ import {
   getBacktestRun,
 } from '@/api/backtesterClient';
 import { useBacktestOverlayStore } from '@/stores/backtestOverlayStore';
+import { useExecutionLogStore } from '@/stores/executionLogStore';
 import { useCurrentMarketStore } from '@/stores/currentMarketStore';
 import { useCurrentTimeframeStore } from '@/stores/currentTimeframeStore';
 import { useMarketsStore } from '@/stores/marketsStore';
@@ -17,7 +20,9 @@ import type {
 } from '@/types/backtesterContracts';
 import type { Market } from '@/types/contracts';
 import { STORAGE_KEYS } from '@/utils/localStorage';
+import { logPage } from '../executionLogFixtures';
 
+vi.mock('@/api/executionLogClient', () => ({ fetchExecutionLog: vi.fn() }));
 vi.mock('@/api/backtesterClient', () => ({
   fetchBacktestClosedTrades: vi.fn(),
   fetchBacktestFills: vi.fn().mockResolvedValue([]),
@@ -170,6 +175,7 @@ describe('backtestOverlayStore', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     localStorage.clear();
+    vi.mocked(fetchExecutionLog).mockReset();
     vi.mocked(fetchBacktestClosedTrades).mockReset();
     vi.mocked(fetchBacktestFills).mockReset().mockResolvedValue([]);
     vi.mocked(getBacktestRun).mockReset();
@@ -231,12 +237,40 @@ describe('backtestOverlayStore', () => {
     });
 
     expect(getBacktestRun).toHaveBeenCalledWith('run-123');
+    const log = useExecutionLogStore();
+    expect(log.selectedRun?.run_id).toBe('run-123');
+    expect(log.isOpen).toBe(false);
+    expect(fetchExecutionLog).not.toHaveBeenCalled();
+    vi.mocked(fetchExecutionLog).mockResolvedValueOnce(logPage('run-123'));
+    log.isOpen = true;
+    await flushPromises();
+    expect(fetchExecutionLog).toHaveBeenCalledWith(
+      'run-123',
+      1,
+      false,
+      expect.any(AbortSignal),
+    );
+    expect(log.items).toEqual(logPage('run-123').items);
     expect(fetchBacktestClosedTrades).toHaveBeenCalledWith('run-123');
     expect(fetchBacktestFills).toHaveBeenCalledWith('run-123');
     expect(store.selectedRun).toEqual(backtestRun());
     expect(store.closedTrades).toEqual(closedTrades);
     expect(useCurrentMarketStore().symbol).toBe('GBPUSD');
     expect(useCurrentTimeframeStore().value).toBe('H1');
+  });
+
+  it('preserves an explicit execution log selection when restoring the chart', async () => {
+    localStorage.setItem(
+      STORAGE_KEYS.SELECTED_BACKTEST_RUN,
+      JSON.stringify('run-123'),
+    );
+    vi.mocked(getBacktestRun).mockResolvedValue(backtestRun());
+    vi.mocked(fetchBacktestClosedTrades).mockResolvedValue(closedTrades);
+    useMarketsStore().all = [eurUsdMarket];
+    const log = useExecutionLogStore();
+    log.selectRun(backtestRun({ run_id: 'other-run' }), false);
+    await useBacktestOverlayStore().restorePersistedSelection();
+    expect(log.selectedRun?.run_id).toBe('other-run');
   });
 
   it('clears a persisted selected Backtest Run when reload finds an unsupported run', async () => {
