@@ -97,6 +97,7 @@ args=(run --rm "${interactive[@]}" --name "$controller_name"
   --volume "$bundle_dir:/bundle:ro"
   --env "ALGOTRADER_CONTROLLER_NAME=$controller_name"
   --env "ALGOTRADER_INSTALLER_IMAGE=$installer_image"
+  --env "ALGOTRADER_DISPLAY_DATA=$data_dir"
   --env "ALGOTRADER_HOST_UID=$(id -u)" --env "ALGOTRADER_HOST_GID=$(id -g)")
 echo "Configuration: $config_dir"
 echo "State and backups: $state_dir"

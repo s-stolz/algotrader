@@ -115,7 +115,15 @@ def smoke(manifest: Path, platform: str) -> None:
             "-f",
             str(compose_path),
         ]
-        environment = {**os.environ, **release.environment()}
+        (folder / "strategies").mkdir()
+        (folder / "strategy-archive").mkdir()
+        environment = {
+            **os.environ,
+            **release.environment(),
+            "STRATEGY_DATA_MOUNT": str(folder),
+            "STRATEGY_PRIVATE_DISPLAY": str(folder / "strategies"),
+            "STRATEGY_EXAMPLES_DISPLAY": str(ROOT / "backtester/src/strategies/examples"),
+        }
         try:
             with retain_failure_diagnostics(project):
                 run(

@@ -91,5 +91,7 @@ Keep using the same commands from the same folder after each upgrade.
 See the [upgrade guide](docs/operations.md#upgrade) for alpha releases and the
 one-time download for v0.0.1.
 
+For the strategy folders and reload workflow, see [Private strategies](docs/operations.md#private-strategies).
+
 For broker reconnection, directory options, and settings, see
 [Manage an installation](docs/operations.md).

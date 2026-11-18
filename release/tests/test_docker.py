@@ -3,6 +3,7 @@
 import csv
 import io
 import json
+import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -33,6 +34,14 @@ class DockerTests(unittest.TestCase):
             self.assertEqual(docker.host_path(Path("/config/broker.env")), source + "/broker.env")
             with self.assertRaises(InstallationError):
                 docker.host_path(Path("/unmounted/secrets"))
+
+    def test_older_launcher_paths_are_displayed_in_host_syntax(self):
+        docker = Docker(Locations())
+        with patch.dict(os.environ, {"ALGOTRADER_DISPLAY_DATA": ""}):
+            docker.sources = {"/data": "/run/desktop/mnt/host/c/Users/A User/data"}
+            self.assertEqual(str(docker.display_data_directory()), r"C:\Users\A User\data")
+            docker.sources = {"/data": "/host_mnt/Users/A User/Library/data"}
+            self.assertEqual(str(docker.display_data_directory()), "/Users/A User/Library/data")
 
     def test_mount_arguments_preserve_spaces_commas_and_quotes(self):
         source = '/host/Name with spaces, and "quotes"/config'

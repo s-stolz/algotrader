@@ -118,3 +118,13 @@ marker. Do not remove the marker just to restart. Keep the backup and failed
 volumes; follow its `RECOVERY.md`. Automatic rollback and PostgreSQL-major-version
 upgrades are not supported. See [manual recovery](recovery.md) for restoring
 into fresh storage.
+
+## Private strategies
+
+In the Backtest Workspace, open the info icon beside the strategy selector for
+the host paths. Reference examples are installed under `data/releases/<version>/examples`.
+Save your own single-file Python builders under `data/strategies`. When adapting
+an example, change its strategy ID and display name. Click **Reload strategies**
+to activate edits. The release leaves private files in place across upgrades.
+The installation's `strategy-archive` directory retains accepted private source
+versions used by queued and saved Runs.

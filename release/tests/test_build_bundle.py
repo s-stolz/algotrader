@@ -33,6 +33,14 @@ class BundleTests(unittest.TestCase):
                     value["images"]["installer"],
                 )
                 self.assertIn("SHA256SUMS", archive.namelist())
+                examples = (
+                    Path(__file__).resolve().parents[2] / "backtester/src/strategies/examples"
+                )
+                for example in examples.glob("*.py"):
+                    if example.name != "__init__.py":
+                        self.assertEqual(
+                            archive.read("examples/" + example.name), example.read_bytes()
+                        )
                 for doc in ("operations.md", "recovery.md", "publishing.md"):
                     self.assertIn("docs/" + doc, archive.namelist())
                 for line in archive.read("SHA256SUMS").decode().splitlines():

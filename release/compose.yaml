@@ -38,6 +38,20 @@ services:
     cpus: ${COMPOSE_BACKTESTER_API_CPUS:?Run make config}
     mem_reservation: ${COMPOSE_BACKTESTER_API_MEMORY_RESERVATION:?Run make config}
     image: ${IMAGE_BACKTESTER:?Use the release launcher}
+    environment:
+      STRATEGY_ARCHIVE_DIR: /strategy-archive
+      STRATEGY_PRIVATE_DIR: /strategies
+      STRATEGY_EXAMPLES_DISPLAY: ${STRATEGY_EXAMPLES_DISPLAY}
+      STRATEGY_PRIVATE_DISPLAY: ${STRATEGY_PRIVATE_DISPLAY}
+    volumes:
+    - type: bind
+      source: ${STRATEGY_DATA_MOUNT:?Use the release launcher}/strategy-archive
+      target: /strategy-archive
+      read_only: false
+    - type: bind
+      source: ${STRATEGY_DATA_MOUNT:?Use the release launcher}/strategies
+      target: /strategies
+      read_only: true
     depends_on:
       database-accessor-api:
         condition: service_healthy
@@ -66,6 +80,13 @@ services:
     cpus: ${COMPOSE_BACKTESTER_WORKER_CPUS:?Run make config}
     mem_reservation: ${COMPOSE_BACKTESTER_WORKER_MEMORY_RESERVATION:?Run make config}
     image: ${IMAGE_BACKTESTER:?Use the release launcher}
+    environment:
+      STRATEGY_ARCHIVE_DIR: /strategy-archive
+    volumes:
+    - type: bind
+      source: ${STRATEGY_DATA_MOUNT:?Use the release launcher}/strategy-archive
+      target: /strategy-archive
+      read_only: true
     depends_on:
       database-accessor-api:
         condition: service_healthy

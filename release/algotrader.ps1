@@ -67,6 +67,7 @@ $DockerArguments = @(
     '--volume', "${ConfigDirectory}:/config", '--volume', "${DataDirectory}:/data",
     '--volume', "${StateDirectory}:/state", '--volume', "${BundleDirectory}:/bundle:ro",
     '--env', "ALGOTRADER_CONTROLLER_NAME=$ControllerName",
+    '--env', "ALGOTRADER_DISPLAY_DATA=$DataDirectory",
     '--env', "ALGOTRADER_INSTALLER_IMAGE=$InstallerImage",
     $InstallerImage
 )

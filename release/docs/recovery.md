@@ -51,7 +51,10 @@ and project, preserving the original volumes. Use the archived image digests.
 5. Point the archived Compose file at the fresh volumes using a Compose override
    with external named volumes. Adjust its env-file paths to the extracted config
    directory, populate `IMAGE_*` variables from the archived release manifest,
-   and choose a different loopback UI port. Run `docker compose config --quiet`
+   and choose a different loopback UI port. For releases with private strategies,
+   restore the archived `data/strategies` and `data/strategy-archive` directories.
+   Set `STRATEGY_DATA_MOUNT` to their host parent and set `STRATEGY_PRIVATE_DISPLAY`
+   and `STRATEGY_EXAMPLES_DISPLAY` to the restored host folder paths. Run `docker compose config --quiet`
    before starting the archived application images. Verify broker account, markets,
    candles, and saved backtests before retiring the failed installation.
 

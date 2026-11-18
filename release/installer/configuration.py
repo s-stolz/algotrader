@@ -38,7 +38,10 @@ def choose(label: str, options: dict[str, str], default: str) -> str:
 def prepare_release(locations: Locations, release: Release) -> None:
     folder = locations.release_dir(release.version)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    for name in ("release.json", "compose.yaml"):
+    (locations.data / "strategies").mkdir(exist_ok=True, mode=0o700)
+    (locations.data / "strategy-archive").mkdir(exist_ok=True, mode=0o700)
+    examples = sorted((locations.bundle / "examples").glob("*.py"))
+    for name in ["release.json", "compose.yaml", *(f"examples/{file.name}" for file in examples)]:
         source = locations.bundle / name
         target = folder / name
         if target.exists() and target.read_bytes() != source.read_bytes():

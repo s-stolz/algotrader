@@ -8,7 +8,7 @@ import json
 import os
 import subprocess
 import uuid
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, BinaryIO
 
 from scripts import generate_env
@@ -76,6 +76,21 @@ class Docker:
             return str(Path(self.sources[mount]) / relative)
         raise InstallationError(f"Path is outside the installation mounts: {path}")
 
+    def display_data_directory(self) -> Path | PureWindowsPath:
+        display = os.environ.get("ALGOTRADER_DISPLAY_DATA")
+        if display:
+            return PureWindowsPath(display) if PureWindowsPath(display).drive else Path(display)
+        # Earlier launchers supplied only Docker Desktop's translated mount path.
+        host = self.host_path(self.locations.data)
+        for prefix in ("/run/desktop/mnt/host/", "/host_mnt/"):
+            if host.startswith(prefix):
+                relative = host.removeprefix(prefix)
+                drive, _, rest = relative.partition("/")
+                if len(drive) == 1 and drive.isalpha():
+                    return PureWindowsPath(drive.upper() + ":/", rest)
+                return Path("/") / relative
+        return Path(host)
+
     def compose(
         self,
         record: dict[str, Any],
@@ -87,8 +102,14 @@ class Docker:
     ) -> str:
         folder = self.locations.release_dir(record["version"])
         release = Release.read(folder / "release.json")
+        display_data = self.display_data_directory()
         environment = {
             **os.environ,
+            "STRATEGY_DATA_MOUNT": self.host_path(self.locations.data),
+            "STRATEGY_PRIVATE_DISPLAY": str(display_data / "strategies"),
+            "STRATEGY_EXAMPLES_DISPLAY": str(
+                display_data / "releases" / release.version / "examples"
+            ),
             **release.environment(),
             "ALGOTRADER_UI_PORT": str(record["ui_port"]),
         }
@@ -124,7 +145,7 @@ class Docker:
         args.extend(["--env", "ALGOTRADER_CONTROLLER_NAME=" + name])
         args.extend(["--env", "ALGOTRADER_INSTALLER_IMAGE=" + image])
         args.extend(["--env", "ALGOTRADER_UPGRADE_FROM=" + installed_version])
-        for variable in ("ALGOTRADER_HOST_UID", "ALGOTRADER_HOST_GID"):
+        for variable in ("ALGOTRADER_HOST_UID", "ALGOTRADER_HOST_GID", "ALGOTRADER_DISPLAY_DATA"):
             if variable in os.environ:
                 args.extend(["--env", variable])
         self.run([*args, image, "upgrade"])

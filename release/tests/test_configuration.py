@@ -8,13 +8,37 @@ from unittest.mock import Mock, patch
 
 import yaml
 
-from release.installer.configuration import authorize, choose_port, render_configuration
+from release.installer.configuration import (
+    authorize,
+    choose_port,
+    prepare_release,
+    render_configuration,
+)
 from release.installer.model import Locations, Release
 from release.tests.test_model import manifest
 from scripts import generate_env
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_upgrade_installs_new_examples_and_preserves_private_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            locations = Locations(root / "config", root / "data", root / "state", root / "bundle")
+            (locations.bundle / "examples").mkdir(parents=True)
+            (locations.bundle / "compose.yaml").write_text("services: {}")
+            private = locations.data / "strategies" / "mine.py"
+            for version in ("v1.0.0", "v2.0.0"):
+                release = Release(version, manifest(version)["images"], 18)
+                (locations.bundle / "release.json").write_text(version)
+                (locations.bundle / "examples" / "demo.py").write_text(version)
+                prepare_release(locations, release)
+                self.assertEqual(
+                    version, (locations.release_dir(version) / "examples/demo.py").read_text()
+                )
+                if version == "v1.0.0":
+                    private.write_text("my strategy")
+            self.assertEqual("my strategy", private.read_text())
+
     def test_generation_preserves_secret_values_and_expiry(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

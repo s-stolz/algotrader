@@ -235,6 +235,10 @@ class Lifecycle:
         with tarfile.open(folder / "configuration.tar.gz", "w:gz") as archive:
             archive.add(self.locations.config, arcname="config")
             archive.add(self.locations.release_dir(record["version"]), arcname="release")
+            for name in ("strategies", "strategy-archive"):
+                path = self.locations.data / name
+                if path.exists():
+                    archive.add(path, arcname="data/" + name)
             archive.add(self.locations.record, arcname="installation.json")
         self.write_recovery(folder, record, release, settings)
         files = [path for path in folder.iterdir() if path.is_file()]
