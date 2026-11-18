@@ -1,6 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
+import BaseSelect from '@/components/Common/BaseSelect.vue';
 import SymbolFormModal from '@/components/TopBar/Modals/SymbolFormModal.vue';
 import { createMarket } from '@/api/marketClient';
 import { useMarketsStore } from '@/stores/marketsStore';
@@ -36,6 +37,8 @@ it('does not reopen a history offer after the creation dialog is closed', async 
     step: number;
     addSymbol: () => Promise<void>;
   };
+  wrapper.getComponent(BaseSelect).vm.$emit('update:value', 'custom');
+  await flushPromises();
   Object.assign(form, {
     symbol: 'EURUSD',
     exchange: 'CSV',

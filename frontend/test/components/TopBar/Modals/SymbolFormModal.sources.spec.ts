@@ -1,3 +1,4 @@
+import { NInputNumber } from 'naive-ui';
 import { mount, flushPromises } from '@vue/test-utils';
 import { defineComponent, h, nextTick } from 'vue';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -50,7 +51,7 @@ beforeEach(() => {
   });
 });
 
-it('requires confirmed tick size and multiplier for broker instruments', async () => {
+it('prefills editable tick size and FX multiplier for verified broker instruments', async () => {
   const wrapper = mount(SymbolFormModal, {
     global: { stubs: { BrokerInstrumentPicker: picker } },
   });
@@ -60,16 +61,15 @@ it('requires confirmed tick size and multiplier for broker instruments', async (
     multiplier: number;
     addSymbol: () => Promise<void>;
   };
-  form.sourceType = 'broker';
+  expect(form.sourceType).toBe('broker');
   await nextTick();
   await form.addSymbol();
   expect(createMarket).not.toHaveBeenCalled();
   wrapper.getComponent(picker).vm.$emit('verified', instrument);
   await nextTick();
-  await form.addSymbol();
-  expect(createMarket).not.toHaveBeenCalled();
-  form.minMove = 0.00001;
-  form.multiplier = 1;
+  expect(form.minMove).toBe(0.00001);
+  expect(form.multiplier).toBe(1);
+  form.minMove = 0.00005;
   await form.addSymbol();
   await flushPromises();
   expect(createMarket).toHaveBeenCalledWith(
@@ -79,7 +79,7 @@ it('requires confirmed tick size and multiplier for broker instruments', async (
       broker_account_id: '42',
       symbol: 'EURUSD',
       exchange: 'BROKER',
-      min_move: 0.00001,
+      min_move: 0.00005,
       contract_multiplier: 1,
     }),
   );
@@ -115,5 +115,26 @@ it('keeps broker identity read-only when editing instrument specifications', asy
     7,
     expect.objectContaining({ broker_symbol_id: 99, source_type: 'broker' }),
   );
+  wrapper.unmount();
+});
+
+it('clears FX defaults when the next verified instrument lacks those specifications', async () => {
+  const wrapper = mount(SymbolFormModal, {
+    global: { stubs: { BrokerInstrumentPicker: picker } },
+  });
+  const verified = wrapper.getComponent(picker);
+  verified.vm.$emit('verified', instrument);
+  await nextTick();
+  verified.vm.$emit('verified', {
+    ...instrument,
+    market_type: 'Stock',
+    suggested_min_move: null,
+  });
+  await nextTick();
+  const fields = wrapper.findAllComponents(NInputNumber);
+  expect(fields[0].props('value')).toBeNull();
+  expect(fields[1].props('value')).toBeNull();
+  await wrapper.get('.new-symbol-button').trigger('click');
+  expect(createMarket).not.toHaveBeenCalled();
   wrapper.unmount();
 });

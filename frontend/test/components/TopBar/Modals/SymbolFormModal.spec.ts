@@ -166,6 +166,8 @@ describe('SymbolFormModal', () => {
       minimum: number;
       step: number;
     };
+    wrapper.getComponent(BaseSelect).vm.$emit('update:value', 'custom');
+    await flushPromises();
     form.symbol = ' eurusd ';
     form.exchange = ' fx ';
     form.marketType = 'Forex';
@@ -197,6 +199,8 @@ describe('SymbolFormModal', () => {
     useModalStore().openModal('symbolForm');
     vi.spyOn(useMarketsStore(), 'fetch').mockResolvedValue();
     const wrapper = mount(SymbolFormModal);
+    wrapper.getComponent(BaseSelect).vm.$emit('update:value', 'custom');
+    await flushPromises();
     await wrapper.get('.new-symbol-button').trigger('click');
     expect(createMarket).not.toHaveBeenCalled();
     expect(

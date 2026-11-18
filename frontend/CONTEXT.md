@@ -13,7 +13,9 @@ Source binding, history requests, and delivery recovery follow the
   instrument. A Custom Market receives CSV data only. Source and broker identity
   cannot change after creation; existing records without a source are Custom.
   `TopBar/Modals/markets/BrokerInstrumentPicker.vue` verifies catalogue selection;
-  unresolved tick size and valuation specifications require user input.
+  display precision supplies an editable tick-size suggestion. Forex instruments
+  with a broker-supplied quote currency default to a multiplier of 1 for
+  base-asset quantities. Other multipliers require user input.
 - `chartSessionIdentity.ts` carries local Market identity and source through chart
   transitions. Candle and indicator subscriptions use `market_id`; symbol names
   alone never authorize delivery. Custom Markets retain historical chart and

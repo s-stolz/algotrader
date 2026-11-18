@@ -2,7 +2,7 @@
   <BaseModal
     ref="symbolForm"
     :modalId="'symbolForm'"
-    :title="market ? 'Edit symbol' : 'New symbol'"
+    :title="market ? 'Edit symbol' : 'Add symbol'"
   >
     <div id="new-symbol-input-wrapper">
       <div class="symbol-field symbol-field-wide">
@@ -59,8 +59,8 @@
       </div>
       <div class="symbol-field">
         <SymbolFieldLabel label="Minimum price move"
-          >Smallest price increment (tick size), such as 0.00001 for
-          EURUSD.</SymbolFieldLabel
+          >Smallest price increment (tick size), such as 0.00001 for EURUSD.
+          Broker suggestions use display precision.</SymbolFieldLabel
         >
         <n-input-number
           class="new-symbol-input"
@@ -69,13 +69,6 @@
           :min="0"
           :step="0.0001"
         />
-        <span
-          v-if="brokerInstrument?.suggested_min_move"
-          class="specification-hint"
-        >
-          Display precision suggests {{ brokerInstrument.suggested_min_move }}.
-          Enter the verified tick size.
-        </span>
       </div>
       <div class="symbol-field">
         <SymbolFieldLabel label="Market type"
@@ -157,6 +150,7 @@
       <n-button
         round
         class="new-symbol-button"
+        type="primary"
         :loading="saving"
         @click="addSymbol"
       >
@@ -191,7 +185,7 @@ interface BaseModalExpose {
 const props = defineProps<{ market?: Market | null }>();
 const emit = defineEmits<{ created: [market: Market] }>();
 const sourceType = ref<'custom' | 'broker'>(
-  props.market?.source_type ?? 'custom',
+  props.market ? (props.market.source_type ?? 'custom') : 'broker',
 );
 const sourceOptions = [
   { label: 'Connected broker', value: 'broker' },
@@ -311,6 +305,7 @@ async function addSymbol(): Promise<void> {
 }
 
 function resetBrokerSelection() {
+  error.value = '';
   brokerInstrument.value = null;
   symbol.value = undefined;
   exchange.value = undefined;
@@ -325,11 +320,15 @@ function applyBrokerInstrument(instrument: BrokerInstrument | null) {
   brokerInstrument.value = instrument;
   symbol.value = instrument?.symbol;
   exchange.value = instrument?.exchange;
-  minMove.value = null;
+  minMove.value = instrument?.suggested_min_move ?? null;
   marketType.value = instrument?.market_type;
   timezone.value = instrument?.timezone ?? '';
   currency.value = instrument?.settlement_currency ?? '';
-  multiplier.value = null;
+  // FX quantity is in base-asset units and the broker supplies its quote currency.
+  multiplier.value =
+    instrument?.market_type === 'Forex' && instrument.settlement_currency
+      ? 1
+      : null;
   minimum.value = instrument?.minimum_quantity ?? null;
   step.value = instrument?.quantity_step ?? null;
 }
