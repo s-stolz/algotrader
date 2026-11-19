@@ -94,9 +94,15 @@ def run_vectorized_backtest(
         # Protective exits, schedule actions and pending fills can change exposure.
         # Supply each decision's candidate target; the matcher checks its side at close.
         actions = np.asarray(signal_matrix.signals_by_symbol[symbol])
+        long_actions = [
+            action for action in StrategySignal if action.target_signal == StrategySignal.LONG
+        ]
+        short_actions = [
+            action for action in StrategySignal if action.target_signal == StrategySignal.SHORT
+        ]
         quantities = model.target_quantity * (
-            np.isin(actions, (StrategySignal.OPEN_LONG, StrategySignal.LONG)).astype(float)
-            - np.isin(actions, (StrategySignal.OPEN_SHORT, StrategySignal.SHORT)).astype(float)
+            np.isin(actions, long_actions).astype(float)
+            - np.isin(actions, short_actions).astype(float)
         )
         execution_targets = strategy.transform_targets(
             ExecutionArrayBundle(feature_matrix.timestamp_ms, {symbol: quantities.tolist()})
