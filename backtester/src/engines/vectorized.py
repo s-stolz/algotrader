@@ -15,6 +15,7 @@ from domain.enums import (
     OrderSide,
     PriceSource,
     SignalTiming,
+    StrategySignal,
     TradeAccountingPolicy,
 )
 from domain.progress import report_progress
@@ -83,10 +84,27 @@ def run_vectorized_backtest(
 
     report_progress("simulating")
     feature_matrix = _build_feature_matrix(normalized)
-    execution_targets = strategy.build_execution_targets(
-        feature_matrix,
-        allowed_directions=request.execution.allowed_directions,
-    )
+    model = strategy.bar_model
+    position_rules = model is not None and model.position_rules is not None
+    signal_matrix = None
+    if model is not None and position_rules:
+        signal_matrix = model.build_signals(
+            feature_matrix, allowed_directions=request.execution.allowed_directions
+        )
+        # Protective exits, schedule actions and pending fills can change exposure.
+        # Supply each decision's candidate target; the matcher checks its side at close.
+        actions = np.asarray(signal_matrix.signals_by_symbol[symbol])
+        quantities = model.target_quantity * (
+            np.isin(actions, (StrategySignal.OPEN_LONG, StrategySignal.LONG)).astype(float)
+            - np.isin(actions, (StrategySignal.OPEN_SHORT, StrategySignal.SHORT)).astype(float)
+        )
+        execution_targets = strategy.transform_targets(
+            ExecutionArrayBundle(feature_matrix.timestamp_ms, {symbol: quantities.tolist()})
+        )
+    else:
+        execution_targets = strategy.build_execution_targets(
+            feature_matrix, allowed_directions=request.execution.allowed_directions
+        )
     timestamp_ms = normalized["timestamp_ms"].to_numpy(dtype="int64")
     target_values = _extract_target_values(
         execution_targets=execution_targets,
@@ -106,7 +124,7 @@ def run_vectorized_backtest(
 
         from engines.sized_targets_vectorized import run_sized_targets
 
-        signals = strategy.require_v1_parity_model().build_signals(
+        signals = signal_matrix or strategy.require_v1_parity_model().build_signals(
             feature_matrix, allowed_directions=request.execution.allowed_directions
         )
         signal_values = _extract_signal_values(
@@ -125,7 +143,7 @@ def run_vectorized_backtest(
         )
 
     protective_exit = _protective_exit_for_strategy(strategy)
-    if daily_controls and protective_exit is None:
+    if (daily_controls or position_rules) and protective_exit is None:
         protective_exit = ProtectiveExitSpec()
     if protective_exit is None:
         fill_result = generate_fills_from_targets(
@@ -138,7 +156,7 @@ def run_vectorized_backtest(
             commission_bps=float(request.execution.commission_bps),
         )
     else:
-        signal_matrix = strategy.require_v1_parity_model().build_signals(
+        signal_matrix = signal_matrix or strategy.require_v1_parity_model().build_signals(
             feature_matrix, allowed_directions=request.execution.allowed_directions
         )
         signal_values = _extract_signal_values(

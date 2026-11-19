@@ -1,7 +1,7 @@
 import unittest
 
 from data.warmup import compute_required_warmup_bars
-from domain.enums import AllowedDirections
+from domain.enums import AllowedDirections, StrategySignal
 from domain.types import FeatureMatrix, StrategyConfig
 from strategies.examples.macd_ema import build_macd_ema_strategy
 from strategies.registry import (
@@ -13,24 +13,35 @@ from strategies.registry import (
 
 
 class TestMacdEmaStrategy(unittest.TestCase):
-    def test_crossovers_require_the_price_filter_in_both_runtimes(self) -> None:
+    def test_crossovers_apply_price_and_signal_line_entry_filters_in_both_runtimes(self) -> None:
         model = build_macd_ema_strategy().require_v1_parity_model()
-        for previous_macd, current_macd, close, expected in (
-            (-1.0, 1.0, 11.0, 1),
-            (-1.0, 1.0, 9.0, 0),
-            (-1.0, 1.0, 10.0, 0),
-            (1.0, -1.0, 9.0, -1),
-            (1.0, -1.0, 11.0, 0),
-            (1.0, -1.0, 10.0, 0),
-            (1.0, 2.0, 11.0, 0),
-            (-1.0, -2.0, 9.0, 0),
-            (0.0, 1.0, 11.0, 1),
-            (0.0, -1.0, 9.0, -1),
-            (-1.0, 1.0, float("nan"), 0),
+        close_short = StrategySignal.CLOSE_SHORT
+        close_long = StrategySignal.CLOSE_LONG
+        for previous_gap, current_gap, signal, close, expected in (
+            (-1, 1, -0.5, 11, 1),
+            (-1, 1, -0.5, 9, close_short),
+            (-1, 1, -0.5, 10, close_short),
+            (-1, 1, 0.5, 11, close_short),
+            (-1, 1, 0, 11, close_short),
+            (1, -1, 0.5, 9, -1),
+            (1, -1, 0.5, 11, close_long),
+            (1, -1, 0.5, 10, close_long),
+            (1, -1, -0.5, 9, close_long),
+            (1, -1, 0, 9, close_long),
+            (1, 2, -0.5, 11, 0),
+            (-1, -2, 0.5, 9, 0),
+            (0, 1, -0.5, 11, 1),
+            (0, -1, 0.5, 9, -1),
+            (-1, 1, -0.5, float("nan"), close_short),
         ):
-            with self.subTest(previous=previous_macd, current=current_macd, close=close):
-                previous = {"macd": previous_macd, "macd_signal": 0.0, "close": 10.0, "ema": 10.0}
-                current = {"macd": current_macd, "macd_signal": 0.0, "close": close, "ema": 10.0}
+            with self.subTest(previous_gap=previous_gap, gap=current_gap, line=signal, close=close):
+                previous = {"macd": previous_gap, "macd_signal": 0.0, "close": 10.0, "ema": 10.0}
+                current = {
+                    "macd": signal + current_gap,
+                    "macd_signal": signal,
+                    "close": close,
+                    "ema": 10.0,
+                }
                 features = FeatureMatrix(
                     timestamp_ms=[0, 1],
                     features_by_symbol={
@@ -47,31 +58,49 @@ class TestMacdEmaStrategy(unittest.TestCase):
                     model.evaluate_sequential_signal(previous=None, current=current), 0
                 )
 
-    def test_filtered_opposite_cross_holds_until_a_qualifying_cross(self) -> None:
+    def test_opposite_cross_closes_or_reverses_in_each_direction_mode(self) -> None:
         strategy = build_macd_ema_strategy(quantity=2.0)
         features = FeatureMatrix(
             timestamp_ms=list(range(5)),
             features_by_symbol={
                 "TEST": {
                     "macd": [-1.0, 1.0, -1.0, 1.0, -1.0],
-                    "macd_signal": [0.0] * 5,
+                    "macd_signal": [-0.5, -0.5, 0.5, -0.5, 0.5],
                     "close": [10.0, 11.0, 11.0, 11.0, 9.0],
                     "ema": [10.0] * 5,
                 }
             },
         )
         for direction, expected in (
-            (AllowedDirections.LONG_AND_SHORT, [0.0, 2.0, 2.0, 2.0, -2.0]),
-            (AllowedDirections.LONG_ONLY, [0.0, 2.0, 2.0, 2.0, 0.0]),
+            (AllowedDirections.LONG_AND_SHORT, [0.0, 2.0, 0.0, 2.0, -2.0]),
+            (AllowedDirections.LONG_ONLY, [0.0, 2.0, 0.0, 2.0, 0.0]),
             (AllowedDirections.SHORT_ONLY, [0.0, 0.0, 0.0, 0.0, -2.0]),
         ):
             with self.subTest(direction=direction):
                 targets = strategy.build_execution_targets(features, allowed_directions=direction)
                 self.assertEqual(targets.target_quantity_by_symbol["TEST"], expected)
 
+    def test_touch_and_recross_keeps_the_existing_side(self) -> None:
+        strategy = build_macd_ema_strategy()
+        for side in (1, -1):
+            line = -0.5 * side
+            features = FeatureMatrix(
+                list(range(5)),
+                {
+                    "TEST": {
+                        "macd": [line + gap * side for gap in (-1, 1, 0, 1, -1)],
+                        "macd_signal": [line] * 5,
+                        "close": [10, 10 + side, 10, 10, 10],
+                        "ema": [10] * 5,
+                    }
+                },
+            )
+            targets = strategy.build_execution_targets(features)
+            self.assertEqual(targets.target_quantity_by_symbol["TEST"], [0, side, side, side, 0])
+
     def test_catalog_defaults_validation_and_warmup(self) -> None:
         entry = next(item for item in strategy_catalog() if item["strategy_id"] == "macd_ema")
-        self.assertEqual(entry["strategy_version"], 1)
+        self.assertEqual(entry["strategy_version"], 3)
         resolved = validate_parameters(StrategyConfig("macd_ema"))
         self.assertEqual(resolved.parameters["ema_window"], 200)
         self.assertEqual(compute_required_warmup_bars(resolve_strategy(resolved)), 200)

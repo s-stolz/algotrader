@@ -1,4 +1,4 @@
-"""MACD signal-line crossovers confirmed by a closing-price EMA filter."""
+"""Trade MACD crosses with EMA and signal-line entry filters."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from strategies.base import (
     StrategyDefinition,
 )
 from strategies.conditions import ConditionRule
+from strategies.position_rules import PositionRules
 from strategies.registry import ParameterInfo, register_strategy, reject_combination
 
 
@@ -28,7 +29,7 @@ def _validate_macd_parameters(parameters: Mapping[str, object]) -> None:
 
 @register_strategy(
     "macd_ema",
-    1,
+    3,
     display_name="MACD crossover with EMA filter",
     validator=_validate_macd_parameters,
 )
@@ -47,7 +48,9 @@ def build_macd_ema_strategy(
         float | None, ParameterInfo(minimum=0.0, exclusive_minimum=True)
     ] = None,
 ) -> StrategyDefinition:
-    """Hold until a qualifying opposite crossover or a configured protective exit."""
+    """On a cross, exit or reverse. Enter long above the EMA with signal below zero,
+    or short below the EMA with signal above zero. Protective exits may close earlier.
+    """
     for name, window in (
         ("fast_window", fast_window),
         ("slow_window", slow_window),
@@ -77,11 +80,23 @@ def build_macd_ema_strategy(
         IndicatorFeatureRequirement("macd_signal", "macd", "signal", macd_parameters),
         IndicatorFeatureRequirement("ema", "ema", "ema", {"window": ema_window, "source": "close"}),
     )
-    bar_model = BarStrategyModel(
-        entry_conditions=(ConditionRule.crossover("macd", "macd_signal"),),
-        exit_conditions=(ConditionRule.crossunder("macd", "macd_signal"),),
-        entry_filters=(ConditionRule.above("close", "ema"),),
-        exit_filters=(ConditionRule.below("close", "ema"),),
+    cross_up = ConditionRule.crossover("macd", "macd_signal")
+    cross_down = ConditionRule.crossunder("macd", "macd_signal")
+    bar_model = BarStrategyModel.from_position_rules(
+        PositionRules(
+            open_long=(
+                cross_up,
+                ConditionRule.above("close", "ema"),
+                ConditionRule.below("macd_signal", 0),
+            ),
+            close_long=(cross_down,),
+            open_short=(
+                cross_down,
+                ConditionRule.below("close", "ema"),
+                ConditionRule.above("macd_signal", 0),
+            ),
+            close_short=(cross_up,),
+        ),
         target_quantity=quantity,
         protective_exit=ProtectiveExitSpec(
             stop_loss_pct=stop_loss_pct,

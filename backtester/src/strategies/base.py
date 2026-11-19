@@ -12,6 +12,7 @@ from domain.types import ExecutionArrayBundle, FeatureMatrix, ProtectiveExitSpec
 
 from strategies.conditions import ConditionRule
 from strategies.orders import OrderStrategyModel
+from strategies.position_rules import PositionRules
 
 DecisionModel = Callable[[FeatureMatrix], SignalMatrix]
 PositionBuilder = Callable[[SignalMatrix], ExecutionArrayBundle]
@@ -95,7 +96,23 @@ class BarStrategyModel:
     exit_filters: Tuple[ConditionRule, ...] = field(default_factory=tuple)
     flat_conditions: Tuple[ConditionRule, ...] = field(default_factory=tuple)
 
+    position_rules: PositionRules | None = None
+
+    @classmethod
+    def from_position_rules(
+        cls,
+        rules: PositionRules,
+        *,
+        target_quantity: float,
+        protective_exit: ProtectiveExitSpec = ProtectiveExitSpec(),
+    ) -> "BarStrategyModel":
+        return cls((), (), target_quantity, protective_exit, position_rules=rules)
+
     def __post_init__(self) -> None:
+        if self.position_rules is not None and any(
+            (self.entry_conditions, self.exit_conditions, self.entry_filters, self.exit_filters)
+        ):
+            raise ValueError("Choose position rules or directional conditions and filters")
         if not math.isfinite(float(self.target_quantity)) or float(self.target_quantity) <= 0.0:
             raise ValueError("bar strategy target_quantity must be positive and finite")
         if not isinstance(self.protective_exit, ProtectiveExitSpec):
@@ -117,32 +134,14 @@ class BarStrategyModel:
         signals_by_symbol: dict[str, list[int]] = {}
 
         for symbol, feature_map in features.features_by_symbol.items():
-            entries = _combine_condition_masks(
-                conditions=self.entry_conditions,
-                feature_map=feature_map,
-                expected_size=len(features.timestamp_ms),
-            )
-            exits = _combine_condition_masks(
-                conditions=self.exit_conditions,
-                feature_map=feature_map,
-                expected_size=len(features.timestamp_ms),
-            )
-
-            for condition in self.entry_filters:
-                entries &= condition.evaluate_vectorized(feature_map)
-            for condition in self.exit_filters:
-                exits &= condition.evaluate_vectorized(feature_map)
-
-            available = (
-                np.asarray(feature_map.get("indicators_available", np.ones(len(entries)))) == 1.0
-            )
-            if allowed_directions != AllowedDirections.SHORT_ONLY:
-                entries &= available
-            if allowed_directions != AllowedDirections.LONG_ONLY:
-                exits &= available
-            signal = np.zeros(len(features.timestamp_ms), dtype=np.int64)
-            signal[entries] = 1
-            signal[exits] = -1
+            if self.position_rules is not None:
+                signal = self.position_rules.vectorized(
+                    feature_map, len(features.timestamp_ms), allowed_directions
+                )
+            else:
+                signal = self._directional_signals(
+                    feature_map, len(features.timestamp_ms), allowed_directions
+                )
             flatten = _combine_condition_masks(
                 conditions=self.flat_conditions,
                 feature_map=feature_map,
@@ -156,6 +155,40 @@ class BarStrategyModel:
             signals_by_symbol=signals_by_symbol,
         )
 
+    def _directional_signals(
+        self,
+        feature_map: Mapping[str, Sequence[float]],
+        count: int,
+        allowed_directions: AllowedDirections,
+    ) -> np.ndarray:
+        entries = _combine_condition_masks(
+            conditions=self.entry_conditions,
+            feature_map=feature_map,
+            expected_size=count,
+        )
+        exits = _combine_condition_masks(
+            conditions=self.exit_conditions,
+            feature_map=feature_map,
+            expected_size=count,
+        )
+
+        for condition in self.entry_filters:
+            entries &= condition.evaluate_vectorized(feature_map)
+        for condition in self.exit_filters:
+            exits &= condition.evaluate_vectorized(feature_map)
+
+        available = (
+            np.asarray(feature_map.get("indicators_available", np.ones(len(entries)))) == 1.0
+        )
+        if allowed_directions != AllowedDirections.SHORT_ONLY:
+            entries &= available
+        if allowed_directions != AllowedDirections.LONG_ONLY:
+            exits &= available
+        signal = np.zeros(count, dtype=np.int64)
+        signal[entries] = 1
+        signal[exits] = -1
+        return signal
+
     def build_positions(
         self,
         signals: SignalMatrix,
@@ -167,6 +200,8 @@ class BarStrategyModel:
 
         for symbol, raw_signals in signals.signals_by_symbol.items():
             signal_arr = np.asarray(raw_signals, dtype=np.int64)
+            if self.position_rules is not None:
+                signal_arr = _resolve_position_signals(signal_arr, allowed_directions)
             target = np.full(signal_arr.shape[0], np.nan, dtype=np.float64)
             if allowed_directions == AllowedDirections.LONG_ONLY:
                 target[signal_arr > 0] = self.target_quantity
@@ -211,6 +246,8 @@ class BarStrategyModel:
             for condition in self.flat_conditions
         ):
             return StrategySignal.FLAT
+        if self.position_rules is not None:
+            return self.position_rules.sequential(previous, current, allowed_directions)
         available = current.get("indicators_available", 1.0) == 1.0
         if (
             (available or allowed_directions == AllowedDirections.LONG_ONLY)
@@ -278,11 +315,49 @@ class StrategyDefinition:
         else:
             signals = self.decision_model(features)
             targets = self.position_builder(signals)
+        return self.transform_targets(targets)
+
+    def transform_targets(self, targets: ExecutionArrayBundle) -> ExecutionArrayBundle:
         if self.sizing_model is not None:
             targets = self.sizing_model(targets)
         for risk_rule in self.risk_rules:
             targets = risk_rule(targets)
         return targets
+
+
+def _resolve_position_signals(signals: np.ndarray, directions: AllowedDirections) -> np.ndarray:
+    """Jump between target changes using candidate indices for each current position."""
+    long, short, flat = StrategySignal.LONG, StrategySignal.SHORT, StrategySignal.FLAT
+    if directions == AllowedDirections.LONG_ONLY:
+        signals = np.where(signals == short, StrategySignal.CLOSE_LONG, signals)
+        signals = np.where(signals == StrategySignal.OPEN_SHORT, StrategySignal.HOLD, signals)
+    elif directions == AllowedDirections.SHORT_ONLY:
+        signals = np.where(signals == long, StrategySignal.CLOSE_SHORT, signals)
+        signals = np.where(signals == StrategySignal.OPEN_LONG, StrategySignal.HOLD, signals)
+    transitions = {
+        state: [
+            action
+            for action in StrategySignal
+            if StrategySignal.applies(action, position) and action.target_signal != state
+        ]
+        for state, position in ((flat, 0), (long, 1), (short, -1))
+    }
+    candidates = {
+        state: np.flatnonzero(np.isin(signals, actions)) for state, actions in transitions.items()
+    }
+    resolved = np.zeros_like(signals)
+    state = flat
+    start = 0
+    while start < len(signals):
+        indices = candidates[state]
+        offset = np.searchsorted(indices, start)
+        if offset == len(indices):
+            break
+        index = indices[offset]
+        state = StrategySignal(signals[index]).target_signal
+        resolved[index] = state
+        start = index + 1
+    return resolved
 
 
 def _combine_condition_masks(

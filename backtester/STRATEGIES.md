@@ -159,6 +159,26 @@ when decisions also need current input availability. Both engines consume only
 completed candles. The loader includes the current day's capture history and
 indicator warmup even when a run starts after the cutoff.
 
+## Separate long and short rules
+
+Use `BarStrategyModel.from_position_rules(PositionRules(...), target_quantity=...)`
+when entries and exits have independent conditions. Declare `open_long`, `close_long`,
+`open_short`, and `close_short` as tuples of conditions. Each action requires every
+condition in its tuple to match on the completed candle. An empty tuple disables
+that action. Conditions accept a feature name or a finite numeric threshold on
+the right, for example `ConditionRule.below("macd_signal", 0)`.
+
+A matching exit applies only to its side. Opening the opposite side on the same
+decision requires both the exit and the new entry. Direction restrictions and
+indicator availability gate entries. Exits still need valid values for their own
+conditions. If both sides request entry, neither opens. An exit suppresses an
+entry for its own side before resolving the opposite entry. Pending target orders
+count toward exposure. A protective exit releases the position immediately, so a
+later entry decision uses the updated exposure.
+
+See the [MACD example](src/strategies/examples/macd_ema.py) for a strategy with
+filtered entries and unfiltered crossover exits.
+
 ## Explicit exits
 
 `BarStrategyModel.flat_conditions` is an optional tuple of conditions combined

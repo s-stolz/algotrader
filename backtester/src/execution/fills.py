@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from domain.enums import ExitReason, GapPolicy, IntrabarExitPolicy, OrderSide
+from domain.enums import ExitReason, GapPolicy, IntrabarExitPolicy, OrderSide, StrategySignal
 from domain.schedule import DAY_MS, DailyTradingSchedule
 from domain.types import Fill
 from numpy.typing import ArrayLike, NDArray
@@ -625,14 +625,16 @@ def _queue_signal_target_delta(
     signal: int,
     signal_target: float,
 ) -> float:
-    if signal == 0:
+    if signal == StrategySignal.HOLD:
+        return desired_target
+    effective_position = actual_position + _pending_total(pending)
+    if not StrategySignal.applies(signal, effective_position):
         return desired_target
 
     next_desired_target = signal_target
     if next_desired_target == desired_target:
         return desired_target
 
-    effective_position = actual_position + _pending_total(pending)
     target_delta = next_desired_target - effective_position
     if target_delta != 0.0:
         pending.append(_PendingDelta(quantity=float(target_delta)))

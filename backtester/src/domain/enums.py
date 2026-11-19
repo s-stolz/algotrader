@@ -8,6 +8,31 @@ class StrategySignal(IntEnum):
     HOLD = 0
     LONG = 1
     FLAT = 2
+    CLOSE_LONG = 3
+    CLOSE_SHORT = 4
+    OPEN_LONG = 5
+    OPEN_SHORT = 6
+
+    @property
+    def target_signal(self) -> "StrategySignal":
+        if self in (self.CLOSE_LONG, self.CLOSE_SHORT):
+            return self.FLAT
+        if self == self.OPEN_LONG:
+            return self.LONG
+        if self == self.OPEN_SHORT:
+            return self.SHORT
+        return self
+
+    @staticmethod
+    def applies(signal: int, position: float) -> bool:
+        """Directional opens require flat exposure unless the opposite exit also matched."""
+        if signal == StrategySignal.CLOSE_LONG:
+            return position > 0
+        if signal == StrategySignal.CLOSE_SHORT:
+            return position < 0
+        if signal in (StrategySignal.OPEN_LONG, StrategySignal.OPEN_SHORT):
+            return position == 0
+        return signal != StrategySignal.HOLD
 
 
 class AllowedDirections(str, Enum):

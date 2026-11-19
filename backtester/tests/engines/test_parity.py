@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 
 import pandas as pd
 from app.backtest_runner import run_backtest
@@ -12,6 +13,7 @@ from domain.enums import (
     OrderSide,
     TradeDirection,
 )
+from domain.risk import InstrumentSpec, SizingPolicy
 from domain.schedule import DailyTradingSchedule
 from domain.types import (
     BacktestRequest,
@@ -21,6 +23,7 @@ from domain.types import (
 )
 from strategies.base import BarStrategyModel, ProtectiveExitSpec, StrategyDefinition
 from strategies.conditions import ConditionRule
+from strategies.position_rules import PositionRules
 
 
 class TestBacktestEngineParity(unittest.TestCase):
@@ -512,6 +515,63 @@ class TestBacktestEngineParity(unittest.TestCase):
             engine=engine,
             data_granularity=data_granularity,
         )
+
+    def test_position_rules_resolve_against_exposure_after_fills_and_stops(self) -> None:
+        model = BarStrategyModel.from_position_rules(
+            PositionRules(
+                open_long=(ConditionRule.above("close", 101),),
+                open_short=(ConditionRule.below("close", 99),),
+                close_long=(ConditionRule.above("volume", 10),),
+                close_short=(ConditionRule.below("volume", 2),),
+            ),
+            target_quantity=1,
+            protective_exit=ProtectiveExitSpec(stop_loss_pct=5),
+        )
+        strategy = StrategyDefinition(
+            "position_rules",
+            ("close", "volume"),
+            model.build_signals,
+            model.build_positions,
+            bar_model=model,
+        )
+        # A short entry alone cannot reverse the long. A stop on bar 3 makes the
+        # identical short entry eligible. A short exit releases it on bar 5.
+        closes = [102, 98, 100, 98, 100, 100]
+        bars = pd.DataFrame(
+            {
+                "timestamp_ms": [i * 60_000 for i in range(6)],
+                "symbol": ["AAPL"] * 6,
+                "open": [100] * 6,
+                "high": [102] * 6,
+                "low": [97, 97, 97, 94, 97, 97],
+                "close": closes,
+                "volume": [5, 5, 1, 5, 1, 5],
+            }
+        )
+        for sizing in (None, SizingPolicy("units", 1, 10)):
+            results = []
+            for engine in (BacktestEngine.VECTORIZED, BacktestEngine.EVENT_DRIVEN):
+                request = _build_request_for_strategy(
+                    engine=engine, strategy=strategy, start_ms=0, end_ms=360_000
+                )
+                if sizing:
+                    request = replace(
+                        request,
+                        timeframe="M1",
+                        execution=ExecutionConfig(sizing=sizing),
+                        instrument=InstrumentSpec(1, "USD", 1, 1, 1, 0.01),
+                    )
+                results.append(run_backtest(request=request, bars=bars, strategy=strategy))
+            self.assertEqual(results[0].fills, results[1].fills)
+            self.assertEqual(results[0].equity_curve, results[1].equity_curve)
+            self.assertEqual(
+                [fill.timestamp_ms for fill in results[0].fills],
+                [60_000, 180_000, 240_000, 300_000],
+            )
+            self.assertEqual(
+                [trade.exit_reason for trade in results[0].trades],
+                [ExitReason.STOP_LOSS, ExitReason.SIGNAL],
+            )
 
     def test_macd_ema_results_match_across_engines(self) -> None:
         start_ms = 1_700_000_000_000

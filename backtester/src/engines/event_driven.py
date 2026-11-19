@@ -759,7 +759,10 @@ def _queue_target_delta_from_signal(
     signal: int,
     allowed_directions: AllowedDirections,
 ) -> None:
-    if signal == 0:
+    if signal == StrategySignal.HOLD:
+        return
+    effective_position = state.actual_position + _pending_total(state.pending)
+    if not StrategySignal.applies(signal, effective_position):
         return
 
     next_raw_target = _target_quantity_for_signal(
@@ -779,7 +782,6 @@ def _queue_target_delta_from_signal(
         state.raw_desired_target = next_raw_target
         return
 
-    effective_position = state.actual_position + _pending_total(state.pending)
     target_delta = next_desired_target - effective_position
 
     state.raw_desired_target = next_raw_target
@@ -796,6 +798,7 @@ def _target_quantity_for_signal(
     target_quantity: float,
     allowed_directions: AllowedDirections,
 ) -> float:
+    signal = StrategySignal(signal).target_signal
     if signal == StrategySignal.FLAT:
         return 0.0
     if signal > 0:

@@ -173,12 +173,26 @@ class TestConditionHelpers(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing required feature"):
             rule.evaluate_sequential(previous=None, current={"fast": 2.0})
 
-    def test_condition_rule_rejects_non_string_feature_names(self) -> None:
+    def test_numeric_threshold_cross_uses_previous_value_and_rejects_nonfinite_data(self):
+        rule = ConditionRule.crossover("line", 0)
+        values = [-1.0, 0, 1.0, float("nan"), 1.0]
+        expected = [False, False, True, False, False]
+        self.assertEqual(rule.evaluate_vectorized({"line": values}).tolist(), expected)
+        previous = None
+        for value, crossed in zip(values, expected):
+            current = {"line": value}
+            self.assertEqual(rule.evaluate_sequential(previous=previous, current=current), crossed)
+            previous = current
+        for invalid in (float("inf"), float("nan")):
+            with self.assertRaisesRegex(ValueError, "finite number"):
+                ConditionRule.above("line", invalid)
+
+    def test_condition_rule_rejects_invalid_operands(self) -> None:
         with self.assertRaisesRegex(ValueError, "left_feature"):
             ConditionRule.above(cast(Any, None), "slow")
 
         with self.assertRaisesRegex(ValueError, "right_feature"):
-            ConditionRule.below("fast", cast(Any, 123))
+            ConditionRule.below("fast", cast(Any, True))
 
 
 if __name__ == "__main__":

@@ -24,26 +24,27 @@ class ConditionOperator(str, Enum):
 class ConditionRule:
     left_feature: str
     operator: ConditionOperator
-    right_feature: str
+    right_feature: str | float
 
     def __post_init__(self) -> None:
         if not isinstance(self.left_feature, str):
             raise ValueError("condition left_feature must be a non-empty string")
-        if not isinstance(self.right_feature, str):
-            raise ValueError("condition right_feature must be a non-empty string")
-
+        right_feature = self.right_feature
+        if isinstance(right_feature, str):
+            right_feature = right_feature.strip()
+        elif type(right_feature) not in (float, int) or not math.isfinite(right_feature):
+            raise ValueError("condition right_feature must be a feature name or finite number")
         left_feature = self.left_feature.strip()
-        right_feature = self.right_feature.strip()
         if not left_feature:
             raise ValueError("condition left_feature must be non-empty")
-        if not right_feature:
+        if right_feature == "":
             raise ValueError("condition right_feature must be non-empty")
         object.__setattr__(self, "left_feature", left_feature)
         object.__setattr__(self, "right_feature", right_feature)
         object.__setattr__(self, "operator", ConditionOperator(self.operator))
 
     @classmethod
-    def crossover(cls, left_feature: str, right_feature: str) -> "ConditionRule":
+    def crossover(cls, left_feature: str, right_feature: str | float) -> "ConditionRule":
         return cls(
             left_feature=left_feature,
             operator=ConditionOperator.CROSSOVER,
@@ -51,7 +52,7 @@ class ConditionRule:
         )
 
     @classmethod
-    def crossunder(cls, left_feature: str, right_feature: str) -> "ConditionRule":
+    def crossunder(cls, left_feature: str, right_feature: str | float) -> "ConditionRule":
         return cls(
             left_feature=left_feature,
             operator=ConditionOperator.CROSSUNDER,
@@ -59,7 +60,7 @@ class ConditionRule:
         )
 
     @classmethod
-    def above(cls, left_feature: str, right_feature: str) -> "ConditionRule":
+    def above(cls, left_feature: str, right_feature: str | float) -> "ConditionRule":
         return cls(
             left_feature=left_feature,
             operator=ConditionOperator.ABOVE,
@@ -67,7 +68,7 @@ class ConditionRule:
         )
 
     @classmethod
-    def below(cls, left_feature: str, right_feature: str) -> "ConditionRule":
+    def below(cls, left_feature: str, right_feature: str | float) -> "ConditionRule":
         return cls(
             left_feature=left_feature,
             operator=ConditionOperator.BELOW,
@@ -75,11 +76,11 @@ class ConditionRule:
         )
 
     @classmethod
-    def at_least(cls, left_feature: str, right_feature: str) -> "ConditionRule":
+    def at_least(cls, left_feature: str, right_feature: str | float) -> "ConditionRule":
         return cls(left_feature, ConditionOperator.AT_LEAST, right_feature)
 
     @classmethod
-    def at_most(cls, left_feature: str, right_feature: str) -> "ConditionRule":
+    def at_most(cls, left_feature: str, right_feature: str | float) -> "ConditionRule":
         return cls(left_feature, ConditionOperator.AT_MOST, right_feature)
 
     def evaluate_vectorized(
@@ -144,15 +145,20 @@ class ConditionRule:
         missing = [
             feature_name
             for feature_name in (self.left_feature, self.right_feature)
-            if feature_name not in feature_map
+            if isinstance(feature_name, str) and feature_name not in feature_map
         ]
         if missing:
             missing_text = ", ".join(missing)
             raise ValueError(f"condition is missing required feature(s): {missing_text}")
-        return feature_map[self.left_feature], feature_map[self.right_feature]
+        left = feature_map[self.left_feature]
+        if isinstance(self.right_feature, str):
+            return left, feature_map[self.right_feature]
+        return left, np.broadcast_to(self.right_feature, np.shape(left))
 
     @staticmethod
-    def _scalar_operand(feature_map: Mapping[str, float], feature_name: str) -> float:
+    def _scalar_operand(feature_map: Mapping[str, float], feature_name: str | float) -> float:
+        if not isinstance(feature_name, str):
+            return feature_name
         if feature_name not in feature_map:
             raise ValueError(f"condition is missing required feature(s): {feature_name}")
         return float(feature_map[feature_name])

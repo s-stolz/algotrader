@@ -7,6 +7,7 @@ from domain.orders import (
     OrderAction,
     OrderCommand,
     OrderProtection,
+    target_signal_applies,
 )
 from domain.progress import CandleProgress, report_progress
 from domain.types import BacktestResult, PortfolioSnapshot
@@ -80,7 +81,7 @@ def run_sized_targets(  # noqa: C901
         )
         if state.depleted:
             break
-        if not signal:
+        if not target_signal_applies(signal, state.position, state.active.values()):
             continue
         direction = 0 if target_quantity == 0 else (1 if target_quantity > 0 else -1)
         if (direction > 0 and execution.allowed_directions == AllowedDirections.SHORT_ONLY) or (

@@ -1,10 +1,11 @@
 """Persistent order commands emitted at completed strategy-candle boundaries."""
 
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from enum import Enum
 
-from domain.enums import OrderSide
+from domain.enums import OrderSide, StrategySignal
 
 
 class OrderAction(str, Enum):
@@ -177,6 +178,16 @@ class LimitOrder:
                 self.protection.resolve_ticks(min_move) if self.protection is not None else None
             ),
         )
+
+
+def target_signal_applies(signal: int, position: float, pending: Iterable[LimitOrder]) -> bool:
+    """Include outstanding target orders when resolving a side-specific decision."""
+    if signal == StrategySignal.HOLD:
+        return False
+    pending_delta = sum(
+        order.quantity if order.side == OrderSide.BUY else -order.quantity for order in pending
+    )
+    return StrategySignal.applies(signal, position + pending_delta)
 
 
 @dataclass(frozen=True)

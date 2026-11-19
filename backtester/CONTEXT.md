@@ -59,6 +59,7 @@ For Backtest/Run commands, queue invariants, versions, or replay format, read
 - **Strategy Signal:** directional intent. Zero holds the target. Direction-neutral
   SMA signals map bullish/bearish to long/short in `long_and_short`, to long/flat
   in `long_only`, and flat/short in `short_only`. An already-flat exit emits nothing.
+- **Position rules:** explicit long/short entry and exit conditions resolve against current exposure, including pending target orders. See [separate long and short rules](STRATEGIES.md#separate-long-and-short-rules).
 - **Flat Target:** an explicit exit to cash, distinct from a zero hold signal.
   Declarative `flat_conditions` emit `StrategySignal.FLAT` independently of
   indicator availability and directional filters, taking priority over long/short
