@@ -31,6 +31,9 @@ from domain.types import StrategyConfig
 from strategies.base import StrategyDefinition
 from strategies.source_archive import read_sources, reload_sources, retain_examples
 
+SetupPurpose = Literal["sizing", "stop_loss", "take_profit"]
+_ALL_SETUP_SOURCES: tuple[SetupPurpose, ...] = get_args(SetupPurpose)
+
 
 @dataclass(frozen=True)
 class ParameterInfo:
@@ -40,12 +43,8 @@ class ParameterInfo:
     exclusive_maximum: bool = False
     choices: tuple[int | float | str, ...] | None = None
     description: str | None = None
-    purpose: str | None = None
+    purpose: SetupPurpose | None = None
     display_name: str | None = None
-
-
-SetupPurpose = Literal["sizing", "stop_loss", "take_profit"]
-_ALL_SETUP_SOURCES: tuple[SetupPurpose, ...] = ("sizing", "stop_loss", "take_profit")
 
 
 @dataclass(frozen=True)
