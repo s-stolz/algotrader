@@ -10,7 +10,7 @@ from typing import Any, Callable, Iterable, Mapping, TypeVar, cast
 
 from db_accessor_client import normalize_timeframe_code
 from domain.enums import AllowedDirections
-from domain.risk import InstrumentSpec
+from domain.risk import InstrumentSpec, SizingPolicy
 from domain.schedule import DailyTradingSchedule
 from domain.types import BacktestRequest, BacktestRequestSnapshot, StrategyConfig
 from strategies.registry import (
@@ -130,14 +130,33 @@ def _schedule_axis(definition: BacktestDefinition) -> list[DailyTradingSchedule 
     return list(_unique(definition.daily_schedules))
 
 
-def _strategy_schema(definition: BacktestDefinition) -> list[dict[str, object]]:
-    strategy = definition.shared_request.strategy
+def _catalog_entry(strategy: StrategyConfig) -> dict[str, object]:
     entry = next(
         (item for item in strategy_catalog() if item["strategy_id"] == strategy.strategy_id),
         None,
     )
     if entry is None or entry["strategy_version"] != strategy.strategy_version:
         raise StrategyVersionUnavailableError("strategy_version_unavailable")
+    return entry
+
+
+def resolve_creation_sizing(request: BacktestRequest) -> BacktestRequest:
+    entry = _catalog_entry(request.strategy)
+    provides = cast(list[str], entry["provides"])
+    sizing = request.execution.sizing
+    if sizing is None:
+        sizing = SizingPolicy() if "sizing" in provides else SizingPolicy("units", 1)
+        return replace(request, execution=replace(request.execution, sizing=sizing))
+    if sizing.mode == "strategy" and "sizing" not in provides:
+        raise InvalidBacktestRequestError(
+            "This strategy does not provide a position size. Select a sizing mode.",
+            fields=("sizing",),
+        )
+    return request
+
+
+def _strategy_schema(definition: BacktestDefinition) -> list[dict[str, object]]:
+    entry = _catalog_entry(definition.shared_request.strategy)
     schema = cast(list[dict[str, object]], entry["parameters"])
     unknown = set(definition.parameters) - {str(field["name"]) for field in schema}
     if unknown:

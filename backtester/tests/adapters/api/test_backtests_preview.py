@@ -72,6 +72,32 @@ class TestBacktestPreviewRoutes(unittest.TestCase):
     def tearDown(self) -> None:
         self.client.close()
 
+    def test_sizing_defaults_follow_strategy_capabilities_with_round_turn_fees(self) -> None:
+        definition = _definition()
+        definition["parameter_axes"] = {}
+        fixed = {"rate": 3.5, "units_per_lot": 100000}
+        definition["execution"]["round_turn_commission"] = fixed
+        for strategy_id, version, expected in (
+            ("macd_ema", 4, {"mode": "units", "value": 1, "leverage": 1}),
+            ("sma_crossover", 1, {"mode": "strategy", "leverage": 1}),
+        ):
+            with self.subTest(strategy_id=strategy_id):
+                definition["strategy"] = {"strategy_id": strategy_id, "strategy_version": version}
+                response = self.client.post("/backtests/preview", json=definition)
+                self.assertEqual(response.status_code, 200, response.text)
+                execution = response.json()["candidates"][0]["request"]["execution"]
+                self.assertEqual(execution["sizing"], expected)
+                self.assertEqual(execution["round_turn_commission"], fixed)
+
+    def test_explicit_unsupported_strategy_sizing_is_rejected(self) -> None:
+        definition = _definition()
+        definition["strategy"] = {"strategy_id": "macd_ema", "strategy_version": 4}
+        definition["parameter_axes"] = {}
+        definition["execution"]["sizing"] = {"mode": "strategy"}
+        response = self.client.post("/backtests/preview", json=definition)
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(response.json()["detail"]["fields"], ["sizing"])
+
     def test_fixed_commission_requires_explicit_lot_conversion(self) -> None:
         definition = _definition()
         definition["execution"].update(commission_bps=0, round_turn_commission={"rate": 3.5})

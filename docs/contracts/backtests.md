@@ -518,6 +518,8 @@ inputs to their declared defaults. Untagged shared inputs stay active.
 The `strategy` mode is labeled **Strategy-provided** for sizing, stop-loss, and
 take-profit: the strategy supplies the corresponding quantity or protective value.
 
+For new Backtests, omitted sizing selects Strategy-provided when the registered strategy declares sizing support and one fixed unit otherwise. An explicit unsupported Strategy-provided sizing selection fails preview and acceptance. Saved Run quantities remain reproducible.
+
 Sizing uses submission-time equity including unrealized PnL. Money risk is the
 entry-to-stop loss excluding costs, per entry rather than a combined-position cap.
 Pending entries use their specified price; next-open market entries use the latest
