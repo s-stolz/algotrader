@@ -28,16 +28,21 @@ class RoundTurnCommission:
         positive("units per contract or lot", self.units_per_lot)
 
 
-def fill_commission(
-    quantity: float,
-    price: float,
-    multiplier: float,
-    commission_bps: float,
-    round_turn: RoundTurnCommission | None,
-) -> float:
-    if round_turn is not None:
-        return quantity / round_turn.units_per_lot * round_turn.rate / 2
-    return quantity * price * multiplier * commission_bps / 10_000
+@dataclass(frozen=True)
+class CommissionPolicy:
+    bps: float = 0.0
+    round_turn: RoundTurnCommission | None = None
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.bps) or self.bps < 0:
+            raise ValueError("commission_bps must be finite and nonnegative")
+        if self.round_turn and self.bps:
+            raise ValueError("Select one commission type")
+
+    def fee(self, quantity: float, price: float, multiplier: float = 1.0) -> float:
+        if self.round_turn is not None:
+            return quantity / self.round_turn.units_per_lot * self.round_turn.rate / 2
+        return quantity * price * multiplier * self.bps / 10_000
 
 
 @dataclass(frozen=True)

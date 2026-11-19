@@ -22,7 +22,13 @@ from domain.enums import (
     TradeDirection,
 )
 from domain.orders import IntrabarExecutionPolicy
-from domain.risk import InstrumentSpec, ProtectionSetting, RoundTurnCommission, SizingPolicy
+from domain.risk import (
+    CommissionPolicy,
+    InstrumentSpec,
+    ProtectionSetting,
+    RoundTurnCommission,
+    SizingPolicy,
+)
 from domain.schedule import DailyTradingSchedule
 
 BACKTEST_REQUEST_SCHEMA_VERSION = 3
@@ -82,10 +88,12 @@ class ExecutionConfig:
     stop_loss: ProtectionSetting | None = None
     take_profit: ProtectionSetting | None = None
     round_turn_commission: RoundTurnCommission | None = None
+    commission: CommissionPolicy = field(init=False, repr=False)
 
     def __post_init__(self) -> None:  # noqa: C901
-        if self.round_turn_commission and self.commission_bps:
-            raise ValueError("Select one commission type")
+        object.__setattr__(
+            self, "commission", CommissionPolicy(self.commission_bps, self.round_turn_commission)
+        )
         if self.execution_mode not in ("targets", "orders"):
             raise ValueError("execution_mode must be targets or orders")
         if not math.isfinite(self.spread) or self.spread < 0:
@@ -145,10 +153,6 @@ class ExecutionConfig:
             raise ValueError(f"intrabar_exit_policy must be one of: {valid_values}") from exc
         object.__setattr__(self, "intrabar_exit_policy", intrabar_exit_policy)
 
-        if not math.isfinite(self.commission_bps):
-            raise ValueError("commission_bps must be finite")
-        if self.commission_bps < 0.0:
-            raise ValueError("commission_bps must be >= 0")
         if not math.isfinite(self.slippage_bps):
             raise ValueError("slippage_bps must be finite")
         if self.slippage_bps < 0.0:
