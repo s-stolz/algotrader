@@ -156,12 +156,12 @@ class ConditionRule:
         return left, np.broadcast_to(self.right_feature, np.shape(left))
 
     @staticmethod
-    def _scalar_operand(feature_map: Mapping[str, float], feature_name: str | float) -> float:
-        if not isinstance(feature_name, str):
-            return feature_name
-        if feature_name not in feature_map:
-            raise ValueError(f"condition is missing required feature(s): {feature_name}")
-        return float(feature_map[feature_name])
+    def _scalar_operand(feature_map: Mapping[str, float], operand: str | float) -> float:
+        if not isinstance(operand, str):
+            return operand
+        if operand not in feature_map:
+            raise ValueError(f"condition is missing required feature(s): {operand}")
+        return float(feature_map[operand])
 
 
 def _as_comparable_arrays(

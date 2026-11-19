@@ -135,11 +135,11 @@ class BarStrategyModel:
 
         for symbol, feature_map in features.features_by_symbol.items():
             if self.position_rules is not None:
-                signal = self.position_rules.vectorized(
+                signal = self.position_rules.evaluate_vectorized(
                     feature_map, len(features.timestamp_ms), allowed_directions
                 )
             else:
-                signal = self._directional_signals(
+                signal = self._evaluate_directional_signals(
                     feature_map, len(features.timestamp_ms), allowed_directions
                 )
             flatten = _combine_condition_masks(
@@ -155,7 +155,7 @@ class BarStrategyModel:
             signals_by_symbol=signals_by_symbol,
         )
 
-    def _directional_signals(
+    def _evaluate_directional_signals(
         self,
         feature_map: Mapping[str, Sequence[float]],
         count: int,
@@ -247,7 +247,7 @@ class BarStrategyModel:
         ):
             return StrategySignal.FLAT
         if self.position_rules is not None:
-            return self.position_rules.sequential(previous, current, allowed_directions)
+            return self.position_rules.evaluate_sequential(previous, current, allowed_directions)
         available = current.get("indicators_available", 1.0) == 1.0
         if (
             (available or allowed_directions == AllowedDirections.LONG_ONLY)

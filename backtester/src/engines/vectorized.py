@@ -85,9 +85,9 @@ def run_vectorized_backtest(
     report_progress("simulating")
     feature_matrix = _build_feature_matrix(normalized)
     model = strategy.bar_model
-    position_rules = model is not None and model.position_rules is not None
+    has_position_rules = model is not None and model.position_rules is not None
     signal_matrix = None
-    if model is not None and position_rules:
+    if model is not None and has_position_rules:
         signal_matrix = model.build_signals(
             feature_matrix, allowed_directions=request.execution.allowed_directions
         )
@@ -143,7 +143,7 @@ def run_vectorized_backtest(
         )
 
     protective_exit = _protective_exit_for_strategy(strategy)
-    if (daily_controls or position_rules) and protective_exit is None:
+    if (daily_controls or has_position_rules) and protective_exit is None:
         protective_exit = ProtectiveExitSpec()
     if protective_exit is None:
         fill_result = generate_fills_from_targets(
@@ -172,7 +172,7 @@ def run_vectorized_backtest(
             low_prices=low_prices,
             target_quantity=target_values,
             signal_values=signal_values,
-            reset_target_on_expiry=position_rules,
+            reset_target_on_expiry=has_position_rules,
             stop_loss_pct=protective_exit.stop_loss_pct,
             take_profit_pct=protective_exit.take_profit_pct,
             daily_schedule=request.execution.daily_schedule,

@@ -30,5 +30,7 @@ class TestPositionRules(unittest.TestCase):
             )
             features = {key: [value] for key, value in current.items()}
             directions = AllowedDirections.LONG_AND_SHORT
-            self.assertEqual(rules.vectorized(features, 1, directions).tolist(), [expected])
-            self.assertEqual(rules.sequential(None, current, directions), expected)
+            self.assertEqual(
+                rules.evaluate_vectorized(features, 1, directions).tolist(), [expected]
+            )
+            self.assertEqual(rules.evaluate_sequential(None, current, directions), expected)
