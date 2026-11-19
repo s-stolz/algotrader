@@ -172,6 +172,7 @@ def run_vectorized_backtest(
             low_prices=low_prices,
             target_quantity=target_values,
             signal_values=signal_values,
+            reset_target_on_expiry=position_rules,
             stop_loss_pct=protective_exit.stop_loss_pct,
             take_profit_pct=protective_exit.take_profit_pct,
             daily_schedule=request.execution.daily_schedule,

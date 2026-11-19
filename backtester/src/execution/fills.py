@@ -177,6 +177,7 @@ def generate_fills_from_targets_with_protective_exits(
     stop_loss_pct: float | None = None,
     take_profit_pct: float | None = None,
     intrabar_exit_policy: IntrabarExitPolicy = IntrabarExitPolicy.CONSERVATIVE,
+    reset_target_on_expiry: bool = False,
     gap_policy: GapPolicy = GapPolicy.SKIP,
     slippage_bps: float = 0.0,
     commission_bps: float = 0.0,
@@ -304,6 +305,8 @@ def generate_fills_from_targets_with_protective_exits(
                     dst_idx=dst_idx,
                     timestamp_ms=int(ts[dst_idx]),
                 )
+                if reset_target_on_expiry and gap_policy == GapPolicy.EXPIRE:
+                    desired_target = actual_position
 
         protective_exit = _protective_exit_fill_price(
             raw_open=float(opens[dst_idx]),

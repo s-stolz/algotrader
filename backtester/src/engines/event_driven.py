@@ -778,7 +778,12 @@ def _queue_target_delta_from_signal(
         target_quantity=next_raw_target,
         allowed_directions=allowed_directions,
     )
-    if next_desired_target == state.desired_target:
+    # A fresh position rule can replace an expired order for the same target.
+    current_target = (
+        effective_position if bar_model.position_rules is not None else state.desired_target
+    )
+    if next_desired_target == current_target:
+        state.desired_target = next_desired_target
         state.raw_desired_target = next_raw_target
         return
 

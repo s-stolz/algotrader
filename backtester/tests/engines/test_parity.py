@@ -516,6 +516,82 @@ class TestBacktestEngineParity(unittest.TestCase):
             data_granularity=data_granularity,
         )
 
+    def _assert_position_rule_gap_fills(
+        self, opens, closes, volumes, policy, expected_fills, final_position
+    ):
+        bullish = ConditionRule.above("close", 101)
+        bearish = ConditionRule.below("close", 99)
+        model = BarStrategyModel.from_position_rules(
+            PositionRules(
+                open_long=(bullish,),
+                close_long=(bearish,),
+                open_short=(bearish, ConditionRule.above("volume", 5)),
+                close_short=(bullish,),
+            ),
+            target_quantity=1,
+        )
+        strategy = StrategyDefinition(
+            "gap_rules",
+            ("close", "volume"),
+            model.build_signals,
+            model.build_positions,
+            bar_model=model,
+        )
+        count = len(opens)
+        bars = pd.DataFrame(
+            dict(
+                timestamp_ms=[i * 60_000 for i in range(count)],
+                symbol=["AAPL"] * count,
+                open=opens,
+                high=[103] * count,
+                low=[97] * count,
+                close=closes,
+                volume=volumes,
+            )
+        )
+        for engine in (BacktestEngine.VECTORIZED, BacktestEngine.EVENT_DRIVEN):
+            for sizing in (None, SizingPolicy("units", 1, 10)):
+                with self.subTest(engine=engine, sizing=sizing, closes=closes):
+                    request = _build_request_for_strategy(
+                        engine=engine,
+                        strategy=strategy,
+                        start_ms=0,
+                        end_ms=count * 60_000,
+                        execution=ExecutionConfig(gap_policy=policy, sizing=sizing),
+                    )
+                    request = replace(
+                        request, timeframe="M1", instrument=InstrumentSpec(1, "USD", 1, 1, 1, 0.01)
+                    )
+                    result = run_backtest(request=request, bars=bars, strategy=strategy)
+                    self.assertEqual(
+                        [
+                            (fill.timestamp_ms // 60_000, fill.side, fill.quantity)
+                            for fill in result.fills
+                        ],
+                        expected_fills,
+                    )
+                    self.assertEqual(
+                        result.equity_curve[-1].positions.get("AAPL", 0), final_position
+                    )
+
+    def test_fresh_position_rule_after_expired_order(self):
+        self._assert_position_rule_gap_fills(
+            [100, 0, 100, 100],
+            [102, 100, 102, 100],
+            [1] * 4,
+            GapPolicy.EXPIRE,
+            [(3, OrderSide.BUY, 1)],
+            1,
+        )
+        self._assert_position_rule_gap_fills(
+            [100, 100, 0, 100, 100],
+            [102, 98, 100, 98, 100],
+            [1] * 5,
+            GapPolicy.EXPIRE,
+            [(1, OrderSide.BUY, 1), (4, OrderSide.SELL, 1)],
+            0,
+        )
+
     def test_position_rules_resolve_against_exposure_after_fills_and_stops(self) -> None:
         model = BarStrategyModel.from_position_rules(
             PositionRules(
