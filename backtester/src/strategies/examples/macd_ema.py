@@ -80,7 +80,6 @@ def build_macd_ema_strategy(
             ),
             close_short=(cross_up,),
         ),
-        target_quantity=1.0,
     )
     return StrategyDefinition(
         strategy_id="macd_ema",

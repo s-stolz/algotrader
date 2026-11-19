@@ -89,7 +89,7 @@ class IndicatorFeatureRequirement:
 class BarStrategyModel:
     entry_conditions: Tuple[ConditionRule, ...]
     exit_conditions: Tuple[ConditionRule, ...]
-    target_quantity: float
+    target_quantity: float = 1.0
     protective_exit: ProtectiveExitSpec = field(default_factory=ProtectiveExitSpec)
 
     entry_filters: Tuple[ConditionRule, ...] = field(default_factory=tuple)
@@ -103,7 +103,7 @@ class BarStrategyModel:
         cls,
         rules: PositionRules,
         *,
-        target_quantity: float,
+        target_quantity: float = 1.0,
         protective_exit: ProtectiveExitSpec = ProtectiveExitSpec(),
     ) -> "BarStrategyModel":
         return cls((), (), target_quantity, protective_exit, position_rules=rules)

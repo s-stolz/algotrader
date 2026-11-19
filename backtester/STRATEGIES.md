@@ -161,6 +161,8 @@ indicator warmup even when a run starts after the cutoff.
 
 ## Separate long and short rules
 
+Direction-only rules can omit `target_quantity`. Declare `provides=()` for a strategy that delegates all sizing and protection to Setup.
+
 Use `BarStrategyModel.from_position_rules(PositionRules(...), target_quantity=...)`
 when entries and exits have independent conditions. Declare `open_long`, `close_long`,
 `open_short`, and `close_short` as tuples of conditions. Each action requires every
