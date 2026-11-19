@@ -79,7 +79,7 @@ class TestStrategyRegistry(unittest.TestCase):
             if parameters["label"] == "reject":
                 reject_combination("label", "count", message="Label and count are incompatible")
 
-        @register_strategy("test_schema", 7, validator=validate)
+        @register_strategy("test_schema", 7, validator=validate, provides=("stop_loss",))
         def builder(
             *,
             enabled: bool,
@@ -95,6 +95,7 @@ class TestStrategyRegistry(unittest.TestCase):
                 item for item in strategy_catalog() if item["strategy_id"] == "test_schema"
             )
             self.assertEqual(catalog["strategy_version"], 7)
+            self.assertEqual(catalog["provides"], ["stop_loss"])
             fields = cast(list[dict[str, object]], catalog["parameters"])
             self.assertEqual(
                 [field["name"] for field in fields],

@@ -59,7 +59,7 @@ class TestMacdEmaStrategy(unittest.TestCase):
                 )
 
     def test_opposite_cross_closes_or_reverses_in_each_direction_mode(self) -> None:
-        strategy = build_macd_ema_strategy(quantity=2.0)
+        strategy = build_macd_ema_strategy()
         features = FeatureMatrix(
             timestamp_ms=list(range(5)),
             features_by_symbol={
@@ -72,9 +72,9 @@ class TestMacdEmaStrategy(unittest.TestCase):
             },
         )
         for direction, expected in (
-            (AllowedDirections.LONG_AND_SHORT, [0.0, 2.0, 0.0, 2.0, -2.0]),
-            (AllowedDirections.LONG_ONLY, [0.0, 2.0, 0.0, 2.0, 0.0]),
-            (AllowedDirections.SHORT_ONLY, [0.0, 0.0, 0.0, 0.0, -2.0]),
+            (AllowedDirections.LONG_AND_SHORT, [0.0, 1.0, 0.0, 1.0, -1.0]),
+            (AllowedDirections.LONG_ONLY, [0.0, 1.0, 0.0, 1.0, 0.0]),
+            (AllowedDirections.SHORT_ONLY, [0.0, 0.0, 0.0, 0.0, -1.0]),
         ):
             with self.subTest(direction=direction):
                 targets = strategy.build_execution_targets(features, allowed_directions=direction)
@@ -100,8 +100,12 @@ class TestMacdEmaStrategy(unittest.TestCase):
 
     def test_catalog_defaults_validation_and_warmup(self) -> None:
         entry = next(item for item in strategy_catalog() if item["strategy_id"] == "macd_ema")
-        self.assertEqual(entry["strategy_version"], 3)
+        self.assertEqual(entry["strategy_version"], 4)
         resolved = validate_parameters(StrategyConfig("macd_ema"))
+        self.assertEqual(entry["provides"], [])
+        self.assertEqual(
+            set(resolved.parameters), {"ema_window", "fast_window", "slow_window", "signal_window"}
+        )
         self.assertEqual(resolved.parameters["ema_window"], 200)
         self.assertEqual(compute_required_warmup_bars(resolve_strategy(resolved)), 200)
         strategy = build_macd_ema_strategy(ema_window=3)

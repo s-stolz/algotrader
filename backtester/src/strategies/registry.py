@@ -44,6 +44,10 @@ class ParameterInfo:
     display_name: str | None = None
 
 
+SetupPurpose = Literal["sizing", "stop_loss", "take_profit"]
+_ALL_SETUP_SOURCES: tuple[SetupPurpose, ...] = ("sizing", "stop_loss", "take_profit")
+
+
 @dataclass(frozen=True)
 class RegisteredStrategy:
     strategy_id: str
@@ -52,6 +56,7 @@ class RegisteredStrategy:
     display_name: str | None = None
     validator: Callable[[Mapping[str, object]], None] | None = None
     execution_mode: Literal["targets", "orders"] = "targets"
+    provides: tuple[SetupPurpose, ...] = _ALL_SETUP_SOURCES
 
 
 class InvalidParameterCombinationError(ValueError):
@@ -93,6 +98,7 @@ def register_strategy(
     display_name: str | None = None,
     validator: Callable[[Mapping[str, object]], None] | None = None,
     execution_mode: Literal["targets", "orders"] = "targets",
+    provides: tuple[SetupPurpose, ...] = _ALL_SETUP_SOURCES,
 ) -> Callable[[Callable[..., StrategyDefinition]], Callable[..., StrategyDefinition]]:
     def decorate(builder: Callable[..., StrategyDefinition]) -> Callable[..., StrategyDefinition]:
         if not isinstance(strategy_id, str) or not strategy_id.strip():
@@ -106,8 +112,10 @@ def register_strategy(
             raise ValueError(f"Duplicate strategy_id {strategy_id!r}")
         if execution_mode not in ("targets", "orders"):
             raise ValueError("Unsupported strategy execution mode")
+        if any(source not in _ALL_SETUP_SOURCES for source in provides):
+            raise ValueError("Unknown strategy-provided source")
         entry = RegisteredStrategy(
-            strategy_id, strategy_version, builder, display_name, validator, execution_mode
+            strategy_id, strategy_version, builder, display_name, validator, execution_mode, provides
         )
         _parameter_schema(entry)
         target[strategy_id] = entry
@@ -200,6 +208,7 @@ def strategy_catalog() -> list[dict[str, object]]:
             "display_name": entry.display_name or entry.strategy_id,
             "parameters": _parameter_schema(entry),
             "execution_mode": entry.execution_mode,
+            "provides": list(entry.provides),
         }
         for entry in sorted(entries.values(), key=lambda item: item.strategy_id)
     ]
