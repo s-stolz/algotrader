@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils';
+import { NButton } from 'naive-ui';
 import { createPinia, setActivePinia } from 'pinia';
 import { defineComponent, h } from 'vue';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -35,35 +36,13 @@ const BaseModalStub = defineComponent({
   },
 });
 
-const NButtonStub = defineComponent({
-  name: 'NButton',
-  emits: ['click'],
-  setup(_, { attrs, emit, slots }) {
-    return () =>
-      h(
-        'button',
-        {
-          ...attrs,
-          onClick: () => emit('click'),
-        },
-        slots.default?.(),
-      );
-  },
-});
-
 function mountModal() {
   return mount(RemoveMarketModal, {
     props: { market },
     global: {
       stubs: {
         BaseModal: BaseModalStub,
-        NButton: NButtonStub,
-        NIcon: true,
-        WarningOutline: true,
         'base-modal': BaseModalStub,
-        'n-button': NButtonStub,
-        'n-icon': true,
-        'warning-outline': true,
       },
     },
   });
@@ -85,6 +64,37 @@ describe('RemoveMarketModal', () => {
     vi.mocked(fetchMarkets).mockReset();
     vi.mocked(fetchMarkets).mockResolvedValue([]);
   });
+
+  it.each(['candles', 'market'] as const)(
+    'shows progress only for %s and releases both actions after failure',
+    async (action) => {
+      const client = action === 'candles' ? deleteCandles : deleteMarket;
+      let fail!: (reason: Error) => void;
+      vi.mocked(client).mockReturnValueOnce(
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+      );
+      const wrapper = mountModal();
+      const buttons = wrapper.findAllComponents(NButton);
+      const selected = buttons[action === 'candles' ? 0 : 1];
+      const other = buttons[action === 'candles' ? 1 : 0];
+
+      await selected.trigger('click');
+      expect(selected.props('loading')).toBe(true);
+      expect(other.props('loading')).toBe(false);
+      expect(other.element).toHaveProperty('disabled', true);
+      expect(
+        wrapper.getComponent(BaseModalStub).attributes('close-disabled'),
+      ).toBe('true');
+
+      fail(new Error('Deletion failed'));
+      await flushPromises();
+      expect(wrapper.get('[role=alert]').text()).toBe('Deletion failed');
+      expect(selected.element).toHaveProperty('disabled', false);
+      expect(other.element).toHaveProperty('disabled', false);
+    },
+  );
 
   it('deletes candle data through the typed client and emits market-removed', async () => {
     const wrapper = mountModal();

@@ -63,11 +63,11 @@ const IndicatorSearchModal = lazyComponent(
 );
 const RemoveMarketModal = lazyComponent(
   () => import('./RemoveMarketModal.vue'),
-  'Remove Market',
+  'Remove market data',
   (state) =>
     h(
       BaseModal,
-      { modalId: 'removeMarket', title: 'Remove Market' },
+      { modalId: 'removeMarket', title: 'Remove market data' },
       () => state,
     ),
 );

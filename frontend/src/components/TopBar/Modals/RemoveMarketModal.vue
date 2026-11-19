@@ -1,180 +1,158 @@
 <template>
   <BaseModal
     ref="baseModal"
-    :modalId="'removeMarket'"
-    :title="'Remove Market'"
+    modal-id="removeMarket"
+    title="Remove market data"
+    :close-disabled="pending !== null"
   >
-    <div>
-      <div class="confirmation-content">
-        <n-icon
-          size="48"
-          class="warning-icon"
-        >
-          <WarningOutline />
-        </n-icon>
-        <h3>Are you sure you want to remove this market?</h3>
-        <p v-if="market">
-          <strong>{{ market.symbol }}</strong>
-          <br />
-          <span class="market-type">{{ market.market_type }}</span>
-          {{ market.exchange }}
-        </p>
-        <p class="warning-text">
-          This action cannot be undone. All associated data for this market will
-          be permanently deleted.
-        </p>
+    <div class="content">
+      <div class="identity">
+        <strong>{{ market.symbol }}</strong>
+        <span>{{ market.market_type }} · {{ market.exchange }}</span>
       </div>
+      <p>Choose what to delete. Both actions are permanent.</p>
+      <section class="choice">
+        <h3>Candles only</h3>
+        <p id="candles-scope"
+          >Delete the stored candle history and keep the market and its
+          settings.
+          <template v-if="market.source_type === 'broker'"
+            >Broker collection can add candles again.</template
+          >
+        </p>
+        <n-button
+          secondary
+          type="error"
+          aria-describedby="candles-scope"
+          :loading="pending === 'candles'"
+          :disabled="pending !== null"
+          class="button-remove"
+          @click="remove('candles')"
+          >{{
+            pending === 'candles' ? 'Deleting candles…' : 'Delete candles'
+          }}</n-button
+        >
+      </section>
+      <section class="choice">
+        <h3>Entire market</h3>
+        <p id="market-scope"
+          >Delete the market from your market list along with its settings and
+          stored candle history.
+          <template v-if="market.source_type === 'broker'"
+            >This also stops collection and deletes the market’s download
+            history.</template
+          >
+        </p>
+        <n-button
+          type="error"
+          aria-describedby="market-scope"
+          :loading="pending === 'market'"
+          :disabled="pending !== null"
+          class="button-remove"
+          @click="remove('market')"
+          >{{
+            pending === 'market'
+              ? 'Deleting market…'
+              : 'Delete market and candles'
+          }}</n-button
+        >
+      </section>
+      <p
+        v-if="error"
+        role="alert"
+        >{{ error }}</p
+      >
     </div>
-
     <template #footer>
-      <div class="modal-actions">
-        <n-button
-          @click="closeModal"
-          class="button-cancel"
-          >Cancel</n-button
-        >
-        <n-button
-          type="error"
-          @click="confirmRemoveCandles"
-          :loading="isRemoving"
-          class="button-remove"
-        >
-          Remove Candles
-        </n-button>
-        <n-button
-          type="error"
-          @click="confirmRemove"
-          :loading="isRemoving"
-          class="button-remove"
-        >
-          Remove Market
-        </n-button>
-      </div>
+      <n-button
+        :disabled="pending !== null"
+        @click="baseModal?.close()"
+        >Cancel</n-button
+      >
     </template>
   </BaseModal>
 </template>
 
 <script setup lang="ts">
 import { ref } from 'vue';
-import { NButton, NIcon } from 'naive-ui';
-
+import { NButton } from 'naive-ui';
 import { deleteCandles } from '@/api/candleClient';
 import { deleteMarket } from '@/api/marketClient';
 import BaseModal from '@/components/Common/BaseModal.vue';
-import WarningOutline from '@vicons/ionicons5/es/WarningOutline';
 import { useMarketsStore } from '@/stores/marketsStore';
 import type { Market } from '@/types/contracts';
 
-defineOptions({
-  name: 'RemoveMarketModal',
-});
+type Removal = 'candles' | 'market';
 
-interface BaseModalExpose {
-  close: () => void;
-}
-
-const props = defineProps<{
-  market: Market;
-}>();
-
+const props = defineProps<{ market: Market }>();
 const emit = defineEmits<{
   (event: 'market-removed', market: Market): void;
 }>();
-
 const marketsStore = useMarketsStore();
-const baseModal = ref<BaseModalExpose | null>(null);
-const isRemoving = ref(false);
+const baseModal = ref<{ close: () => void } | null>(null);
+const pending = ref<Removal | null>(null);
+const error = ref('');
 
-function closeModal(): void {
-  baseModal.value?.close();
-  isRemoving.value = false;
-}
-
-async function tryRemoveMarketCandles(): Promise<boolean> {
+async function remove(action: Removal): Promise<void> {
+  if (pending.value) return;
+  pending.value = action;
+  error.value = '';
+  const { symbol, exchange } = props.market;
   try {
-    await deleteCandles(props.market.symbol, {
-      exchange: props.market.exchange,
-    });
-    return true;
-  } catch (error) {
-    console.error('Error removing market candles:', error);
-    return false;
-  }
-}
-
-async function confirmRemoveCandles(): Promise<void> {
-  isRemoving.value = true;
-
-  const removed = await tryRemoveMarketCandles();
-  isRemoving.value = false;
-
-  if (removed) {
-    emit('market-removed', props.market);
-    closeModal();
-  }
-}
-
-async function tryRemoveMarket(): Promise<boolean> {
-  try {
-    await deleteMarket(props.market.symbol, {
-      exchange: props.market.exchange,
-    });
-    return true;
-  } catch (error) {
-    console.error('Error removing market:', error);
-    return false;
-  }
-}
-
-async function confirmRemove(): Promise<void> {
-  isRemoving.value = true;
-
-  const removed = await tryRemoveMarket();
-  isRemoving.value = false;
-  if (removed) {
-    await marketsStore.fetch();
-    closeModal();
+    if (action === 'candles') {
+      await deleteCandles(symbol, { exchange });
+      emit('market-removed', props.market);
+    } else {
+      await deleteMarket(symbol, { exchange });
+      await marketsStore.fetch();
+    }
+    baseModal.value?.close();
+  } catch (cause) {
+    error.value =
+      cause instanceof Error
+        ? cause.message
+        : 'Deletion failed. Please try again.';
+  } finally {
+    pending.value = null;
   }
 }
 </script>
 
 <style scoped>
-.warning-icon {
-  color: var(--design-color-error);
+.content {
+  display: grid;
+  gap: var(--design-space-md);
+  padding: var(--design-space-lg);
 }
-
-h3 {
+.identity {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--design-space-sm);
+}
+.identity strong {
   font-size: var(--design-text-heading);
 }
-
-.confirmation-content {
-  text-align: center;
-  padding: var(--design-space-xl);
-}
-
-p {
-  margin: var(--design-space-md) 0;
-  line-height: 20px;
-}
-
-.market-type {
-  font-size: var(--design-text-secondary);
+.identity span,
+.choice p {
   color: var(--design-color-muted);
-  vertical-align: middle;
-  text-transform: uppercase;
 }
-
-.warning-text {
-  font-style: italic;
-  font-size: var(--design-text-secondary);
-  color: var(--design-color-muted);
-  margin-top: var(--design-space-xl);
+p,
+h3 {
+  margin: 0;
 }
-
-.modal-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--design-space-md);
-  flex-wrap: wrap;
+h3 {
+  font-size: var(--design-text-body);
+}
+.choice {
+  display: grid;
+  justify-items: start;
+  gap: var(--design-space-sm);
+  padding: var(--design-space-md);
+  border: 1px solid var(--design-color-border);
+  border-radius: var(--design-radius-panel);
+}
+[role='alert'] {
+  color: var(--design-color-error);
 }
 </style>

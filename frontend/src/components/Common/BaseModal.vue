@@ -17,6 +17,7 @@
             circle
             aria-label="Close dialog"
             class="close-button"
+            :disabled="closeDisabled"
             @click="close"
           >
             <n-icon size="24">
@@ -52,6 +53,7 @@ defineOptions({
 
 const props = withDefaults(
   defineProps<{
+    closeDisabled?: boolean;
     closeOnBackdrop?: boolean;
     modalId: string;
     title?: string;
@@ -76,7 +78,11 @@ function onMouseDown(event: MouseEvent): void {
 }
 
 function onMouseUp(): void {
-  if (!isMouseDownInside.value && props.closeOnBackdrop) {
+  if (
+    !isMouseDownInside.value &&
+    props.closeOnBackdrop &&
+    !props.closeDisabled
+  ) {
     close();
   }
 }
