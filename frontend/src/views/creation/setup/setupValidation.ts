@@ -1,7 +1,4 @@
-import type {
-  BacktestSelectionsDraft,
-  StrategyCatalogEntry,
-} from '@/types/backtesterContracts';
+import type { BacktestSelectionsDraft } from '@/types/backtesterContracts';
 import { dailyEntryLimitIssue } from '@/types/backtest/entryLimit';
 import { scheduleDraftIssues } from '@/types/backtest/schedule';
 import { TIMEFRAME_CODES } from '@/types/contracts';
@@ -13,7 +10,6 @@ export function setupIssues(
   selections: BacktestSelectionsDraft,
   strategyNeedsReview: boolean,
   missingMarkets: string[],
-  selectedStrategy?: StrategyCatalogEntry,
 ): Record<string, string> {
   const issues: Record<string, string> = {};
   const nameIssue = experimentNameIssue(draft.name);
@@ -60,23 +56,7 @@ export function setupIssues(
       issues.sizing = 'Enter a positive sizing amount.';
     if (['risk', 'equity_risk'].includes(sizing.mode)) {
       const stopMode = draft.execution.stop_loss?.mode ?? 'strategy';
-      const stopParameters =
-        selectedStrategy?.parameters.filter(
-          (parameter) => parameter.purpose === 'stop_loss',
-        ) ?? [];
-      const missingStrategyStop =
-        stopMode === 'strategy' &&
-        stopParameters.length > 0 &&
-        stopParameters.every((parameter) => {
-          const value =
-            draft.strategy.parameters[parameter.name] === undefined
-              ? parameter.default
-              : draft.strategy.parameters[parameter.name];
-          return (
-            typeof value !== 'number' || !Number.isFinite(value) || value <= 0
-          );
-        });
-      if (stopMode === 'none' || missingStrategyStop)
+      if (stopMode === 'none')
         issues.stop_loss =
           'Risk sizing requires an initial stop. ' +
           'Set a stop-loss distance or configure the strategy stop.';

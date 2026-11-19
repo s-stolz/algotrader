@@ -6,17 +6,8 @@
     v-model="draft.execution"
     :errors="setupErrors"
     @change="touchSetup"
-  >
-    <template #sizing>
-      <CreationParameters execution-purpose="sizing" />
-    </template>
-    <template #stop_loss>
-      <CreationParameters execution-purpose="stop_loss" />
-    </template>
-    <template #take_profit>
-      <CreationParameters execution-purpose="take_profit" />
-    </template>
-  </BacktestRiskFields>
+    :strategy="selectedStrategy"
+  />
   <BacktestExecutionFields
     v-model:execution="draft.execution"
     v-model:engine="draft.engine"
@@ -26,12 +17,12 @@
 </template>
 <script setup lang="ts">
 import BacktestRiskFields from '../BacktestRiskFields.vue';
-import CreationParameters from './CreationParameters.vue';
 import BacktestExecutionFields from '../BacktestExecutionFields.vue';
 import { useCreation } from './creationContext';
 import { computed } from 'vue';
 import { useMarketsStore } from '@/stores/marketsStore';
-const { draft, setupErrors, touchSetup, selections } = useCreation();
+const { draft, setupErrors, touchSetup, selections, selectedStrategy } =
+  useCreation();
 const markets = useMarketsStore();
 const currencies = computed(() => [
   ...new Set(

@@ -93,8 +93,14 @@ export interface BacktestRequestPayload {
   run_metadata?: JsonObject | null;
 }
 
+const setupSources = ['sizing', 'stop_loss', 'take_profit'] as const;
+export type SetupSource = (typeof setupSources)[number];
+function isSetupSource(value: unknown): value is SetupSource {
+  return setupSources.some((source) => source === value);
+}
+
 export interface StrategyParameterSchema {
-  purpose?: 'sizing' | 'stop_loss' | 'take_profit';
+  purpose?: SetupSource;
   name: string;
   type: 'bool' | 'int' | 'float' | 'str';
   nullable: boolean;
@@ -110,6 +116,7 @@ export interface StrategyParameterSchema {
 }
 
 export interface StrategyCatalogEntry {
+  provides?: SetupSource[];
   execution_mode?: 'targets' | 'orders';
   strategy_id: string;
   strategy_version: number;
@@ -155,6 +162,7 @@ function isStrategyParameterSchema(
       (value.exclusive_minimum === true && isFiniteNumber(value.minimum))) &&
     (!('exclusive_maximum' in value) ||
       (value.exclusive_maximum === true && isFiniteNumber(value.maximum))) &&
+    (value.purpose === undefined || isSetupSource(value.purpose)) &&
     (!('description' in value) || typeof value.description === 'string') &&
     (!('display_name' in value) || typeof value.display_name === 'string') &&
     (!('choices' in value) ||
@@ -180,6 +188,9 @@ export function isStrategyCatalog(
         isNonEmptyString(entry.display_name) &&
         (entry.execution_mode === undefined ||
           ['targets', 'orders'].includes(String(entry.execution_mode))) &&
+        (entry.provides === undefined ||
+          (Array.isArray(entry.provides) &&
+            entry.provides.every(isSetupSource))) &&
         Array.isArray(entry.parameters) &&
         entry.parameters.every(isStrategyParameterSchema),
     )

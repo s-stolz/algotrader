@@ -1,3 +1,4 @@
+import { reconcileStrategySources } from './setup/strategySources';
 import { useCreationNavigation } from './useCreationNavigation';
 import { initialScheduleDraft } from '@/types/backtest/schedule';
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
@@ -22,6 +23,7 @@ import type {
 import type { ReuseSource } from '../backtestReuse';
 import { creationFields } from './creationFields';
 import {
+  resolvedParameterValue,
   experimentNameIssue,
   parameterIssue,
   parameterModeOptions,
@@ -78,6 +80,7 @@ export function useBacktestCreation(emit: CreationEvents) {
     [selectedStrategy, () => draft.value.execution],
     ([strategy]) => {
       if (!strategy) return;
+      reconcileStrategySources(draft.value.execution, strategy);
       draft.value.execution.execution_mode =
         strategy.execution_mode ?? 'targets';
       if (draft.value.execution.execution_mode === 'orders') {
@@ -115,7 +118,7 @@ export function useBacktestCreation(emit: CreationEvents) {
           return issue ? [`${parameter.name}: ${issue}`] : [];
         });
       }
-      const value = draft.value.strategy.parameters[parameter.name];
+      const value = resolvedParameterValue(draft.value, parameter);
       const issue = parameterIssue(parameter, value);
       return issue ? [`${parameter.name}: ${issue}`] : [];
     });

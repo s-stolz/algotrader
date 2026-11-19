@@ -9,7 +9,7 @@ import type {
   BacktestPreviewRequest,
   ParameterAxis,
 } from '@/types/backtesterContracts';
-import { choiceValues } from './creationParameters';
+import { choiceValues, resolvedParameterValue } from './creationParameters';
 
 export type DraftRequest = Omit<
   BacktestRequestPayload,
@@ -44,7 +44,6 @@ export function buildBacktestRequest(
     selections,
     !selected || selected.strategy_version !== draft.strategy.strategy_version,
     missingMarkets,
-    selected,
   );
   const firstIssue = Object.values(issues)[0];
   if (firstIssue) throw new Error(firstIssue);
@@ -53,7 +52,7 @@ export function buildBacktestRequest(
   for (const parameter of selected.parameters) {
     const input = parameterInput(parameter);
     if (input.mode === 'constant' || parameter.purpose) {
-      const value = draft.strategy.parameters[parameter.name];
+      const value = resolvedParameterValue(draft, parameter);
       if (value === undefined) {
         if (parameter.required)
           throw new Error(`${parameter.name} is required.`);

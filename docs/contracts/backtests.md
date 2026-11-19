@@ -495,9 +495,12 @@ Historical snapshots without sizing retain their original execution semantics.
 
 Setup owns execution sizing (`strategy`, `units`, `exposure`, `equity_exposure`,
 `risk`, or `equity_risk`) and independent stop-loss/take-profit selections (`none`,
-`strategy`, `percent`, `distance`, or `ticks`). Strategy parameter catalog metadata
-`purpose` places dedicated sizing and exit parameters in Setup; those fields are
-submitted as constants. Signal parameters remain in Parameters.
+`strategy`, `percent`, `distance`, or `ticks`). The strategy catalog's `provides` list controls availability of the three
+strategy-provided sources independently. On selection or reuse, retain valid
+Setup choices. Unsupported strategy sizing falls back to one fixed unit and
+unsupported strategy protection falls back to none. Dedicated parameters tagged
+with `purpose` remain in Parameters as constants and are disabled while their
+source is overridden. Untagged shared inputs stay active.
 The `strategy` mode is labeled **Strategy-provided** for sizing, stop-loss, and
 take-profit: the strategy supplies the corresponding quantity or protective value.
 

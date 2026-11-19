@@ -1,3 +1,5 @@
+import type { DraftRequest } from './creationRequest';
+import { usesStrategySource } from './setup/strategySources';
 import { normalizeExperimentName } from '@/types/backtesterContracts';
 import type { SelectOption } from 'naive-ui';
 import type {
@@ -44,6 +46,22 @@ export function parameterIssue(
       return 'above current maximum';
   }
   return null;
+}
+
+export function resolvedParameterValue(
+  draft: DraftRequest,
+  parameter: StrategyParameterSchema,
+) {
+  const value = draft.strategy.parameters[parameter.name];
+  if (
+    parameter.purpose &&
+    !usesStrategySource(draft.execution, parameter.purpose) &&
+    parameter.default !== undefined &&
+    parameterIssue(parameter, value)
+  ) {
+    return parameter.default;
+  }
+  return value;
 }
 
 export function parameterModeOptions(

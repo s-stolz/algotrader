@@ -115,7 +115,13 @@ def register_strategy(
         if any(source not in _ALL_SETUP_SOURCES for source in provides):
             raise ValueError("Unknown strategy-provided source")
         entry = RegisteredStrategy(
-            strategy_id, strategy_version, builder, display_name, validator, execution_mode, provides
+            strategy_id,
+            strategy_version,
+            builder,
+            display_name,
+            validator,
+            execution_mode,
+            provides,
         )
         _parameter_schema(entry)
         target[strategy_id] = entry

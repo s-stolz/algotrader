@@ -272,7 +272,8 @@ read [commands](../docs/agent/COMMANDS.md) and
 [coding conventions](../docs/agent/CODING-CONVENTIONS.md).
 
 Sizing and protective sources live in `BacktestRiskFields.vue`; dedicated strategy
-parameters use catalog `purpose` metadata to appear in Setup as constants.
+parameters stay in Parameters. Catalog `provides` controls the available sources,
+and `purpose` controls whether a dedicated parameter is enabled.
 `executionLogStore` owns the explicitly selected Run and paginated execution log across
 Chart/Backtests navigation. `App.vue` docks `ExecutionLogPanel` using Naive UI `NSplit`;
 its proportional height preserves mounted chart/workspace instances. Inspection fetches

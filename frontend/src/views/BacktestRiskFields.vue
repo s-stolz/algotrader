@@ -3,10 +3,21 @@ import { computed } from 'vue';
 import { NInputNumber } from 'naive-ui';
 import BacktestFieldHelp from './BacktestFieldHelp.vue';
 import BaseSelect from '@/components/Common/BaseSelect.vue';
-import type { BacktestExecutionPayload } from '@/types/backtest/requests';
-withDefaults(defineProps<{ errors?: Record<string, string> }>(), {
-  errors: () => ({}),
-});
+import { supportsStrategySource } from './creation/setup/strategySources';
+import type {
+  BacktestExecutionPayload,
+  StrategyCatalogEntry,
+  SetupSource,
+} from '@/types/backtest/requests';
+const props = withDefaults(
+  defineProps<{
+    strategy?: StrategyCatalogEntry;
+    errors?: Record<string, string>;
+  }>(),
+  {
+    errors: () => ({}),
+  },
+);
 const emit = defineEmits<{ change: [field: string] }>();
 const execution = defineModel<BacktestExecutionPayload>({ required: true });
 const sizing = computed(
@@ -32,6 +43,12 @@ const protectionModes = [
   { label: 'Price distance', value: 'distance' },
   { label: 'Tick distance', value: 'ticks' },
 ];
+function sourceOptions(source: SetupSource) {
+  const options = source === 'sizing' ? modes : protectionModes;
+  return supportsStrategySource(props.strategy, source)
+    ? options
+    : options.filter((option) => option.value !== 'strategy');
+}
 const exits = ['stop_loss', 'take_profit'] as const;
 function changeSizing(mode: typeof sizing.value.mode) {
   emit('change', 'sizing');
@@ -112,13 +129,9 @@ function changeExit(
         </div>
         <BaseSelect
           :value="sizing.mode"
-          :options="modes"
+          :options="sourceOptions('sizing')"
           aria-label="Sizing mode"
           @update:value="changeSizing"
-        />
-        <slot
-          v-if="sizing.mode === 'strategy'"
-          name="sizing"
         />
         <label v-if="sizing.mode !== 'strategy'">
           Sizing amount<n-input-number
@@ -202,7 +215,7 @@ function changeExit(
         >
         <BaseSelect
           :value="execution[key]?.mode ?? 'strategy'"
-          :options="protectionModes"
+          :options="sourceOptions(key)"
           :status="errors[key] ? 'error' : undefined"
           :input-props="{
             'aria-invalid': !!errors[key],
@@ -212,10 +225,6 @@ function changeExit(
             key === 'stop_loss' ? 'Stop-loss source' : 'Take-profit source'
           "
           @update:value="changeExit(key, $event)"
-        />
-        <slot
-          v-if="(execution[key]?.mode ?? 'strategy') === 'strategy'"
-          :name="key"
         />
         <n-input-number
           v-if="

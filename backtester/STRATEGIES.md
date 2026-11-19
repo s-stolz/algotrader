@@ -250,12 +250,15 @@ execution, protective tiers, costs, and the registered `limit_reversion` example
 
 ## Setup-owned sizing and protective settings
 
-Annotate dedicated builder parameters with `ParameterInfo(purpose="sizing")`,
-`purpose="stop_loss"`, or `purpose="take_profit"` to place them in Setup. The
-builder still receives resolved values, so old saved parameter dictionaries remain
-readable. These controls are constants in the creation UI. Shared sizing and exit
-sources are selected independently of these strategy-provided values; strategy
-signal exits remain active. See [sizing and margin](../docs/contracts/backtests.md#sizing-instrument-valuation-and-margin)
+Declare strategy-provided sources independently on the registration decorator, e.g.
+`provides=("stop_loss",)` for a stop-only strategy or `provides=()` for a pure
+signal strategy. Registrations without this declaration retain all three choices
+for compatibility. A source can be supplied without any dedicated parameter.
+
+Use `ParameterInfo(purpose="stop_loss")`, `"take_profit"`, or `"sizing"` only
+for inputs exclusive to that source. They stay in Parameters as fixed inputs
+and are disabled when Setup selects a different source. Leave inputs shared by
+signal and risk calculations untagged. See [sizing and margin](../docs/contracts/backtests.md#sizing-instrument-valuation-and-margin)
 for submission-time sizing, pending-order reservations, and account depletion.
 
 Quantities are instrument units rather than lots. `contract_multiplier` supplies

@@ -1,23 +1,21 @@
 <template>
   <section
     class="parameters-section"
-    :class="{ 'execution-parameters': executionSettings }"
     aria-label="Strategy parameters"
   >
     <p
-      v-if="!executionSettings && removedParameters.length"
+      v-if="removedParameters.length"
       class="removed-parameters"
     >
       No longer used: {{ removedParameters.join(', ') }}
     </p>
     <div class="parameters-grid">
       <div
-        v-for="parameter in visibleParameters"
+        v-for="parameter in selectedStrategy?.parameters"
         :key="parameter.name"
         class="parameter-field"
       >
         <label
-          v-if="!executionSettings || visibleParameters.length > 1"
           class="parameter-label"
           :for="`parameter-${parameter.name}`"
         >
@@ -27,12 +25,8 @@
           >
           <CreationParameterChange :name="parameter.name" />
         </label>
-        <CreationParameterChange
-          v-if="executionSettings && visibleParameters.length === 1"
-          :name="parameter.name"
-        />
         <BaseSelect
-          v-if="!executionSettings"
+          v-if="!parameter.purpose"
           size="small"
           class="parameter-mode"
           :aria-label="`${parameter.display_name || parameter.name} mode`"
@@ -43,12 +37,13 @@
         />
         <label
           v-if="
-            executionSettings || parameterInput(parameter).mode === 'constant'
+            parameter.purpose || parameterInput(parameter).mode === 'constant'
           "
           class="parameter-value"
-          ><span v-if="!executionSettings">Value</span>
+          ><span>Value</span>
           <BaseSelect
             v-if="parameter.choices || parameter.type === 'bool'"
+            :disabled="isDisabled(parameter)"
             :id="`parameter-${parameter.name}`"
             :input-props="{
               'aria-label': parameter.display_name || parameter.name,
@@ -60,6 +55,7 @@
           />
           <n-input-number
             v-else-if="parameter.type === 'int' || parameter.type === 'float'"
+            :disabled="isDisabled(parameter)"
             :id="`parameter-${parameter.name}`"
             :input-props="{
               'aria-label': parameter.display_name || parameter.name,
@@ -79,6 +75,7 @@
           />
           <n-input
             v-else
+            :disabled="isDisabled(parameter)"
             :id="`parameter-${parameter.name}`"
             :input-props="{
               'aria-label': parameter.display_name || parameter.name,
@@ -101,6 +98,7 @@
             >
               <n-button
                 text
+                :disabled="isDisabled(parameter)"
                 :aria-label="`Clear ${parameter.display_name || parameter.name} to null`"
                 title="Clear to null"
                 @click="setParameter(parameter.name, null)"
@@ -216,11 +214,9 @@
   </section>
 </template>
 <script setup lang="ts">
-const props = defineProps<{
-  executionPurpose?: 'sizing' | 'stop_loss' | 'take_profit';
-}>();
 import { computed } from 'vue';
-const executionSettings = computed(() => Boolean(props.executionPurpose));
+import type { StrategyParameterSchema } from '@/types/backtest/requests';
+import { usesStrategySource } from './setup/strategySources';
 import CreationParameterChange from './CreationParameterChange.vue';
 import { NButton, NInput, NInputNumber } from 'naive-ui';
 import BaseSelect from '@/components/Common/BaseSelect.vue';
@@ -248,18 +244,12 @@ const {
   setNumericValues,
   numericEntryValid,
 } = useCreation();
-const visibleParameters = computed(() =>
-  (selectedStrategy.value?.parameters ?? []).filter((parameter) => {
-    if (!props.executionPurpose) return !parameter.purpose;
-    const purpose = parameter.purpose;
-    if (!purpose || purpose !== props.executionPurpose) return false;
-    const source =
-      purpose === 'sizing'
-        ? draft.value.execution.sizing
-        : draft.value.execution[purpose];
-    return !source || source.mode === 'strategy';
-  }),
-);
+function isDisabled(parameter: StrategyParameterSchema) {
+  return (
+    !!parameter.purpose &&
+    !usesStrategySource(draft.value.execution, parameter.purpose)
+  );
+}
 function parameterError(name: string): string | undefined {
   return (
     fieldErrors.value[name] ??
@@ -272,12 +262,3 @@ const removedParameters = computed(() =>
     .map((item) => item.parameter),
 );
 </script>
-
-<style scoped>
-.execution-parameters .parameter-label {
-  font-weight: 400;
-}
-.execution-parameters .parameters-grid {
-  grid-template-columns: minmax(0, 1fr);
-}
-</style>
