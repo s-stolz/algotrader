@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any, Literal
 
-from app.backtest_definitions import BacktestDefinition, resolve_creation_sizing
+from app.backtest_definitions import BacktestDefinition
 from domain.enums import (
     AllowedDirections,
     BacktestEngine,
@@ -328,7 +328,7 @@ class BacktestPreviewRequestSchema(ApiContractModel):
         shared_fields["timeframe"] = "M1"
         shared = BacktestRunRequestSchema.model_validate(shared_fields).to_domain()
         return BacktestDefinition(
-            shared_request=resolve_creation_sizing(shared),
+            shared_request=shared,
             market_ids=tuple(self.markets),
             timeframes=tuple(self.timeframes),
             parameters=self.parameter_axes,

@@ -8,7 +8,6 @@ from uuid import uuid4
 
 from domain.experiment_names import normalize_experiment_name
 from domain.types import BacktestRequestSnapshot
-from strategies.registry import StrategyVersionUnavailableError, strategy_catalog
 
 from app.backtest_definitions import BacktestDefinition, BacktestPreviewService
 
@@ -78,17 +77,6 @@ class BacktestService:
         # Expansion reads the current Market catalog, strategy version, constraints,
         # defaults, and limit. No client preview rows or token cross this boundary.
         expanded = self._preview.expand(definition)
-        metadata = next(
-            (
-                item
-                for item in strategy_catalog()
-                if item["strategy_id"] == definition.shared_request.strategy.strategy_id
-                and item["strategy_version"] == definition.shared_request.strategy.strategy_version
-            ),
-            None,
-        )
-        if metadata is None:
-            raise StrategyVersionUnavailableError("strategy_version_unavailable")
         shared = dict(BacktestRequestSnapshot.from_request(definition.shared_request).payload)
         for key in ("symbols", "exchange", "timeframe"):
             shared.pop(key)
@@ -117,7 +105,7 @@ class BacktestService:
             "accepted_at": self._now().isoformat(),
             "definition_schema_version": 1,
             "accepted_definition": accepted_definition,
-            "strategy_metadata": metadata,
+            "strategy_metadata": definition.strategy_metadata,
             "raw_count": expanded["raw_count"],
             "member_count": expanded["ready_count"],
             "excluded_count": expanded["excluded_count"],

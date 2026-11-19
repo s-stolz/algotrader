@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal, InvalidOperation
@@ -39,6 +40,13 @@ class BacktestDefinition:
     parameters: Mapping[str, Mapping[str, object]]
     allowed_directions: tuple[str, ...]
     daily_schedules: tuple[DailyTradingSchedule, ...] | None = None
+    strategy_metadata: dict[str, object] = dataclasses.field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        entry = _catalog_entry(self.shared_request.strategy)
+        request = _resolve_creation_sizing(self.shared_request, cast(list[str], entry["provides"]))
+        object.__setattr__(self, "shared_request", request)
+        object.__setattr__(self, "strategy_metadata", entry)
 
 
 class BacktestPreviewService:
@@ -140,9 +148,7 @@ def _catalog_entry(strategy: StrategyConfig) -> dict[str, object]:
     return entry
 
 
-def resolve_creation_sizing(request: BacktestRequest) -> BacktestRequest:
-    entry = _catalog_entry(request.strategy)
-    provides = cast(list[str], entry["provides"])
+def _resolve_creation_sizing(request: BacktestRequest, provides: list[str]) -> BacktestRequest:
     sizing = request.execution.sizing
     if sizing is None:
         sizing = SizingPolicy() if "sizing" in provides else SizingPolicy("units", 1)
@@ -156,8 +162,7 @@ def resolve_creation_sizing(request: BacktestRequest) -> BacktestRequest:
 
 
 def _strategy_schema(definition: BacktestDefinition) -> list[dict[str, object]]:
-    entry = _catalog_entry(definition.shared_request.strategy)
-    schema = cast(list[dict[str, object]], entry["parameters"])
+    schema = cast(list[dict[str, object]], definition.strategy_metadata["parameters"])
     unknown = set(definition.parameters) - {str(field["name"]) for field in schema}
     if unknown:
         name = sorted(unknown)[0]
