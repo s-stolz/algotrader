@@ -7,7 +7,7 @@ import {
   previewBacktest,
 } from '@/api/backtesterClient';
 import {
-  catalog,
+  strategyWithStopParameter,
   creationSetup,
   openDrawer,
   advancePreview,
@@ -24,16 +24,9 @@ vi.mock('@/api/backtesterClient', async (importOriginal) => ({
 describe('risk sizing stop-loss validation', () => {
   creationSetup();
   it('shows a missing stop on Parameters until corrected', async () => {
-    vi.mocked(fetchStrategyCatalog).mockResolvedValue(
-      catalog.map((strategy) => ({
-        ...strategy,
-        parameters: strategy.parameters.map((parameter) =>
-          parameter.name === 'stop_loss_pct'
-            ? { ...parameter, purpose: 'stop_loss' }
-            : parameter,
-        ),
-      })),
-    );
+    vi.mocked(fetchStrategyCatalog).mockResolvedValue([
+      strategyWithStopParameter,
+    ]);
     const wrapper = openDrawer();
     await advancePreview();
     const message = 'Risk sizing requires an initial stop.';

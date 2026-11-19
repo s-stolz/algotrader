@@ -55,6 +55,15 @@ export const catalog = [
   },
 ];
 
+export const strategyWithStopParameter = {
+  ...catalog[0],
+  parameters: catalog[0].parameters.map((parameter) =>
+    parameter.name === 'stop_loss_pct'
+      ? { ...parameter, purpose: 'stop_loss' as const }
+      : parameter,
+  ),
+};
+
 export const reuseNames = [
   [null, '', '', null],
   ['Baseline', 'Baseline (copy)', '  Reviewed copy  ', 'Reviewed copy'],

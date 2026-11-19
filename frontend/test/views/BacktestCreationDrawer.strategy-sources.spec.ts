@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fetchStrategyCatalog, previewBacktest } from '@/api/backtesterClient';
 import {
   catalog,
+  strategyWithStopParameter,
   creationSetup,
   openDrawer,
   advancePreview,
@@ -62,18 +63,14 @@ describe('strategy-provided setup sources', () => {
   });
 
   it('filters each source and retains compatible choices and parameter values', async () => {
-    const strategy = catalog[0];
     vi.mocked(fetchStrategyCatalog).mockResolvedValue([
+      { ...strategyWithStopParameter, provides: ['stop_loss'] },
       {
-        ...strategy,
-        provides: ['stop_loss'],
-        parameters: strategy.parameters.map((parameter) =>
-          parameter.name === 'stop_loss_pct'
-            ? { ...parameter, purpose: 'stop_loss' }
-            : parameter,
-        ),
+        ...strategyWithStopParameter,
+        strategy_id: 'macd_ema',
+        provides: [],
+        parameters: [],
       },
-      { ...strategy, strategy_id: 'macd_ema', provides: [], parameters: [] },
     ]);
     const wrapper = openDrawer();
     await advancePreview();
