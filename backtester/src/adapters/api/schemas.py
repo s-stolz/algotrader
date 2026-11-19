@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from dataclasses import replace
 from typing import Any, Literal
 
 from app.backtest_definitions import BacktestDefinition
@@ -21,7 +20,7 @@ from domain.enums import (
 from domain.experiment_names import normalize_experiment_name
 from domain.metrics import validate_profit_factor
 from domain.orders import IntrabarExecutionPolicy
-from domain.risk import ProtectionSetting, SizingPolicy
+from domain.risk import ProtectionSetting, RoundTurnCommission, SizingPolicy
 from domain.schedule import DailyTradingSchedule
 from domain.types import (
     BacktestFillRecord,
@@ -138,6 +137,11 @@ class InstrumentSchema(ApiContractModel):
     min_move: float = Field(gt=0, allow_inf_nan=False)
 
 
+class RoundTurnCommissionSchema(ApiContractModel):
+    rate: float = Field(gt=0)
+    units_per_lot: float = Field(default=1.0, gt=0)
+
+
 class ExecutionRequestSchema(ApiContractModel):
     sizing: SizingSchema | None = None
     stop_loss: ProtectionSchema | None = None
@@ -155,6 +159,7 @@ class ExecutionRequestSchema(ApiContractModel):
         "take_profit_first",
         "error",
     ] = "conservative"
+    round_turn_commission: RoundTurnCommissionSchema | None = None
     commission_bps: float = Field(default=0.0, ge=0.0)
     slippage_bps: float = Field(default=0.0, ge=0.0)
     daily_schedule: DailyTradingScheduleRequestSchema | None = None
@@ -174,6 +179,7 @@ class ExecutionRequestSchema(ApiContractModel):
             "take_profit",
             "execution_mode",
             "spread",
+            "round_turn_commission",
             "candle_quote",
             "max_position_quantity",
             "intrabar_execution_policy",
@@ -240,6 +246,11 @@ class BacktestRunRequestSchema(ApiContractModel):
                 gap_policy=GapPolicy(execution.gap_policy),
                 intrabar_exit_policy=IntrabarExitPolicy(execution.intrabar_exit_policy),
                 commission_bps=execution.commission_bps,
+                round_turn_commission=(
+                    RoundTurnCommission(**execution.round_turn_commission.model_dump())
+                    if execution.round_turn_commission
+                    else None
+                ),
                 slippage_bps=execution.slippage_bps,
                 execution_mode=execution.execution_mode,
                 intrabar_execution_policy=(
@@ -313,13 +324,10 @@ class BacktestPreviewRequestSchema(ApiContractModel):
                 "daily_schedules",
             }
         )
+        shared_fields["execution"]["sizing"] = shared_fields["execution"].get("sizing") or {}
         shared_fields["symbols"] = ["_preview_"]
         shared_fields["timeframe"] = "M1"
         shared = BacktestRunRequestSchema.model_validate(shared_fields).to_domain()
-        shared = replace(
-            shared,
-            execution=replace(shared.execution, sizing=shared.execution.sizing or SizingPolicy()),
-        )
         return BacktestDefinition(
             shared_request=shared,
             market_ids=tuple(self.markets),

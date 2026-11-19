@@ -12,6 +12,7 @@ from app.equity_replay import descriptor
 from domain.enums import BacktestEngine, BacktestRunStatus, GapPolicy
 from domain.orders import IntrabarExecutionPolicy
 from domain.progress import observe_progress
+from domain.risk import RoundTurnCommission
 from domain.types import (
     BacktestFillRecord,
     BacktestRequest,
@@ -92,6 +93,21 @@ class OrderBacktestTests(unittest.TestCase):
                 ],
             ),
         )
+
+    def test_order_engines_charge_round_turn_fees_on_executed_quantity(self):
+        self.request = replace(
+            self.request,
+            execution=replace(
+                self.request.execution, round_turn_commission=RoundTurnCommission(3.5)
+            ),
+        )
+        for engine in (BacktestEngine.VECTORIZED, BacktestEngine.EVENT_DRIVEN):
+            with self.subTest(engine=engine):
+                result = self.run_engine(engine)
+                self.assertTrue(result.fills)
+                self.assertEqual(result.fills[0].fees, 3.5)
+                for fill in result.fills:
+                    self.assertEqual(fill.fees, fill.quantity * 1.75)
 
     def test_event_runtime_does_not_call_array_execution(self):
         with (

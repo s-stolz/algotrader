@@ -162,6 +162,11 @@ class InstrumentSchema(BacktestContractModel):
     min_move: float = Field(gt=0, allow_inf_nan=False)
 
 
+class RoundTurnCommissionSchema(BacktestContractModel):
+    rate: float = Field(gt=0, allow_inf_nan=False)
+    units_per_lot: float = Field(gt=0, allow_inf_nan=False)
+
+
 class BacktestExecutionPayload(BacktestContractModel):
     sizing: SizingSchema | None = None
     stop_loss: ProtectionSchema | None = None
@@ -180,6 +185,7 @@ class BacktestExecutionPayload(BacktestContractModel):
         "error",
     ]
     commission_bps: float
+    round_turn_commission: RoundTurnCommissionSchema | None = None
     slippage_bps: float
     daily_schedule: BacktestDailySchedulePayload | None = None
     max_entries_per_day: StrictInt | None = Field(default=None, gt=0)
@@ -190,7 +196,9 @@ class BacktestExecutionPayload(BacktestContractModel):
     intrabar_execution_policy: Literal["conservative", "optimistic", "error"] | None = None
 
     @model_validator(mode="after")
-    def require_order_quote(self) -> "BacktestExecutionPayload":
+    def validate_execution_settings(self) -> "BacktestExecutionPayload":
+        if self.round_turn_commission and self.commission_bps:
+            raise ValueError("Select one commission type")
         if self.execution_mode == "orders" and self.candle_quote is None:
             raise ValueError("Order execution requires an explicit candle_quote")
         return self
@@ -199,6 +207,7 @@ class BacktestExecutionPayload(BacktestContractModel):
     def serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         payload: dict[str, Any] = handler(self)
         for field in (
+            "round_turn_commission",
             "sizing",
             "stop_loss",
             "take_profit",

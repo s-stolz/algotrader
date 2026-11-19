@@ -36,7 +36,28 @@ describe('strategy execution mode', () => {
       .vm.$emit('update:value', 'target_strategy');
     await flushPromises();
     expect(store.creationDraft?.execution.execution_mode).toBe('targets');
-    expect(document.body.textContent).not.toContain('Spread (price units)');
+    expect(document.body.textContent).toContain('Spread (price units)');
+    expect(document.body.textContent).not.toContain(
+      'Maximum position quantity',
+    );
+    const commission = wrapper
+      .findAllComponents(NSelect)
+      .find((select) =>
+        select
+          .props('options')
+          ?.some((option) => option.value === 'round_turn'),
+      )!;
+    commission.vm.$emit('update:value', 'round_turn');
+    await flushPromises();
+    expect(store.creationDraft?.execution.round_turn_commission).toEqual({
+      rate: 3.5,
+      units_per_lot: 1,
+    });
+    commission.vm.$emit('update:value', 'none');
+    await flushPromises();
+    expect(
+      store.creationDraft?.execution.round_turn_commission,
+    ).toBeUndefined();
     wrapper.unmount();
   });
 });

@@ -177,6 +177,8 @@ parity coverage, including guards against substituting one runtime for the other
 For deployed lifecycle checks use `make smoke-backtester`. Shared client/indicator
 changes also need their affected consumer tests; see [commands](../docs/agent/COMMANDS.md).
 
+Sized targets apply bid/ask offsets during both event selection and fill matching. Both execution engines use the fill commission calculation in `domain/risk.py` for affordability and booked fees.
+
 Sized Runs use `domain/risk.py` for linear valuation and submission-time decisions.
 The independent order matchers enforce reservations, fill affordability, and
 intrabar depletion. `sized_targets_vectorized.py` consumes array-derived signals;

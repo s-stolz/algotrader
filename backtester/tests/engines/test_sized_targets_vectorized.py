@@ -5,7 +5,13 @@ from unittest.mock import patch
 
 import numpy as np
 from domain.enums import GapPolicy
-from domain.risk import InstrumentSpec, ProtectionSetting, SizingMode, SizingPolicy
+from domain.risk import (
+    InstrumentSpec,
+    ProtectionSetting,
+    RoundTurnCommission,
+    SizingMode,
+    SizingPolicy,
+)
 from domain.schedule import DailyTradingSchedule
 from domain.types import BacktestRequest, ExecutionConfig, StrategyConfig
 from engines.sized_targets_event_driven import run_sized_targets as run_events
@@ -62,6 +68,23 @@ class SizedTargetArrayTests(unittest.TestCase):
         for key in ("order_events", "termination_reason", "intrabar_ambiguous_bar_count"):
             self.assertEqual(vector.diagnostics[key], event.diagnostics[key])
         return vector
+
+    def test_round_turn_commission_and_spread_at_protective_exit(self):
+        result = self.compare(
+            self.request(
+                sizing=SizingPolicy("units", 4, 10),
+                stop_loss=ProtectionSetting("distance", 3),
+                take_profit=ProtectionSetting("none"),
+                spread=2,
+                candle_quote="mid",
+                round_turn_commission=RoundTurnCommission(rate=3.5, units_per_lot=2),
+            ),
+            [(100, 100, 100, 100)] * 2 + [(100, 100, 97.5, 100)],
+            [1, 0, 0],
+            [1, 1, 1],
+        )
+        self.assertEqual([fill.price for fill in result.fills], [101, 97])
+        self.assertEqual([fill.fees for fill in result.fills], [3.5, 3.5])
 
     def test_sizing_modes_preserve_reversal_reduction_and_costs(self):
         prices = [(p, p + 1, p - 1, p) for p in (100, 101, 102, 103, 102, 101, 100, 99)]

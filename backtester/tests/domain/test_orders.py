@@ -5,6 +5,7 @@ from typing import Any
 
 from domain.enums import IntrabarExitPolicy
 from domain.orders import IntrabarExecutionPolicy
+from domain.risk import RoundTurnCommission, SizingPolicy
 from domain.types import BacktestRequest, BacktestRequestSnapshot, ExecutionConfig, StrategyConfig
 
 
@@ -35,8 +36,25 @@ class OrderContractTests(unittest.TestCase):
         )
         self.assertEqual(BacktestRequestSnapshot.from_request(request).to_request(), request)
 
-    def test_target_mode_rejects_unused_costs(self):
-        with self.assertRaisesRegex(ValueError, "require order execution"):
+    def test_target_costs_roundtrip_and_exclude_mixed_commissions(self):
+        fixed = RoundTurnCommission(3.5, 100000)
+        config = ExecutionConfig(sizing=SizingPolicy(), spread=0.0002, round_turn_commission=fixed)
+        request = BacktestRequest(
+            symbols=["TEST"],
+            timeframe="M1",
+            start_ms=0,
+            end_ms=600000,
+            strategy=StrategyConfig("test", strategy_version=1),
+            initial_capital=1000,
+            execution=config,
+        )
+        self.assertEqual(config.candle_quote, "mid")
+        self.assertEqual(BacktestRequestSnapshot.from_request(request).to_request(), request)
+        with self.assertRaisesRegex(ValueError, "one commission type"):
+            ExecutionConfig(sizing=SizingPolicy(), commission_bps=1, round_turn_commission=fixed)
+
+    def test_legacy_targets_require_sizing_to_enable_spread(self):
+        with self.assertRaisesRegex(ValueError, "requires sizing"):
             ExecutionConfig(spread=1)
 
 

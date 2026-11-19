@@ -63,13 +63,9 @@ describe('order execution creation', () => {
     const value = draft();
     value.execution.execution_mode = 'targets';
     const execution = build(value, 'targets').execution;
-    for (const key of [
-      'spread',
-      'candle_quote',
-      'max_position_quantity',
-      'intrabar_execution_policy',
-    ])
+    for (const key of ['max_position_quantity', 'intrabar_execution_policy'])
       expect(execution).not.toHaveProperty(key);
+    expect(execution).toMatchObject({ spread: 0.0001, candle_quote: 'bid' });
     expect(value.execution.spread).toBe(0.0001);
   });
   it('defaults missing quotes to mid and validates spread and exposure cap', () => {

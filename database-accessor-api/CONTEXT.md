@@ -26,7 +26,7 @@ lifecycle policy; the accessor applies it against locked current state.
 
 - `BacktestExecutionPayload` validates persisted execution settings separately
   from the public backtester schema. Keep optional controls coordinated across
-  both boundaries: order mode, quote convention, spread, intrabar policy, position
+  both boundaries: order mode, quote convention, spread, intrabar policy, round-turn commission, position
   limits, daily schedules, and entry limits must survive storage HTTP
   round trips, while disabled controls stay omitted for legacy representations.
 - `BacktestRequestPayload.market_min_move` preserves the server-resolved Market

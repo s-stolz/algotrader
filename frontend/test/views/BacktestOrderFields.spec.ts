@@ -23,9 +23,10 @@ describe('order execution controls', () => {
       props: { execution, errors: {} },
       global: { stubs },
     });
-    expect(wrapper.text()).not.toContain('Spread (price units)');
+    expect(wrapper.text()).toContain('Spread (price units)');
+    expect(wrapper.find('[aria-label="Candle quote"]').exists()).toBe(false);
     execution.execution_mode = 'orders';
-    execution.spread = 0;
+    execution.spread = 0.1;
     await wrapper.setProps({ execution: { ...execution } });
     expect(wrapper.text()).toContain('Spread (price units)');
     expect(wrapper.find('[aria-label="Execution mode"]').exists()).toBe(false);

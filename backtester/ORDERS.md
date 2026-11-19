@@ -84,8 +84,7 @@ price minus spread; for mid candles the offsets are half the spread. The quote
 convention is an explicit run assumption because the storage contract does not
 identify it. Buy limits match ask; sells match bid. Touches qualify, favorable
 opening gaps improve price, and adverse `slippage_bps` is bounded by a limit price.
-Market-like stop/scheduled exits can slip beyond their trigger. Commission is
-charged separately on executed notional.
+Market-like stop/scheduled exits can slip beyond their trigger. Each fill incurs the configured [commission](../docs/contracts/backtests.md#spread-and-commission).
 
 `intrabar_execution_policy` is `conservative`, `optimistic`, or `error`. The legacy
 `intrabar_exit_policy` remains accepted and maps to the corresponding behavior;

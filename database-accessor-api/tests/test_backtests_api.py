@@ -194,6 +194,12 @@ class BacktestRunApiTests(unittest.IsolatedAsyncioTestCase):
                             "intrabar_execution_policy": "optimistic",
                         },
                         {"execution_mode": "orders", "candle_quote": "bid", "spread": 0.0},
+                        {
+                            "candle_quote": "ask",
+                            "spread": 0.1,
+                            "commission_bps": 0,
+                            "round_turn_commission": {"rate": 3.5, "units_per_lot": 100000},
+                        },
                     )
                 ):
                     with self.subTest(controls=controls):

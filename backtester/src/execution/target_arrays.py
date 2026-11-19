@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 
 import numpy as np
+from domain.enums import OrderSide
 from numpy.typing import NDArray
 
 from execution.orders import OrderExecutionConfig, OrderExecutionState
@@ -60,10 +61,13 @@ class TargetExecutionArrays:
         high, low = self.prices[start:stop, 1], self.prices[start:stop, 2]
         long = state.position > 0
         touched = np.zeros(stop - start, dtype=bool)
+        offset = config.quote_offset(OrderSide.SELL if long else OrderSide.BUY)
         if state.stop_price is not None:
-            touched |= low <= state.stop_price if long else high >= state.stop_price
+            touched |= (
+                low + offset <= state.stop_price if long else high + offset >= state.stop_price
+            )
         for price, _ in state.targets:
-            touched |= high >= price if long else low <= price
+            touched |= high + offset >= price if long else low + offset <= price
         assert config.instrument is not None
         worst_price = low if long else high
         touched |= (

@@ -136,8 +136,11 @@ export function buildBacktestRequest(
       execution.intrabar_execution_policy
     ] as typeof execution.intrabar_exit_policy;
   } else {
-    delete execution.candle_quote;
-    delete execution.spread;
+    if (execution.spread) execution.candle_quote ??= 'mid';
+    else {
+      delete execution.candle_quote;
+      delete execution.spread;
+    }
     delete execution.max_position_quantity;
     delete execution.intrabar_execution_policy;
   }
@@ -183,6 +186,7 @@ export function initialDraft(): DraftRequest {
     name: '',
     execution: {
       candle_quote: 'mid',
+      spread: 0,
       sizing: { mode: 'strategy', value: null, leverage: 1 },
       stop_loss: { mode: 'strategy', value: null },
       take_profit: { mode: 'strategy', value: null },

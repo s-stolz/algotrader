@@ -22,7 +22,7 @@ from domain.enums import (
     TradeDirection,
 )
 from domain.orders import IntrabarExecutionPolicy
-from domain.risk import InstrumentSpec, ProtectionSetting, SizingPolicy
+from domain.risk import InstrumentSpec, ProtectionSetting, RoundTurnCommission, SizingPolicy
 from domain.schedule import DailyTradingSchedule
 
 BACKTEST_REQUEST_SCHEMA_VERSION = 3
@@ -81,8 +81,11 @@ class ExecutionConfig:
     sizing: SizingPolicy | None = None
     stop_loss: ProtectionSetting | None = None
     take_profit: ProtectionSetting | None = None
+    round_turn_commission: RoundTurnCommission | None = None
 
     def __post_init__(self) -> None:  # noqa: C901
+        if self.round_turn_commission and self.commission_bps:
+            raise ValueError("Select one commission type")
         if self.execution_mode not in ("targets", "orders"):
             raise ValueError("execution_mode must be targets or orders")
         if not math.isfinite(self.spread) or self.spread < 0:
@@ -91,10 +94,15 @@ class ExecutionConfig:
             raise ValueError("candle_quote must be bid, ask, or mid")
         if self.execution_mode == "orders" and self.candle_quote is None:
             raise ValueError("Order execution requires an explicit candle_quote")
-        if self.execution_mode == "targets" and (
-            self.spread or self.max_position_quantity is not None
-        ):
-            raise ValueError("spread and max_position_quantity require order execution")
+        if self.execution_mode == "targets":
+            if self.spread and self.candle_quote is None:
+                object.__setattr__(self, "candle_quote", "mid")
+            if self.max_position_quantity is not None:
+                raise ValueError("max_position_quantity requires order execution")
+            if (self.spread or self.round_turn_commission) and self.sizing is None:
+                raise ValueError(
+                    "Target execution with spread or round-turn commission requires sizing"
+                )
         if self.max_position_quantity is not None and (
             not math.isfinite(self.max_position_quantity) or self.max_position_quantity <= 0
         ):
@@ -459,6 +467,16 @@ def _backtest_request_payload(request: BacktestRequest) -> Dict[str, Any]:
             "commission_bps": float(execution.commission_bps),
             "slippage_bps": float(execution.slippage_bps),
             **(
+                {"round_turn_commission": asdict(execution.round_turn_commission)}
+                if execution.round_turn_commission
+                else {}
+            ),
+            **(
+                {"spread": execution.spread, "candle_quote": execution.candle_quote}
+                if execution.execution_mode == "targets" and execution.spread
+                else {}
+            ),
+            **(
                 {
                     "execution_mode": execution.execution_mode,
                     "spread": execution.spread,
@@ -514,6 +532,7 @@ def _backtest_request_from_payload(
         | (
             set(execution)
             & {
+                "round_turn_commission",
                 "sizing",
                 "stop_loss",
                 "take_profit",
@@ -578,6 +597,11 @@ def _backtest_request_from_payload(
             gap_policy=GapPolicy(execution["gap_policy"]),
             intrabar_exit_policy=IntrabarExitPolicy(execution["intrabar_exit_policy"]),
             commission_bps=float(execution["commission_bps"]),
+            round_turn_commission=(
+                RoundTurnCommission(**execution["round_turn_commission"])
+                if execution.get("round_turn_commission") is not None
+                else None
+            ),
             slippage_bps=float(execution["slippage_bps"]),
             execution_mode=execution.get("execution_mode", "targets"),
             spread=execution.get("spread", 0.0),

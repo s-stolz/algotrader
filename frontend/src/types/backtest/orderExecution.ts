@@ -18,6 +18,6 @@ export function isOrderExecution(value: Record<string, unknown>): boolean {
       (typeof maximum === 'number' &&
         Number.isFinite(maximum) &&
         maximum > 0)) &&
-    (mode === 'orders' || ((!spread || spread === 0) && maximum == null))
+    (mode === 'orders' || maximum == null)
   );
 }

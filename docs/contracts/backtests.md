@@ -484,6 +484,19 @@ change the result schema version. Equity Replay descriptor v1 uses M1
 as its timeframe identity and reads M1 candles for these runs; the request timeframe
 continues to identify strategy decisions. Target-mode fingerprints are unchanged.
 
+## Spread and commission
+
+Order and sized target execution accept a fixed bid–ask spread in price units.
+For sized targets the candle quote defaults to midpoint. The execution-side quote
+applies to market fills and protective triggers. Zero spread preserves single-price execution.
+
+Commission defaults to zero. A positive `commission_bps` charges basis points on
+each fill's notional. Alternatively, `round_turn_commission` specifies a positive
+`rate` in settlement currency and positive `units_per_lot` in position quantity units.
+Each fill costs half the round-turn rate times its absolute quantity divided by
+units per lot. Use one when position quantity already counts contracts or lots.
+These two commission settings are mutually exclusive.
+
 ## Sizing, instrument valuation, and margin
 
 New Backtest acceptance resolves a linear instrument snapshot for each Run:

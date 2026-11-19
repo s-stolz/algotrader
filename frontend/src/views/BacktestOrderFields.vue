@@ -24,59 +24,60 @@ const policy = computed({
 });
 </script>
 <template>
+  <div
+    v-if="execution.spread"
+    class="field"
+    data-setup-field="candle_quote"
+    ><span class="field-label"
+      >Candle quote
+      <BacktestFieldHelp label="candle quote">
+        <p
+          >Choose whether the candle's open, high, low and close represent bid,
+          ask or midpoint prices. This describes the data source.</p
+        >
+        <p
+          >Buy limits match the ask; sell limits match the bid. With bid
+          candles, the ask is the candle price plus spread. With ask candles,
+          the bid is the candle price minus spread. Midpoint candles use half
+          the spread on each side.</p
+        >
+        <p
+          >For example, a bid price of 1.1000 with a spread of 0.0002 gives an
+          ask of 1.1002. This can change whether a limit fills. With zero
+          spread, all three choices behave identically.</p
+        >
+      </BacktestFieldHelp>
+    </span>
+    <BaseSelect
+      v-model:value="execution.candle_quote"
+      aria-label="Candle quote"
+      :clearable="false"
+      :options="[
+        { label: 'Bid', value: 'bid' },
+        { label: 'Ask', value: 'ask' },
+        { label: 'Mid', value: 'mid' },
+      ]"
+      @update:value="emit('change', 'candle_quote')"
+    />
+  </div>
+  <div
+    class="field"
+    data-setup-field="spread"
+    >Spread (price units)
+    <n-input-number
+      v-model:value="execution.spread"
+      :min="0"
+      :input-props="{ 'aria-label': 'Spread (price units)' }"
+      :status="errors.spread ? 'error' : undefined"
+      @update:value="emit('change', 'spread')"
+    />
+    <small
+      v-if="errors.spread"
+      role="alert"
+      >{{ errors.spread }}</small
+    >
+  </div>
   <template v-if="execution.execution_mode === 'orders'">
-    <div
-      class="field"
-      data-setup-field="candle_quote"
-      ><span class="field-label"
-        >Candle quote
-        <BacktestFieldHelp label="candle quote">
-          <p
-            >Choose whether the candle's open, high, low and close represent
-            bid, ask or midpoint prices. This describes the data source.</p
-          >
-          <p
-            >Buy limits match the ask; sell limits match the bid. With bid
-            candles, the ask is the candle price plus spread. With ask candles,
-            the bid is the candle price minus spread. Midpoint candles use half
-            the spread on each side.</p
-          >
-          <p
-            >For example, a bid price of 1.1000 with a spread of 0.0002 gives an
-            ask of 1.1002. This can change whether a limit fills. With zero
-            spread, all three choices behave identically.</p
-          >
-        </BacktestFieldHelp>
-      </span>
-      <BaseSelect
-        v-model:value="execution.candle_quote"
-        aria-label="Candle quote"
-        :clearable="false"
-        :options="[
-          { label: 'Bid', value: 'bid' },
-          { label: 'Ask', value: 'ask' },
-          { label: 'Mid', value: 'mid' },
-        ]"
-        @update:value="emit('change', 'candle_quote')"
-      />
-    </div>
-    <div
-      class="field"
-      data-setup-field="spread"
-      >Spread (price units)
-      <n-input-number
-        v-model:value="execution.spread"
-        :min="0"
-        :input-props="{ 'aria-label': 'Spread (price units)' }"
-        :status="errors.spread ? 'error' : undefined"
-        @update:value="emit('change', 'spread')"
-      />
-      <small
-        v-if="errors.spread"
-        role="alert"
-        >{{ errors.spread }}</small
-      >
-    </div>
     <div
       class="field"
       data-setup-field="max_position_quantity"

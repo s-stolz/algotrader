@@ -66,6 +66,7 @@ export interface BacktestExecutionPayload {
   gap_policy: 'expire' | 'skip' | 'error';
   intrabar_exit_policy:
     'conservative' | 'stop_first' | 'take_profit_first' | 'error';
+  round_turn_commission?: { rate: number; units_per_lot: number } | null;
   commission_bps: number;
   slippage_bps: number;
 }
@@ -270,6 +271,13 @@ function isBacktestExecutionPayload(
     BACKTEST_INTRABAR_EXIT_POLICY_SET.has(value.intrabar_exit_policy) &&
     isFiniteNumber(value.commission_bps) &&
     value.commission_bps >= 0 &&
+    (value.round_turn_commission == null ||
+      (value.commission_bps === 0 &&
+        isRecord(value.round_turn_commission) &&
+        isFiniteNumber(value.round_turn_commission.rate) &&
+        value.round_turn_commission.rate > 0 &&
+        isFiniteNumber(value.round_turn_commission.units_per_lot) &&
+        value.round_turn_commission.units_per_lot > 0)) &&
     isFiniteNumber(value.slippage_bps) &&
     value.slippage_bps >= 0
   );

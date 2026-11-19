@@ -117,11 +117,18 @@ export function createOptionalColumns(
         ),
     },
     {
-      title: 'Commission (bps)',
+      title: 'Commission',
       key: 'commission',
       group: 'Run settings',
       width: 155,
-      render: (run) => cell(String(run.request.execution.commission_bps)),
+      render: (run) => {
+        const fixed = run.request.execution.round_turn_commission;
+        return cell(
+          fixed
+            ? `${fixed.rate} round turn / ${fixed.units_per_lot} units`
+            : `${run.request.execution.commission_bps} bps`,
+        );
+      },
     },
     {
       title: 'Slippage (bps)',

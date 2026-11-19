@@ -16,6 +16,16 @@ const engine = defineModel<BacktestRequestPayload['engine']>('engine', {
 });
 defineProps<{ errors: Record<string, string> }>();
 const emit = defineEmits<{ change: [field: string] }>();
+function setCommission(mode: string) {
+  if (mode === 'round_turn') {
+    execution.value.commission_bps = 0;
+    execution.value.round_turn_commission = { rate: 3.5, units_per_lot: 1 };
+  } else {
+    delete execution.value.round_turn_commission;
+    execution.value.commission_bps = mode === 'bps' ? 1 : 0;
+  }
+  emit('change', 'commission_bps');
+}
 const gapHelp = ref(false);
 const exitHelp = ref(false);
 const engineOptions: SelectOption[] = [
@@ -190,7 +200,55 @@ const exitOptions: SelectOption[] = [
       </div></section
     >
     <label
-      v-for="cost in ['slippage_bps', 'commission_bps'] as const"
+      >Commission type<BaseSelect
+        :value="
+          execution.round_turn_commission
+            ? 'round_turn'
+            : execution.commission_bps === 0
+              ? 'none'
+              : 'bps'
+        "
+        aria-label="Commission type"
+        :clearable="false"
+        :options="[
+          { label: 'None', value: 'none' },
+          { label: 'Percentage of traded value', value: 'bps' },
+          {
+            label: 'Fixed per contract or lot (round turn)',
+            value: 'round_turn',
+          },
+        ]"
+        @update:value="setCommission"
+    /></label>
+    <template v-if="execution.round_turn_commission">
+      <label
+        v-for="field in ['rate', 'units_per_lot'] as const"
+        :key="field"
+        :data-setup-field="field"
+      >
+        {{
+          field === 'rate'
+            ? 'Round-turn fee (settlement currency)'
+            : 'Quantity units per contract or lot'
+        }}
+        <n-input-number
+          v-model:value="execution.round_turn_commission[field]"
+          :min="0"
+          :status="errors[field] ? 'error' : undefined"
+          @update:value="emit('change', field)"
+        />
+        <small
+          v-if="errors[field]"
+          role="alert"
+          >{{ errors[field] }}</small
+        >
+      </label>
+    </template>
+    <label
+      v-for="cost in execution.commission_bps !== 0 &&
+      !execution.round_turn_commission
+        ? (['slippage_bps', 'commission_bps'] as const)
+        : (['slippage_bps'] as const)"
       :key="cost"
       :data-setup-field="cost"
     >

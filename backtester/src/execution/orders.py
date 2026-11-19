@@ -17,7 +17,14 @@ from domain.orders import (
     OrderCommand,
     OrderProtection,
 )
-from domain.risk import InstrumentSpec, ProtectionSetting, SizingPolicy, size_entry
+from domain.risk import (
+    InstrumentSpec,
+    ProtectionSetting,
+    RoundTurnCommission,
+    SizingPolicy,
+    fill_commission,
+    size_entry,
+)
 from domain.schedule import DAY_MS, DailyTradingSchedule
 from domain.types import Fill
 
@@ -33,6 +40,7 @@ class OrderExecutionConfig:
     candle_quote: str = "bid"
     slippage_bps: float = 0.0
     commission_bps: float = 0.0
+    round_turn_commission: RoundTurnCommission | None = None
     policy: IntrabarExecutionPolicy = IntrabarExecutionPolicy.CONSERVATIVE
     gap_policy: GapPolicy = GapPolicy.SKIP
     allowed_directions: AllowedDirections = AllowedDirections.LONG_AND_SHORT
@@ -548,7 +556,13 @@ def _at_price(  # noqa: C901
                     min(fill_price, order.price) if direction > 0 else max(fill_price, order.price)
                 )
             required = spec.notional(new_position, fill_price) / config.sizing.leverage
-            equity -= spec.notional(quantity, fill_price) * config.commission_bps / 10000
+            equity -= fill_commission(
+                quantity,
+                fill_price,
+                spec.contract_multiplier,
+                config.commission_bps,
+                config.round_turn_commission,
+            )
             equity -= direction * quantity * (fill_price - price) * spec.contract_multiplier
             stop = order.protection.stop_price if order.protection else None
             invalid_stop = config.sizing.mode in ("risk", "equity_risk") and (
@@ -723,7 +737,9 @@ def _fill(
     if price <= 0:
         raise ValueError("Execution costs produced a nonpositive fill price")
     multiplier = config.instrument.contract_multiplier if config.instrument else 1.0
-    fees = quantity * price * multiplier * config.commission_bps / 10_000
+    fees = fill_commission(
+        quantity, price, multiplier, config.commission_bps, config.round_turn_commission
+    )
     before = state.position
     state.position += direction * quantity
     if before * direction >= 0:

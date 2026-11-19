@@ -45,6 +45,7 @@ def run_order_event_driven(  # noqa: C901
         policy=policy,
         slippage_bps=config.slippage_bps,
         commission_bps=config.commission_bps,
+        round_turn_commission=config.round_turn_commission,
         gap_policy=config.gap_policy,
         allowed_directions=config.allowed_directions,
         max_position_quantity=config.max_position_quantity,

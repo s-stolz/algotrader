@@ -221,7 +221,7 @@ Source binding, history requests, and delivery recovery follow the
   Validate complete, ordered, distinct triples before preview/submission;
   individual Run requests still contain one execution schedule.
 - `BacktestOrderFields.vue` exposes order execution settings in Setup. Quote
-  convention defaults to Mid when absent and preserves saved Bid/Ask selections; spread uses price units. Execution mode comes from
+  convention defaults to Mid when absent and preserves saved Bid/Ask selections; spread uses price units in both execution modes. A positive spread reveals the candle quote. Fixed round-turn fees expose the settlement-currency rate and quantity units per contract or lot. Execution mode comes from
   the current strategy catalog, rather than an editable setup field. Request construction omits
   order-only fields in target mode and aligns the legacy exit policy with the
   selected order policy. Reuse retains saved execution values.

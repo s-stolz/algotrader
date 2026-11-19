@@ -90,6 +90,12 @@ export function differingSettings(runs: BacktestRun[]): string[] {
       'costs',
       (run) => [
         run.request.execution.commission_bps,
+        run.request.execution.round_turn_commission?.rate,
+        run.request.execution.round_turn_commission?.units_per_lot,
+        run.request.execution.spread || 0,
+        run.request.execution.spread
+          ? run.request.execution.candle_quote
+          : null,
         run.request.execution.slippage_bps,
       ],
     ],

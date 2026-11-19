@@ -19,6 +19,28 @@ def positive(name: str, value: float) -> None:
 
 
 @dataclass(frozen=True)
+class RoundTurnCommission:
+    rate: float
+    units_per_lot: float = 1.0
+
+    def __post_init__(self) -> None:
+        positive("round-turn commission", self.rate)
+        positive("units per contract or lot", self.units_per_lot)
+
+
+def fill_commission(
+    quantity: float,
+    price: float,
+    multiplier: float,
+    commission_bps: float,
+    round_turn: RoundTurnCommission | None,
+) -> float:
+    if round_turn is not None:
+        return quantity / round_turn.units_per_lot * round_turn.rate / 2
+    return quantity * price * multiplier * commission_bps / 10_000
+
+
+@dataclass(frozen=True)
 class InstrumentSpec:
     symbol_id: int
     settlement_currency: str

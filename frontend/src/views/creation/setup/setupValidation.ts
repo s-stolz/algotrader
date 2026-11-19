@@ -89,10 +89,23 @@ export function setupIssues(
     )
   )
     issues.intrabar_exit_policy = 'Select an exit policy.';
+  const { spread, round_turn_commission } = draft.execution;
+  if (
+    spread !== undefined &&
+    (typeof spread !== 'number' || !Number.isFinite(spread) || spread < 0)
+  )
+    issues.spread = 'Enter zero or a positive spread in price units.';
+  if (round_turn_commission) {
+    for (const key of ['rate', 'units_per_lot'] as const) {
+      if (
+        !Number.isFinite(round_turn_commission[key]) ||
+        round_turn_commission[key] <= 0
+      )
+        issues[key] = 'Enter a positive value.';
+    }
+  }
   if (draft.execution.execution_mode === 'orders') {
-    const { spread, max_position_quantity } = draft.execution;
-    if (typeof spread !== 'number' || !Number.isFinite(spread) || spread < 0)
-      issues.spread = 'Enter zero or a positive spread in price units.';
+    const { max_position_quantity } = draft.execution;
     if (
       max_position_quantity != null &&
       (!Number.isFinite(max_position_quantity) || max_position_quantity <= 0)
