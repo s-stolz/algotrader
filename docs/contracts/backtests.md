@@ -494,7 +494,7 @@ Commission defaults to zero. A positive `commission_bps` charges basis points on
 each fill's notional. Alternatively, `round_turn_commission` specifies a positive
 `rate` in settlement currency and positive `units_per_lot` in position quantity units.
 Each fill costs half the round-turn rate times its absolute quantity divided by
-units per lot. Use one when position quantity already counts contracts or lots.
+units per lot. The conversion is required. Use one when position quantity already counts contracts or lots.
 These two commission settings are mutually exclusive.
 
 ## Sizing, instrument valuation, and margin

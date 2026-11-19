@@ -21,7 +21,7 @@ def positive(name: str, value: float) -> None:
 @dataclass(frozen=True)
 class RoundTurnCommission:
     rate: float
-    units_per_lot: float = 1.0
+    units_per_lot: float
 
     def __post_init__(self) -> None:
         positive("round-turn commission", self.rate)

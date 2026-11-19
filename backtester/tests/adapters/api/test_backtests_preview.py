@@ -72,6 +72,13 @@ class TestBacktestPreviewRoutes(unittest.TestCase):
     def tearDown(self) -> None:
         self.client.close()
 
+    def test_fixed_commission_requires_explicit_lot_conversion(self) -> None:
+        definition = _definition()
+        definition["execution"].update(commission_bps=0, round_turn_commission={"rate": 3.5})
+        response = self.client.post("/backtests/preview", json=definition)
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(response.json()["detail"][0]["loc"][-1], "units_per_lot")
+
     def test_risk_sizing_identifies_a_missing_strategy_stop_for_the_form(self) -> None:
         definition = _definition()
         definition["parameter_axes"] = {}

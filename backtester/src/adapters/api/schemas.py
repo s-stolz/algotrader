@@ -139,7 +139,7 @@ class InstrumentSchema(ApiContractModel):
 
 class RoundTurnCommissionSchema(ApiContractModel):
     rate: float = Field(gt=0)
-    units_per_lot: float = Field(default=1.0, gt=0)
+    units_per_lot: float = Field(gt=0)
 
 
 class ExecutionRequestSchema(ApiContractModel):

@@ -98,7 +98,7 @@ class OrderBacktestTests(unittest.TestCase):
         self.request = replace(
             self.request,
             execution=replace(
-                self.request.execution, round_turn_commission=RoundTurnCommission(3.5)
+                self.request.execution, round_turn_commission=RoundTurnCommission(3.5, 1)
             ),
         )
         for engine in (BacktestEngine.VECTORIZED, BacktestEngine.EVENT_DRIVEN):
