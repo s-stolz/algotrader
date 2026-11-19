@@ -9,7 +9,7 @@ import type {
   BacktestPreviewRequest,
   ParameterAxis,
 } from '@/types/backtesterContracts';
-import { choiceValues, resolvedParameterValue } from './creationParameters';
+import { choiceValues, isParameterActive } from './creationParameters';
 
 export type DraftRequest = Omit<
   BacktestRequestPayload,
@@ -50,9 +50,10 @@ export function buildBacktestRequest(
   if (!selected) throw new Error('Select a strategy.');
   const parameter_axes: Record<string, ParameterAxis> = {};
   for (const parameter of selected.parameters) {
+    if (!isParameterActive(draft.execution, parameter)) continue;
     const input = parameterInput(parameter);
     if (input.mode === 'constant' || parameter.purpose) {
-      const value = resolvedParameterValue(draft, parameter);
+      const value = draft.strategy.parameters[parameter.name];
       if (value === undefined) {
         if (parameter.required)
           throw new Error(`${parameter.name} is required.`);

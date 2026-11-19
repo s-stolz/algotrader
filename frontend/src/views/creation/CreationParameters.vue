@@ -43,7 +43,7 @@
           ><span>Value</span>
           <BaseSelect
             v-if="parameter.choices || parameter.type === 'bool'"
-            :disabled="isDisabled(parameter)"
+            :disabled="!isParameterActive(draft.execution, parameter)"
             :id="`parameter-${parameter.name}`"
             :input-props="{
               'aria-label': parameter.display_name || parameter.name,
@@ -55,7 +55,7 @@
           />
           <n-input-number
             v-else-if="parameter.type === 'int' || parameter.type === 'float'"
-            :disabled="isDisabled(parameter)"
+            :disabled="!isParameterActive(draft.execution, parameter)"
             :id="`parameter-${parameter.name}`"
             :input-props="{
               'aria-label': parameter.display_name || parameter.name,
@@ -75,7 +75,7 @@
           />
           <n-input
             v-else
-            :disabled="isDisabled(parameter)"
+            :disabled="!isParameterActive(draft.execution, parameter)"
             :id="`parameter-${parameter.name}`"
             :input-props="{
               'aria-label': parameter.display_name || parameter.name,
@@ -98,7 +98,7 @@
             >
               <n-button
                 text
-                :disabled="isDisabled(parameter)"
+                :disabled="!isParameterActive(draft.execution, parameter)"
                 :aria-label="`Clear ${parameter.display_name || parameter.name} to null`"
                 title="Clear to null"
                 @click="setParameter(parameter.name, null)"
@@ -216,13 +216,16 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { StrategyParameterSchema } from '@/types/backtest/requests';
-import { usesStrategySource } from './setup/strategySources';
 import CreationParameterChange from './CreationParameterChange.vue';
 import { NButton, NInput, NInputNumber } from 'naive-ui';
 import BaseSelect from '@/components/Common/BaseSelect.vue';
 import BaseCheckbox from '@/components/Common/BaseCheckbox.vue';
 import BaseNumberValues from '@/components/Common/BaseNumberValues.vue';
-import { parameterModeOptions, parameterOptions } from './creationParameters';
+import {
+  isParameterActive,
+  parameterModeOptions,
+  parameterOptions,
+} from './creationParameters';
 import { useCreation } from './creationContext';
 const {
   selectedStrategy,
@@ -245,16 +248,10 @@ const {
   setNumericValues,
   numericEntryValid,
 } = useCreation();
-function isDisabled(parameter: StrategyParameterSchema) {
-  return (
-    !parameter.required &&
-    !!parameter.purpose &&
-    !usesStrategySource(draft.value.execution, parameter.purpose)
-  );
-}
 function parameterError(
   parameter: StrategyParameterSchema,
 ): string | undefined {
+  if (!isParameterActive(draft.value.execution, parameter)) return;
   const name = parameter.name;
   if (parameter.purpose === 'stop_loss' && previewStopError.value)
     return previewStopError.value;

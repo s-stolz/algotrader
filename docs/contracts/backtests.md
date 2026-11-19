@@ -499,9 +499,9 @@ Setup owns execution sizing (`strategy`, `units`, `exposure`, `equity_exposure`,
 strategy-provided sources independently. On selection or reuse, retain valid
 Setup choices. Unsupported strategy sizing falls back to one fixed unit and
 unsupported strategy protection falls back to none. Dedicated parameters tagged
-with `purpose` remain in Parameters as constants. A source override disables
-those with a builder default. Required builder arguments stay editable under an
-override. Untagged shared inputs stay active.
+with `purpose` must declare a valid builder default. The creation form disables
+and omits them when their source is overridden. The server resolves omitted
+inputs to their declared defaults. Untagged shared inputs stay active.
 The `strategy` mode is labeled **Strategy-provided** for sizing, stop-loss, and
 take-profit: the strategy supplies the corresponding quantity or protective value.
 

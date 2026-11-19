@@ -48,20 +48,11 @@ export function parameterIssue(
   return null;
 }
 
-export function resolvedParameterValue(
-  draft: DraftRequest,
+export function isParameterActive(
+  execution: DraftRequest['execution'],
   parameter: StrategyParameterSchema,
 ) {
-  const value = draft.strategy.parameters[parameter.name];
-  if (
-    parameter.purpose &&
-    !usesStrategySource(draft.execution, parameter.purpose) &&
-    parameter.default !== undefined &&
-    parameterIssue(parameter, value)
-  ) {
-    return parameter.default;
-  }
-  return value;
+  return !parameter.purpose || usesStrategySource(execution, parameter.purpose);
 }
 
 export function parameterModeOptions(

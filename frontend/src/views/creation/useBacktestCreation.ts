@@ -23,7 +23,7 @@ import type {
 import type { ReuseSource } from '../backtestReuse';
 import { creationFields } from './creationFields';
 import {
-  resolvedParameterValue,
+  isParameterActive,
   experimentNameIssue,
   parameterIssue,
   parameterModeOptions,
@@ -106,6 +106,7 @@ export function useBacktestCreation(emit: CreationEvents) {
     const selected = selectedStrategy.value;
     if (!selected) return [];
     return selected.parameters.flatMap((parameter) => {
+      if (!isParameterActive(draft.value.execution, parameter)) return [];
       const axis = selections.value.parameters[parameter.name];
       if (axis && axis.mode !== 'constant') {
         if (axis.mode === 'range')
@@ -119,7 +120,7 @@ export function useBacktestCreation(emit: CreationEvents) {
           return issue ? [`${parameter.name}: ${issue}`] : [];
         });
       }
-      const value = resolvedParameterValue(draft.value, parameter);
+      const value = draft.value.strategy.parameters[parameter.name];
       const issue = parameterIssue(parameter, value);
       return issue ? [`${parameter.name}: ${issue}`] : [];
     });

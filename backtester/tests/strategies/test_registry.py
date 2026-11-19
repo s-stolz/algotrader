@@ -162,6 +162,15 @@ class TestStrategyRegistry(unittest.TestCase):
         finally:
             registry._REGISTRY.pop("test_schema", None)
 
+    def test_source_specific_argument_requires_a_builder_default(self) -> None:
+        with self.assertRaisesRegex(ValueError, "multiplier needs a builder default"):
+
+            @register_strategy("atr_stop", provides=("stop_loss",))
+            def build(*, multiplier: Annotated[float, ParameterInfo(purpose="stop_loss")]):
+                raise AssertionError(multiplier)
+
+        self.assertNotIn("atr_stop", registry._REGISTRY)
+
     def test_unsupported_parameter_type_fails_registration(self) -> None:
         with self.assertRaisesRegex(ValueError, "Unsupported parameter type"):
 

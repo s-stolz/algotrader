@@ -16,6 +16,7 @@ from strategies.registry import (
     resolve_submitted_strategy,
     strategy_catalog,
 )
+from strategies.source_archive import reload_sources
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "src/strategies/examples/sma_crossover.py"
 
@@ -59,6 +60,15 @@ class TestPrivateStrategyReload(unittest.TestCase):
         pinned = resolve_submitted_strategy(version_one)
         self.assertEqual(before.strategy_id, pinned.strategy_id)
         self.assertEqual(1.0, pinned.require_v1_parity_model().target_quantity)
+
+    def test_pinned_legacy_builder_uses_its_saved_required_argument(self):
+        self.file.write_text(self.original.replace("] = 1.0,", "],"))
+        # Seed the archive with source accepted before purpose-specific defaults were required.
+        self.assertEqual([], reload_sources(lambda name, source: "my_sma", set()))
+        self.assertIn("quantity needs a builder default", reload_private_strategies()[0])
+        self.assertFalse(any(item["strategy_id"] == "my_sma" for item in strategy_catalog()))
+        pinned = resolve_submitted_strategy(StrategyConfig("my_sma", {"quantity": 4.0}, 1))
+        self.assertEqual(4.0, pinned.require_v1_parity_model().target_quantity)
 
     def test_rename_and_concurrent_reload_preserve_version(self):
         self.assertEqual([], reload_private_strategies())

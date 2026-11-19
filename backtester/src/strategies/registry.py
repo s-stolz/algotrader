@@ -122,7 +122,8 @@ def register_strategy(
             execution_mode,
             provides,
         )
-        _parameter_schema(entry)
+        if target is _REGISTRY:
+            _validate_registration(entry)
         target[strategy_id] = entry
         return builder
 
@@ -153,7 +154,7 @@ def _discover() -> None:
 
 
 @lru_cache(maxsize=128)
-def _load_source(filename: str, source: bytes) -> RegisteredStrategy:
+def _load_source(filename: str, source: bytes, *, pinned: bool = False) -> RegisteredStrategy:
     name = "_algotrader_strategy_" + sha256(source).hexdigest()
     module = ModuleType(name)
     module.__file__ = filename
@@ -170,7 +171,10 @@ def _load_source(filename: str, source: bytes) -> RegisteredStrategy:
             sys.modules.pop(name, None)
     if len(entries) != 1:
         raise ValueError("Each file must register exactly one strategy")
-    return next(iter(entries.values()))
+    entry = next(iter(entries.values()))
+    if not pinned:
+        _validate_registration(entry)
+    return entry
 
 
 def reload_private_strategies() -> list[str]:
@@ -180,9 +184,11 @@ def reload_private_strategies() -> list[str]:
     )
 
 
-def _archived_entry(row: tuple[str, int, str, bytes]) -> RegisteredStrategy:
+def _archived_entry(
+    row: tuple[str, int, str, bytes], *, pinned: bool = False
+) -> RegisteredStrategy:
     _, version, filename, source = row
-    return replace(_load_source(filename, source), strategy_version=version)
+    return replace(_load_source(filename, source, pinned=pinned), strategy_version=version)
 
 
 def current_strategy(strategy_id: str) -> RegisteredStrategy:
@@ -217,6 +223,15 @@ def strategy_catalog() -> list[dict[str, object]]:
         }
         for entry in sorted(entries.values(), key=lambda item: item.strategy_id)
     ]
+
+
+def _validate_registration(entry: RegisteredStrategy) -> None:
+    for field in _parameter_schema(entry):
+        if field.get("purpose") and field["required"]:
+            raise ValueError(
+                f"{field['name']} needs a builder default when its {field['purpose']} source "
+                "is overridden"
+            )
 
 
 def _parameter_schema(entry: RegisteredStrategy) -> list[dict[str, object]]:
@@ -426,7 +441,7 @@ def resolve_submitted_strategy(config: StrategyConfig) -> StrategyDefinition:
     rows = read_sources(config.strategy_id, config.strategy_version)
     if rows:
         try:
-            entry = _archived_entry(rows[0])
+            entry = _archived_entry(rows[0], pinned=True)
         except Exception as exc:
             raise StrategyVersionUnavailableError("strategy_version_unavailable") from exc
     else:

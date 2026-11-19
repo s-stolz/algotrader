@@ -1,9 +1,7 @@
-import { flushPromises } from '@vue/test-utils';
 import { NInputNumber, NSelect } from 'naive-ui';
 import { describe, expect, it, vi } from 'vitest';
 import { fetchStrategyCatalog, previewBacktest } from '@/api/backtesterClient';
 import {
-  catalog,
   strategyWithStopParameter,
   creationSetup,
   openDrawer,
@@ -20,48 +18,6 @@ vi.mock('@/api/backtesterClient', async (importOriginal) => ({
 
 describe('strategy-provided setup sources', () => {
   creationSetup();
-  it('accepts a required builder input while its stop source is overridden', async () => {
-    vi.mocked(fetchStrategyCatalog).mockResolvedValue([
-      {
-        ...catalog[0],
-        provides: ['stop_loss'],
-        parameters: [
-          {
-            name: 'atr_multiplier',
-            type: 'float',
-            required: true,
-            nullable: false,
-            purpose: 'stop_loss',
-            minimum: 1,
-          },
-        ],
-      },
-    ]);
-    const wrapper = openDrawer();
-    await advancePreview();
-    const stop = wrapper
-      .findAllComponents(NSelect)
-      .find((item) => item.attributes('aria-label') === 'Stop-loss source')!;
-    stop.vm.$emit('update:value', 'none');
-    await advancePreview();
-    expect(previewBacktest).not.toHaveBeenCalled();
-    const multiplier = wrapper
-      .findAllComponents(NInputNumber)
-      .find(
-        (item) =>
-          item.attributes('data-testid') === 'creation-param-atr_multiplier',
-      )!;
-    expect(multiplier.props('disabled')).toBe(false);
-    multiplier.vm.$emit('update:value', 3);
-    await advancePreview();
-    const request = vi.mocked(previewBacktest).mock.lastCall?.[0];
-    expect(request?.execution.stop_loss?.mode).toBe('none');
-    expect(request?.parameter_axes.atr_multiplier).toEqual({
-      mode: 'constant',
-      value: 3,
-    });
-  });
-
   it('filters each source and retains compatible choices and parameter values', async () => {
     vi.mocked(fetchStrategyCatalog).mockResolvedValue([
       { ...strategyWithStopParameter, provides: ['stop_loss'] },
@@ -108,7 +64,10 @@ describe('strategy-provided setup sources', () => {
     multiplier.vm.$emit('update:value', 3);
     for (const source of ['none', 'percent', 'distance', 'ticks']) {
       stop.vm.$emit('update:value', source);
-      await flushPromises();
+      await advancePreview();
+      const request = vi.mocked(previewBacktest).mock.lastCall?.[0];
+      expect(request?.execution.stop_loss?.mode).toBe(source);
+      expect(request?.parameter_axes).not.toHaveProperty('stop_loss_pct');
       expect(input().disabled).toBe(true);
       expect(
         document.querySelector<HTMLInputElement>(
@@ -117,7 +76,11 @@ describe('strategy-provided setup sources', () => {
       ).toBe(false);
     }
     stop.vm.$emit('update:value', 'strategy');
-    await flushPromises();
+    await advancePreview();
+    expect(
+      vi.mocked(previewBacktest).mock.lastCall?.[0].parameter_axes
+        .stop_loss_pct,
+    ).toEqual({ mode: 'constant', value: 3 });
     expect(input().disabled).toBe(false);
     expect(multiplier.props('value')).toBe(3);
     profit.vm.$emit('update:value', 'percent');

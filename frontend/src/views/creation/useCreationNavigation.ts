@@ -9,7 +9,7 @@ import type {
   BacktestPreviewRequest,
 } from '@/types/backtesterContracts';
 import type { DraftRequest } from './creationRequest';
-import { resolvedParameterValue, parameterIssue } from './creationParameters';
+import { isParameterActive, parameterIssue } from './creationParameters';
 interface NavigationInputs {
   draft: Ref<DraftRequest>;
   selections: Ref<BacktestSelectionsDraft>;
@@ -107,10 +107,11 @@ export function useCreationNavigation(inputs: NavigationInputs) {
       return false;
     }
     for (const parameter of selectedStrategy.value?.parameters ?? []) {
+      if (!isParameterActive(draft.value.execution, parameter)) continue;
       if (parameterInput(parameter).mode !== 'constant') continue;
       const issue = parameterIssue(
         parameter,
-        resolvedParameterValue(draft.value, parameter),
+        draft.value.strategy.parameters[parameter.name],
       );
       if (issue) fieldErrors.value[parameter.name] = issue;
     }

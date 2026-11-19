@@ -256,10 +256,10 @@ signal strategy. Registrations without this declaration retain all three choices
 for compatibility. A source can be supplied without any dedicated parameter.
 
 Use `ParameterInfo(purpose="stop_loss")`, `"take_profit"`, or `"sizing"` only
-for inputs exclusive to that source. They stay in Parameters as fixed inputs
-and disable under a Setup override if the builder declares a default. Required
-arguments stay editable so the builder can receive a value for every run. Leave
-inputs shared by signal and risk calculations untagged. See [sizing and margin](../docs/contracts/backtests.md#sizing-instrument-valuation-and-margin)
+for inputs exclusive to that source. Give each such argument a valid default, e.g.
+`multiplier: Annotated[float, ParameterInfo(purpose="stop_loss")] = 3.0`.
+Under a Setup override the field is disabled, the form omits its input, and the
+builder receives its declared default. Leave shared inputs untagged. See [sizing and margin](../docs/contracts/backtests.md#sizing-instrument-valuation-and-margin)
 for submission-time sizing, pending-order reservations, and account depletion.
 
 Quantities are instrument units rather than lots. `contract_multiplier` supplies
