@@ -31,20 +31,15 @@ const policy = computed({
     ><span class="field-label"
       >Candle quote
       <BacktestFieldHelp label="candle quote">
+        <p>Choose the price your candles record: bid, ask, or midpoint.</p>
         <p
-          >Choose whether the candle's open, high, low and close represent bid,
-          ask or midpoint prices. This describes the data source.</p
+          >Buys use the ask and sells use the bid. The spread is the difference
+          between them. With midpoint candles at 100 and a spread of 0.10, the
+          ask is 100.05 and the bid is 99.95.</p
         >
         <p
-          >Buy limits match the ask; sell limits match the bid. With bid
-          candles, the ask is the candle price plus spread. With ask candles,
-          the bid is the candle price minus spread. Midpoint candles use half
-          the spread on each side.</p
-        >
-        <p
-          >For example, a bid price of 1.1000 with a spread of 0.0002 gives an
-          ask of 1.1002. This can change whether a limit fills. With zero
-          spread, all three choices behave identically.</p
+          >A long position’s stop is checked against the bid. A short position’s
+          stop is checked against the ask.</p
         >
       </BacktestFieldHelp>
     </span>
