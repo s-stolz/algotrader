@@ -23,9 +23,11 @@ describe('backtester API client creation', () => {
         strategy_id: 'sma_crossover',
         strategy_version: 1,
         display_name: 'SMA crossover',
+        provides: ['stop_loss'],
         parameters: [
           {
-            name: 'fast_window',
+            name: 'stop_multiplier',
+            purpose: 'stop_loss',
             type: 'int',
             nullable: false,
             required: false,
@@ -61,6 +63,39 @@ describe('backtester API client creation', () => {
       }),
     );
   });
+
+  it.each([
+    [['stop_distance'], 'stop_loss'],
+    [['stop_loss'], 'stop_distance'],
+    ['stop_loss', 'stop_loss'],
+  ])(
+    'rejects malformed strategy source metadata',
+    async (provides, purpose) => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        jsonResponse([
+          {
+            strategy_id: 'strategy',
+            strategy_version: 1,
+            display_name: 'Strategy',
+            provides,
+            parameters: [
+              {
+                name: 'distance',
+                type: 'float',
+                required: false,
+                nullable: false,
+                default: 2,
+                purpose,
+              },
+            ],
+          },
+        ]),
+      );
+      await expect(fetchStrategyCatalog()).rejects.toThrow(
+        'Invalid strategy catalog response',
+      );
+    },
+  );
 
   it('rejects catalog parameters whose runtime type disagrees with metadata', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
