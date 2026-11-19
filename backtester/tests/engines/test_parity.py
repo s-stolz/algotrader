@@ -13,10 +13,11 @@ from domain.enums import (
     OrderSide,
     TradeDirection,
 )
-from domain.risk import InstrumentSpec, SizingPolicy
+from domain.risk import InstrumentSpec, RoundTurnCommission, SizingPolicy
 from domain.schedule import DailyTradingSchedule
 from domain.types import (
     BacktestRequest,
+    BacktestRequestSnapshot,
     ExecutionArrayBundle,
     ExecutionConfig,
     StrategyConfig,
@@ -27,6 +28,37 @@ from strategies.position_rules import PositionRules
 
 
 class TestBacktestEngineParity(unittest.TestCase):
+    def test_unsized_snapshot_executes_bid_stop_and_charges_fixed_commission(self) -> None:
+        strategy = _build_price_action_strategy(stop_loss_pct=5)
+        bars = pd.DataFrame(
+            {
+                "symbol": ["AAPL"] * 3,
+                "timestamp_ms": [0, 60000, 120000],
+                "open": [100.0] * 3,
+                "high": [101.0] * 3,
+                "low": [99.0, 99.0, 96.5],
+                "close": [101.0, 100.0, 100.0],
+                "volume": [1.0] * 3,
+            }
+        )
+        for engine in (BacktestEngine.VECTORIZED, BacktestEngine.EVENT_DRIVEN):
+            with self.subTest(engine=engine):
+                request = _build_request_for_strategy(
+                    engine=engine,
+                    strategy=strategy,
+                    start_ms=0,
+                    end_ms=180000,
+                    execution=ExecutionConfig(
+                        spread=2, round_turn_commission=RoundTurnCommission(3.5, 1)
+                    ),
+                )
+                restored = BacktestRequestSnapshot.from_request(request).to_request()
+                self.assertIsNone(restored.execution.sizing)
+                result = run_backtest(request=restored, bars=bars, strategy=strategy)
+                self.assertEqual([fill.price for fill in result.fills], [101, 101 * 0.95])
+                self.assertEqual([fill.fees for fill in result.fills], [1.75, 1.75])
+                self.assertEqual(result.trades[0].exit_reason, ExitReason.STOP_LOSS)
+
     def test_explicit_flat_closes_both_directions_at_next_open(self) -> None:
         for directions in AllowedDirections:
             for short in (False, True):

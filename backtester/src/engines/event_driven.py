@@ -24,7 +24,9 @@ from domain.enums import (
     StrategySignal,
     TradeAccountingPolicy,
 )
+from domain.orders import CandleQuotes
 from domain.progress import CandleProgress, report_progress
+from domain.risk import CommissionPolicy
 from domain.schedule import DAY_MS, DailyTradingSchedule
 from domain.types import (
     BacktestRequest,
@@ -194,6 +196,8 @@ class _PendingDelta:
 
 @dataclass
 class _SequentialRuntimeState:
+    quotes: CandleQuotes
+    commission: CommissionPolicy
     initial_capital: float
     cash: float = field(init=False)
     cash_adjustment: float = 0.0
@@ -264,7 +268,11 @@ def _run_event_driven_loop(
     processed_bar_count = len(bars)
     feature_snapshot_count = 0
     nonzero_signal_count = 0
-    state = _SequentialRuntimeState(initial_capital=float(request.initial_capital))
+    state = _SequentialRuntimeState(
+        initial_capital=float(request.initial_capital),
+        quotes=request.execution.quotes,
+        commission=request.execution.commission,
+    )
     previous_open_ms: int | None = None
 
     for row in bootstrap_bars.itertuples(index=False):
@@ -319,7 +327,6 @@ def _run_event_driven_loop(
             take_profit_pct=protective_exit.take_profit_pct,
             gap_policy=request.execution.gap_policy,
             slippage_bps=float(request.execution.slippage_bps),
-            commission_bps=float(request.execution.commission_bps),
         )
 
         state.entries_today += int(
@@ -346,7 +353,6 @@ def _run_event_driven_loop(
             take_profit_pct=protective_exit.take_profit_pct,
             intrabar_exit_policy=request.execution.intrabar_exit_policy,
             slippage_bps=float(request.execution.slippage_bps),
-            commission_bps=float(request.execution.commission_bps),
         )
 
         feature_snapshot_count += 1
@@ -470,7 +476,6 @@ def _execute_pending_at_open(
     take_profit_pct: float | None,
     gap_policy: GapPolicy,
     slippage_bps: float,
-    commission_bps: float,
 ) -> None:
     pending_total = _pending_total(state.pending)
     if pending_total == 0.0:
@@ -488,7 +493,6 @@ def _execute_pending_at_open(
             stop_loss_pct=stop_loss_pct,
             take_profit_pct=take_profit_pct,
             slippage_bps=slippage_bps,
-            commission_bps=commission_bps,
         )
         return
 
@@ -511,8 +515,8 @@ def _record_pending_fill(
     stop_loss_pct: float | None,
     take_profit_pct: float | None,
     slippage_bps: float,
-    commission_bps: float,
 ) -> None:
+    raw_open += state.quotes.ask_offset if pending_total > 0 else state.quotes.bid_offset
     exit_reason = _pending_exit_reason_at_open(
         state=state,
         pending_total=pending_total,
@@ -528,7 +532,6 @@ def _record_pending_fill(
         quantity_delta=pending_total,
         raw_execution_price=raw_open,
         slippage_bps=slippage_bps,
-        commission_bps=commission_bps,
         exit_reason=exit_reason,
         stop_loss_pct=stop_loss_pct,
         take_profit_pct=take_profit_pct,
@@ -552,15 +555,15 @@ def _execute_protective_exit_if_triggered(
     take_profit_pct: float | None,
     intrabar_exit_policy: IntrabarExitPolicy,
     slippage_bps: float,
-    commission_bps: float,
 ) -> None:
     if stop_loss_pct is None and take_profit_pct is None:
         return
 
+    offset = state.quotes.bid_offset if state.actual_position > 0 else state.quotes.ask_offset
     protective_exit = _protective_exit_fill_price(
-        raw_open=raw_open,
-        high_price=high_price,
-        low_price=low_price,
+        raw_open=raw_open + offset,
+        high_price=high_price + offset,
+        low_price=low_price + offset,
         entry_price=state.entry_price,
         stop_loss_pct=stop_loss_pct,
         take_profit_pct=take_profit_pct,
@@ -581,7 +584,6 @@ def _execute_protective_exit_if_triggered(
         quantity_delta=-float(state.actual_position),
         raw_execution_price=protective_exit.fill_price,
         slippage_bps=slippage_bps,
-        commission_bps=commission_bps,
         exit_reason=protective_exit.exit_reason,
     )
     state.raw_desired_target = 0.0
@@ -599,7 +601,6 @@ def _record_fill(
     quantity_delta: float,
     raw_execution_price: float,
     slippage_bps: float,
-    commission_bps: float,
     exit_reason: ExitReason | None,
     stop_loss_pct: float | None = None,
     take_profit_pct: float | None = None,
@@ -611,7 +612,7 @@ def _record_fill(
         side=side,
         slippage_bps=slippage_bps,
     )
-    fee = quantity * execution_price * (commission_bps / 10_000.0)
+    fee = state.commission.fee(quantity, execution_price)
     previous_position = float(state.actual_position)
     opening_side = _opening_side_for_fill(
         current_position=previous_position,
@@ -858,6 +859,8 @@ def _is_valid_open(value: float) -> bool:
 
 
 def _apply_slippage(*, raw_open: float, side: OrderSide, slippage_bps: float) -> float:
+    if raw_open <= 0:
+        raise ValueError("Spread produced a nonpositive execution price")
     factor = slippage_bps / 10_000.0
     if side == OrderSide.BUY:
         return float(raw_open * (1.0 + factor))

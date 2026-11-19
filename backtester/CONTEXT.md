@@ -182,8 +182,7 @@ Sized targets apply bid/ask offsets during both event selection and fill matchin
 Sized Runs use `domain/risk.py` for linear valuation and submission-time decisions.
 The independent order matchers enforce reservations, fill affordability, and
 intrabar depletion. `sized_targets_vectorized.py` consumes array-derived signals;
-`sized_targets_event_driven.py` consumes sequential feature decisions. Legacy Runs
-without sizing continue through their original target execution paths. The full
+`sized_targets_event_driven.py` consumes sequential feature decisions. Runs without sizing use their original target execution paths with the same bid/ask conventions and per-fill fee policy. The full
 policy is owned by [sizing and margin](../docs/contracts/backtests.md#sizing-instrument-valuation-and-margin).
 
 For progressive Equity Replay, `src/app/equity_stream.py` owns provisional

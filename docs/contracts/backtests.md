@@ -486,8 +486,8 @@ continues to identify strategy decisions. Target-mode fingerprints are unchanged
 
 ## Spread and commission
 
-Order and sized target execution accept a fixed bid–ask spread in price units.
-For sized targets the candle quote defaults to midpoint. The execution-side quote
+Order and target execution accept a fixed bid–ask spread in price units.
+For targets the candle quote defaults to midpoint. The execution-side quote
 applies to market fills and protective triggers. Zero spread preserves single-price execution.
 
 Commission defaults to zero. A positive `commission_bps` charges basis points on

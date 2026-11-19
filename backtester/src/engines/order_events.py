@@ -11,6 +11,7 @@ from typing import Sequence
 
 from domain.enums import AllowedDirections, ExitReason, GapPolicy, OrderSide
 from domain.orders import (
+    CandleQuotes,
     IntrabarExecutionPolicy,
     LimitOrder,
     OrderAction,
@@ -46,6 +47,8 @@ class EventOrderConfig:
     daily_schedule: DailyTradingSchedule | None = None
     max_entries_per_day: int | None = None
 
+    quotes: CandleQuotes = field(init=False, repr=False)
+
     def __post_init__(self) -> None:
         for name in ("spread", "slippage_bps"):
             value = getattr(self, name)
@@ -53,6 +56,7 @@ class EventOrderConfig:
                 raise ValueError(f"{name} must be finite and nonnegative")
         if self.candle_quote not in ("bid", "ask", "mid"):
             raise ValueError("candle_quote must be bid, ask, or mid")
+        object.__setattr__(self, "quotes", CandleQuotes.from_spread(self.spread, self.candle_quote))
         object.__setattr__(self, "policy", IntrabarExecutionPolicy(self.policy))
         object.__setattr__(self, "gap_policy", GapPolicy(self.gap_policy))
         object.__setattr__(self, "allowed_directions", AllowedDirections(self.allowed_directions))
@@ -62,8 +66,7 @@ class EventOrderConfig:
             raise ValueError("max_position_quantity must be positive and finite")
 
     def quote_offset(self, side: OrderSide) -> float:
-        bid_offset = {"bid": 0.0, "ask": -self.spread, "mid": -self.spread / 2}[self.candle_quote]
-        return bid_offset + (self.spread if side == OrderSide.BUY else 0.0)
+        return self.quotes.offset(side)
 
 
 @dataclass

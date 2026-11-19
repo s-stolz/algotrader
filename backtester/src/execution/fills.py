@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 import numpy as np
 from domain.enums import ExitReason, GapPolicy, IntrabarExitPolicy, OrderSide, StrategySignal
+from domain.orders import CandleQuotes
+from domain.risk import CommissionPolicy
 from domain.schedule import DAY_MS, DailyTradingSchedule
 from domain.types import Fill
 from numpy.typing import ArrayLike, NDArray
@@ -34,6 +36,7 @@ class _PendingDelta:
 
 @dataclass
 class _FillState:
+    commission: CommissionPolicy
     executed_delta: NDArray[np.float64]
     executed_notional: NDArray[np.float64]
     executed_fees: NDArray[np.float64]
@@ -74,6 +77,8 @@ def generate_fills_from_targets(  # noqa: C901
     gap_policy: GapPolicy = GapPolicy.SKIP,
     slippage_bps: float = 0.0,
     commission_bps: float = 0.0,
+    commission: CommissionPolicy | None = None,
+    quotes: CandleQuotes = CandleQuotes(),
 ) -> FillGenerationResult:
     """Build fills from target quantities using next-bar-open timing.
 
@@ -95,7 +100,7 @@ def generate_fills_from_targets(  # noqa: C901
     if ts.size == 0:
         return _empty_fill_generation_result()
 
-    state = _initialize_fill_state(target)
+    state = _initialize_fill_state(target, commission_bps, commission)
     pending: list[_PendingDelta] = []
     previous_target = 0.0
     actual_position = 0.0
@@ -119,6 +124,7 @@ def generate_fills_from_targets(  # noqa: C901
 
         raw_open = float(opens[dst_idx])
         if _is_valid_open(raw_open):
+            raw_open += quotes.ask_offset if pending_total > 0 else quotes.bid_offset
             _execute_pending_fill(
                 state=state,
                 pending=pending,
@@ -128,7 +134,6 @@ def generate_fills_from_targets(  # noqa: C901
                 pending_total=pending_total,
                 raw_open=raw_open,
                 slippage_bps=slippage_bps,
-                commission_bps=commission_bps,
             )
             actual_position += pending_total
             continue
@@ -181,6 +186,8 @@ def generate_fills_from_targets_with_protective_exits(
     gap_policy: GapPolicy = GapPolicy.SKIP,
     slippage_bps: float = 0.0,
     commission_bps: float = 0.0,
+    commission: CommissionPolicy | None = None,
+    quotes: CandleQuotes = CandleQuotes(),
     daily_schedule: DailyTradingSchedule | None = None,
     max_entries_per_day: int | None = None,
 ) -> FillGenerationResult:
@@ -212,7 +219,7 @@ def generate_fills_from_targets_with_protective_exits(
     if ts.size == 0:
         return _empty_fill_generation_result()
 
-    state = _initialize_fill_state(target)
+    state = _initialize_fill_state(target, commission_bps, commission)
     pending: list[_PendingDelta] = []
     desired_target = 0.0
     actual_position = 0.0
@@ -253,6 +260,7 @@ def generate_fills_from_targets_with_protective_exits(
         if pending_total != 0.0:
             raw_open = float(opens[dst_idx])
             if _is_valid_open(raw_open):
+                raw_open += quotes.ask_offset if pending_total > 0 else quotes.bid_offset
                 exit_reason = _pending_exit_reason_at_open(
                     pending_total=pending_total,
                     raw_open=raw_open,
@@ -270,7 +278,6 @@ def generate_fills_from_targets_with_protective_exits(
                     quantity_delta=pending_total,
                     raw_execution_price=raw_open,
                     slippage_bps=slippage_bps,
-                    commission_bps=commission_bps,
                     exit_reason=exit_reason,
                     stop_loss_pct=stop_loss_pct,
                     take_profit_pct=take_profit_pct,
@@ -308,10 +315,11 @@ def generate_fills_from_targets_with_protective_exits(
                 if reset_target_on_expiry and gap_policy == GapPolicy.EXPIRE:
                     desired_target = actual_position
 
+        offset = quotes.bid_offset if actual_position > 0 else quotes.ask_offset
         protective_exit = _protective_exit_fill_price(
-            raw_open=float(opens[dst_idx]),
-            high_price=None if highs is None else float(highs[dst_idx]),
-            low_price=None if lows is None else float(lows[dst_idx]),
+            raw_open=float(opens[dst_idx]) + offset,
+            high_price=None if highs is None else float(highs[dst_idx]) + offset,
+            low_price=None if lows is None else float(lows[dst_idx]) + offset,
             entry_price=entry_price,
             stop_loss_pct=stop_loss_pct,
             take_profit_pct=take_profit_pct,
@@ -331,7 +339,6 @@ def generate_fills_from_targets_with_protective_exits(
                 quantity_delta=-actual_position,
                 raw_execution_price=protective_exit.fill_price,
                 slippage_bps=slippage_bps,
-                commission_bps=commission_bps,
                 exit_reason=protective_exit.exit_reason,
             )
             actual_position, entry_price = _apply_position_fill(
@@ -373,6 +380,8 @@ def _is_valid_open(value: float) -> bool:
 
 
 def _apply_slippage(*, raw_open: float, side: OrderSide, slippage_bps: float) -> float:
+    if raw_open <= 0:
+        raise ValueError("Spread produced a nonpositive execution price")
     factor = slippage_bps / 10_000.0
     if side == OrderSide.BUY:
         return float(raw_open * (1.0 + factor))
@@ -493,8 +502,13 @@ def _empty_fill_generation_result() -> FillGenerationResult:
     )
 
 
-def _initialize_fill_state(target: NDArray[np.float64]) -> _FillState:
+def _initialize_fill_state(
+    target: NDArray[np.float64], commission_bps: float, commission: CommissionPolicy | None
+) -> _FillState:
+    if commission is not None and commission_bps:
+        raise ValueError("Select one commission type")
     return _FillState(
+        commission=commission or CommissionPolicy(commission_bps),
         executed_delta=np.zeros_like(target, dtype=np.float64),
         executed_notional=np.zeros_like(target, dtype=np.float64),
         executed_fees=np.zeros_like(target, dtype=np.float64),
@@ -516,7 +530,6 @@ def _execute_pending_fill(
     pending_total: float,
     raw_open: float,
     slippage_bps: float,
-    commission_bps: float,
 ) -> None:
     state.executed_delta[dst_idx] = pending_total
     side = OrderSide.BUY if pending_total > 0 else OrderSide.SELL
@@ -526,7 +539,7 @@ def _execute_pending_fill(
         side=side,
         slippage_bps=slippage_bps,
     )
-    fee = quantity * execution_price * (commission_bps / 10_000.0)
+    fee = state.commission.fee(quantity, execution_price)
 
     state.fills.append(
         Fill(
@@ -656,7 +669,6 @@ def _record_fill(
     quantity_delta: float,
     raw_execution_price: float,
     slippage_bps: float,
-    commission_bps: float,
     exit_reason: ExitReason | None,
     stop_loss_pct: float | None = None,
     take_profit_pct: float | None = None,
@@ -668,7 +680,7 @@ def _record_fill(
         side=side,
         slippage_bps=slippage_bps,
     )
-    fee = quantity * execution_price * (commission_bps / 10_000.0)
+    fee = state.commission.fee(quantity, execution_price)
     opening_side = _opening_side_for_fill(
         current_position=current_position,
         quantity_delta=quantity_delta,

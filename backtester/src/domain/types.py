@@ -21,7 +21,7 @@ from domain.enums import (
     TradeAccountingPolicy,
     TradeDirection,
 )
-from domain.orders import IntrabarExecutionPolicy
+from domain.orders import CandleQuotes, IntrabarExecutionPolicy
 from domain.risk import (
     CommissionPolicy,
     InstrumentSpec,
@@ -90,6 +90,10 @@ class ExecutionConfig:
     round_turn_commission: RoundTurnCommission | None = None
     commission: CommissionPolicy = field(init=False, repr=False)
 
+    @property
+    def quotes(self) -> CandleQuotes:
+        return CandleQuotes.from_spread(self.spread, self.candle_quote or "mid")
+
     def __post_init__(self) -> None:  # noqa: C901
         object.__setattr__(
             self, "commission", CommissionPolicy(self.commission_bps, self.round_turn_commission)
@@ -107,10 +111,6 @@ class ExecutionConfig:
                 object.__setattr__(self, "candle_quote", "mid")
             if self.max_position_quantity is not None:
                 raise ValueError("max_position_quantity requires order execution")
-            if (self.spread or self.round_turn_commission) and self.sizing is None:
-                raise ValueError(
-                    "Target execution with spread or round-turn commission requires sizing"
-                )
         if self.max_position_quantity is not None and (
             not math.isfinite(self.max_position_quantity) or self.max_position_quantity <= 0
         ):

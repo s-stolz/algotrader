@@ -159,7 +159,8 @@ def run_vectorized_backtest(
             target_quantity=target_values,
             gap_policy=request.execution.gap_policy,
             slippage_bps=float(request.execution.slippage_bps),
-            commission_bps=float(request.execution.commission_bps),
+            commission=request.execution.commission,
+            quotes=request.execution.quotes,
         )
     else:
         signal_matrix = signal_matrix or strategy.require_v1_parity_model().build_signals(
@@ -186,7 +187,8 @@ def run_vectorized_backtest(
             intrabar_exit_policy=request.execution.intrabar_exit_policy,
             gap_policy=request.execution.gap_policy,
             slippage_bps=float(request.execution.slippage_bps),
-            commission_bps=float(request.execution.commission_bps),
+            commission=request.execution.commission,
+            quotes=request.execution.quotes,
         )
 
     report_progress("calculating_results")

@@ -22,6 +22,22 @@ class IntrabarExecutionPolicy(str, Enum):
 
 
 @dataclass(frozen=True)
+class CandleQuotes:
+    """Price offsets from the stored candle to the executable bid and ask."""
+
+    bid_offset: float = 0.0
+    ask_offset: float = 0.0
+
+    @classmethod
+    def from_spread(cls, spread: float, convention: str) -> "CandleQuotes":
+        bid = {"bid": 0.0, "ask": -spread, "mid": -spread / 2}[convention]
+        return cls(bid, bid + spread)
+
+    def offset(self, side: OrderSide) -> float:
+        return self.ask_offset if side == OrderSide.BUY else self.bid_offset
+
+
+@dataclass(frozen=True)
 class TakeProfitTier:
     price: float
     quantity: float | None = None

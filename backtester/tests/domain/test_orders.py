@@ -38,7 +38,7 @@ class OrderContractTests(unittest.TestCase):
 
     def test_target_costs_roundtrip_and_exclude_mixed_commissions(self):
         fixed = RoundTurnCommission(3.5, 100000)
-        config = ExecutionConfig(sizing=SizingPolicy(), spread=0.0002, round_turn_commission=fixed)
+        config = ExecutionConfig(spread=0.0002, round_turn_commission=fixed)
         request = BacktestRequest(
             symbols=["TEST"],
             timeframe="M1",
@@ -52,10 +52,6 @@ class OrderContractTests(unittest.TestCase):
         self.assertEqual(BacktestRequestSnapshot.from_request(request).to_request(), request)
         with self.assertRaisesRegex(ValueError, "one commission type"):
             ExecutionConfig(sizing=SizingPolicy(), commission_bps=1, round_turn_commission=fixed)
-
-    def test_legacy_targets_require_sizing_to_enable_spread(self):
-        with self.assertRaisesRegex(ValueError, "requires sizing"):
-            ExecutionConfig(spread=1)
 
 
 class DistanceProtectionTests(unittest.TestCase):
