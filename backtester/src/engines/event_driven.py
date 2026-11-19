@@ -827,10 +827,7 @@ def _apply_single_target_transforms(
         timestamp_ms=[timestamp_ms],
         target_quantity_by_symbol={symbol: [target_quantity]},
     )
-    transformed = _apply_execution_transforms(
-        strategy=strategy,
-        execution_targets=execution_targets,
-    )
+    transformed = strategy.transform_targets(execution_targets)
     values = _extract_target_values(
         execution_targets=transformed,
         symbol=symbol,
@@ -1195,19 +1192,6 @@ def _validate_event_driven_request(
     for is_valid, message in constraints:
         if not is_valid:
             raise ValueError(message)
-
-
-def _apply_execution_transforms(
-    *,
-    strategy: StrategyDefinition,
-    execution_targets: ExecutionArrayBundle,
-) -> ExecutionArrayBundle:
-    transformed = execution_targets
-    if strategy.sizing_model is not None:
-        transformed = strategy.sizing_model(transformed)
-    for risk_rule in strategy.risk_rules:
-        transformed = risk_rule(transformed)
-    return transformed
 
 
 def _extract_target_values(
