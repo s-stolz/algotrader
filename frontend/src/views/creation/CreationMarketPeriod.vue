@@ -89,12 +89,9 @@
         error-id="creation-dates-error"
         :start="dateValue(draft.start_ms)"
         :end="dateValue(draft.end_ms)"
-        @update:start="
-          setDate('start_ms', $event);
-          touchSetup('dates');
-        "
-        @update:end="
-          setDate('end_ms', $event);
+        @update:range="
+          setDate('start_ms', $event?.[0] ?? null);
+          setDate('end_ms', $event?.[1] ?? null);
           touchSetup('dates');
         "
       />

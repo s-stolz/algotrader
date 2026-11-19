@@ -35,15 +35,15 @@ describe('creation navigation', () => {
         document.querySelector('[aria-current="step"]')?.textContent;
       expect(activeStep()).toBe('Setup');
       expect(wrapper.getComponent(CreationReview).isVisible()).toBe(false);
-      const dates = wrapper.findAllComponents(NDatePicker);
-      dates[1].vm.$emit('update:formatted-value', '2000-01-01');
+      const dates = wrapper.getComponent(NDatePicker);
+      dates.vm.$emit('update:formatted-value', ['2026-01-01', '2026-01-01']);
       await click('Review');
       expect(activeStep()).toBe('Setup');
       expect(wrapper.getComponent(CreationReview).isVisible()).toBe(false);
       expect(document.body.textContent).toContain(
         'End date must be after start date',
       );
-      dates[1].vm.$emit('update:formatted-value', '2030-01-01');
+      dates.vm.$emit('update:formatted-value', ['2026-01-01', '2030-01-01']);
       await click('Parameters →');
       expect(activeStep()).toBe('Parameters');
       expect(wrapper.getComponent(CreationReview).isVisible()).toBe(false);

@@ -21,8 +21,8 @@ describe('creation validation', () => {
     await flushPromises();
     await advancePreview();
     wrapper
-      .findAllComponents(NDatePicker)[0]
-      .vm.$emit('update:formatted-value', 'invalid');
+      .getComponent(NDatePicker)
+      .vm.$emit('update:formatted-value', ['invalid', '2026-10-25']);
     await flushPromises();
     await advancePreview();
     (

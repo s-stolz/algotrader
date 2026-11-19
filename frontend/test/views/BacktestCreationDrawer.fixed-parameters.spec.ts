@@ -92,14 +92,14 @@ describe('fixed parameters', () => {
     },
   );
 
-  it('uses Naive calendars and converts selected dates to UTC midnight', async () => {
+  it('uses a Naive range calendar and converts selected dates to UTC midnight', async () => {
     const wrapper = openDrawer();
     await flushPromises();
     await advancePreview();
     const pickers = wrapper.findAllComponents(NDatePicker);
-    expect(pickers).toHaveLength(2);
-    pickers[0].vm.$emit('update:formatted-value', '2026-03-29');
-    pickers[1].vm.$emit('update:formatted-value', '2026-10-25');
+    expect(pickers).toHaveLength(1);
+    expect(pickers[0].props('type')).toBe('daterange');
+    pickers[0].vm.$emit('update:formatted-value', ['2026-03-29', '2026-10-25']);
     await wrapper.vm.$nextTick();
     expect(useBacktestWorkspaceStore().creationDraft?.start_ms).toBe(
       Date.UTC(2026, 2, 29),
