@@ -145,10 +145,10 @@ def _submit_target(
     ):
         direction = 0
     strategy_sizing = execution.sizing is not None and execution.sizing.mode == "strategy"
-    if direction and state.position * direction > 0 and not strategy_sizing:
-        return
     for key in list(state.active):
         state.command(OrderCommand(boundary, OrderAction.CANCEL, key))
+    if direction and state.position * direction > 0 and not strategy_sizing:
+        return
     if not direction and not state.position:
         return
     side = (

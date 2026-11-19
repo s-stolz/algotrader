@@ -89,10 +89,12 @@ def run_sized_targets(  # noqa: C901
         ):
             direction = 0
         strategy_sizing = execution.sizing is not None and execution.sizing.mode == "strategy"
-        if direction and state.position * direction > 0 and not strategy_sizing:
-            continue
         for key in list(state.active):
             state.command(OrderCommand(boundary, OrderAction.CANCEL, key))
+        events.extend(state.events)
+        state.events = []
+        if direction and state.position * direction > 0 and not strategy_sizing:
+            continue
         if not direction and not state.position:
             continue
         side = (

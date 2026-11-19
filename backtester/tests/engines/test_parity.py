@@ -592,6 +592,28 @@ class TestBacktestEngineParity(unittest.TestCase):
             0,
         )
 
+    def test_fresh_position_rule_supersedes_deferred_order(self):
+        for closes, entry_side, final_position in (
+            ([102, 98, 102, 100], OrderSide.BUY, 1),
+            ([98, 102, 98, 100], OrderSide.SELL, -1),
+        ):
+            self._assert_position_rule_gap_fills(
+                [100, 100, 0, 100],
+                closes,
+                [10] * 4,
+                GapPolicy.SKIP,
+                [(1, entry_side, 1)],
+                final_position,
+            )
+        self._assert_position_rule_gap_fills(
+            [100, 0, 100],
+            [102, 98, 100],
+            [1] * 3,
+            GapPolicy.SKIP,
+            [],
+            0,
+        )
+
     def test_position_rules_resolve_against_exposure_after_fills_and_stops(self) -> None:
         model = BarStrategyModel.from_position_rules(
             PositionRules(
