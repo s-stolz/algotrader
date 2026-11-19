@@ -114,6 +114,14 @@ def get_backtest_capabilities(
     }
 
 
+def _invalid_definition(exc: ValueError) -> HTTPException:
+    fields = exc.fields if isinstance(exc, InvalidBacktestRequestError) else ()
+    return HTTPException(
+        status_code=422,
+        detail={"code": "invalid_backtest_definition", "fields": fields, "message": str(exc)},
+    )
+
+
 @router.post("", status_code=status.HTTP_202_ACCEPTED)
 def accept_backtest(
     request: BacktestSubmissionRequestSchema,
@@ -136,10 +144,7 @@ def accept_backtest(
             status_code=422, detail={"code": exc.code, "fields": exc.fields, "message": str(exc)}
         ) from exc
     except (InvalidBacktestRequestError, ValueError) as exc:
-        raise HTTPException(
-            status_code=422,
-            detail={"code": "invalid_backtest_definition", "fields": [], "message": str(exc)},
-        ) from exc
+        raise _invalid_definition(exc) from exc
     except DatabaseAccessorClientError as exc:
         if exc.status_code == 409:
             raise HTTPException(
@@ -374,14 +379,7 @@ def preview_backtest(
             },
         ) from exc
     except (InvalidBacktestRequestError, ValueError) as exc:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "code": "invalid_backtest_definition",
-                "fields": [],
-                "message": str(exc),
-            },
-        ) from exc
+        raise _invalid_definition(exc) from exc
 
 
 @router.get(

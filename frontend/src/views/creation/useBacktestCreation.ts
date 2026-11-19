@@ -64,6 +64,7 @@ export function useBacktestCreation(emit: CreationEvents) {
   const fieldErrors = ref<Record<string, string>>({});
   const submitting = ref(false);
   const preview = shallowRef<BacktestPreview | null>(null);
+  const previewStopError = ref<string>();
   const previewPending = ref(false);
   const previewError = ref<string | null>(null);
   const candidateLimit = ref<number | null>(null);
@@ -242,6 +243,7 @@ export function useBacktestCreation(emit: CreationEvents) {
   watch(
     [draft, selections, catalog, () => markets.all],
     () => {
+      previewStopError.value = undefined;
       previewRevision += 1;
       submissionId = globalThis.crypto.randomUUID();
       if (previewTimer) clearTimeout(previewTimer);
@@ -297,11 +299,19 @@ export function useBacktestCreation(emit: CreationEvents) {
     try {
       const result = await previewBacktest(request);
       if (revision !== previewRevision) return;
+      previewStopError.value = undefined;
       preview.value = result;
       candidateLimit.value = result.max_backtest_candidate_count;
     } catch (error) {
       if (revision !== previewRevision) return;
-      previewError.value = 'Couldn’t preview candidates.';
+      previewStopError.value =
+        error instanceof BacktestSubmissionError &&
+        error.code === 'invalid_backtest_definition' &&
+        error.fields.includes('stop_loss')
+          ? error.message
+          : undefined;
+      previewError.value =
+        previewStopError.value ?? 'Couldn’t preview candidates.';
       if (
         error instanceof BacktestSubmissionError &&
         error.code === 'strategy_version_unavailable'
@@ -438,7 +448,12 @@ export function useBacktestCreation(emit: CreationEvents) {
 
   return {
     scheduleDraft,
-    setupErrors,
+    setupErrors: computed(() =>
+      previewStopError.value
+        ? { ...setupErrors.value, stop_loss: previewStopError.value }
+        : setupErrors.value,
+    ),
+    previewStopError,
     setupAttempted,
     touchSetup,
     setupFocusRequest,

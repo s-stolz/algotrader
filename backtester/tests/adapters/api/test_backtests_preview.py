@@ -72,6 +72,17 @@ class TestBacktestPreviewRoutes(unittest.TestCase):
     def tearDown(self) -> None:
         self.client.close()
 
+    def test_risk_sizing_identifies_a_missing_strategy_stop_for_the_form(self) -> None:
+        definition = _definition()
+        definition["parameter_axes"] = {}
+        definition["execution"]["sizing"] = {"mode": "risk", "value": 100, "leverage": 1}
+        response = self.client.post("/backtests/preview", json=definition)
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(response.json()["detail"]["fields"], ["stop_loss"])
+        definition["parameter_axes"]["stop_loss_pct"] = {"mode": "constant", "value": 2}
+        response = self.client.post("/backtests/preview", json=definition)
+        self.assertEqual(response.status_code, 200, response.text)
+
     def test_rsi_uses_selected_market_increment_without_a_parameter(self) -> None:
         entry = next(
             item for item in strategy_catalog() if item["strategy_id"] == "rsi_range_limit"

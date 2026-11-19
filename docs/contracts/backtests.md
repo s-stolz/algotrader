@@ -509,7 +509,9 @@ entry-to-stop loss excluding costs, per entry rather than a combined-position ca
 Pending entries use their specified price; next-open market entries use the latest
 completed close. Quantity rounds down to the instrument increment. Missing/invalid
 risk stops or below-minimum quantities reject the entry with a diagnostic. A target
-strategy without an initial stop cannot select strategy-provided risk sizing.
+strategy using risk sizing must supply an initial stop when its stop source is
+strategy-provided. Preview and acceptance identify a missing resolved strategy
+stop with `fields: ["stop_loss"]` in the invalid-definition response.
 Pending quantities and initial stop information remain fixed until replacement.
 Normal strategy exits stay active. Shared protective prices remain fixed after
 the first fill until flat; additions use the existing stop. Strategy protection

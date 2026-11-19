@@ -1,8 +1,17 @@
 import { flushPromises } from '@vue/test-utils';
-import { NSelect } from 'naive-ui';
+import { NInputNumber, NSelect } from 'naive-ui';
 import { describe, expect, it, vi } from 'vitest';
-import { previewBacktest } from '@/api/backtesterClient';
-import { creationSetup, openDrawer, advancePreview } from './creationFixtures';
+import {
+  BacktestSubmissionError,
+  fetchStrategyCatalog,
+  previewBacktest,
+} from '@/api/backtesterClient';
+import {
+  catalog,
+  creationSetup,
+  openDrawer,
+  advancePreview,
+} from './creationFixtures';
 
 vi.mock('@/api/backtesterClient', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/backtesterClient')>()),
@@ -14,6 +23,54 @@ vi.mock('@/api/backtesterClient', async (importOriginal) => ({
 
 describe('risk sizing stop-loss validation', () => {
   creationSetup();
+  it('shows a missing stop on Parameters until corrected', async () => {
+    vi.mocked(fetchStrategyCatalog).mockResolvedValue(
+      catalog.map((strategy) => ({
+        ...strategy,
+        parameters: strategy.parameters.map((parameter) =>
+          parameter.name === 'stop_loss_pct'
+            ? { ...parameter, purpose: 'stop_loss' }
+            : parameter,
+        ),
+      })),
+    );
+    const wrapper = openDrawer();
+    await advancePreview();
+    const message = 'Risk sizing requires an initial stop.';
+    vi.mocked(previewBacktest).mockRejectedValueOnce(
+      new BacktestSubmissionError(
+        'invalid_backtest_definition',
+        ['stop_loss'],
+        message,
+      ),
+    );
+    wrapper
+      .findAllComponents(NSelect)
+      .find((item) => item.attributes('aria-label') === 'Sizing mode')!
+      .vm.$emit('update:value', 'risk');
+    await advancePreview();
+    document.querySelectorAll('button').forEach((button) => {
+      if (button.textContent?.trim() === 'Parameters →') button.click();
+    });
+    await flushPromises();
+    expect(document.querySelector('[aria-current="step"]')?.textContent).toBe(
+      'Parameters',
+    );
+    const parameter = wrapper
+      .findAllComponents(NInputNumber)
+      .find(
+        (item) =>
+          item.attributes('data-testid') === 'creation-param-stop_loss_pct',
+      )!;
+    expect(
+      parameter.element.closest('.parameter-field')?.textContent,
+    ).toContain(message);
+    parameter.vm.$emit('update:value', 2);
+    await advancePreview();
+    expect(
+      parameter.element.closest('.parameter-field')?.textContent,
+    ).not.toContain(message);
+  });
   it.each(['risk', 'equity_risk'])(
     'highlights disabled stop protection for %s',
     async (mode) => {

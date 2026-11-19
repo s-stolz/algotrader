@@ -205,9 +205,9 @@
         </div>
         <small v-if="parameter.description">{{ parameter.description }}</small>
         <small
-          v-if="parameterError(parameter.name)"
+          v-if="parameterError(parameter)"
           role="alert"
-          >{{ parameterError(parameter.name) }}</small
+          >{{ parameterError(parameter) }}</small
         >
       </div>
     </div>
@@ -230,6 +230,7 @@ const {
   parameterIssues,
   draft,
   fieldErrors,
+  previewStopError,
   parameterInput,
   selectValue,
   setChoice,
@@ -250,7 +251,12 @@ function isDisabled(parameter: StrategyParameterSchema) {
     !usesStrategySource(draft.value.execution, parameter.purpose)
   );
 }
-function parameterError(name: string): string | undefined {
+function parameterError(
+  parameter: StrategyParameterSchema,
+): string | undefined {
+  const name = parameter.name;
+  if (parameter.purpose === 'stop_loss' && previewStopError.value)
+    return previewStopError.value;
   return (
     fieldErrors.value[name] ??
     parameterIssues.value.find((issue) => issue.startsWith(`${name}:`))

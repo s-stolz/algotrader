@@ -58,6 +58,10 @@ class BacktestRunRepository(Protocol):
 class InvalidBacktestRequestError(ValueError):
     """Raised when a deterministic submission rule is violated."""
 
+    def __init__(self, message: str, *, fields: tuple[str, ...] = ()) -> None:
+        super().__init__(message)
+        self.fields = fields
+
 
 class BacktestRunNotFoundError(LookupError):
     """Raised when a requested durable run does not exist."""
@@ -277,7 +281,11 @@ def _validate_strategy(request: BacktestRequest) -> BacktestRequest:  # noqa: C9
         and (stop is None or stop.mode == "strategy")
     ):
         if strategy.bar_model is None or strategy.bar_model.protective_exit.stop_loss_pct is None:
-            raise InvalidBacktestRequestError("Selected strategy does not provide an initial stop")
+            raise InvalidBacktestRequestError(
+                "Risk sizing requires an initial stop. Configure the strategy stop "
+                "or select a stop distance.",
+                fields=("stop_loss",),
+            )
     if not strategy.is_v1_parity_compatible:
         raise InvalidBacktestRequestError("Backtest requests require a v1 declarative bar strategy")
     return replace(request, strategy=resolved)
