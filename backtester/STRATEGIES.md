@@ -257,8 +257,9 @@ for compatibility. A source can be supplied without any dedicated parameter.
 
 Use `ParameterInfo(purpose="stop_loss")`, `"take_profit"`, or `"sizing"` only
 for inputs exclusive to that source. They stay in Parameters as fixed inputs
-and are disabled when Setup selects a different source. Leave inputs shared by
-signal and risk calculations untagged. See [sizing and margin](../docs/contracts/backtests.md#sizing-instrument-valuation-and-margin)
+and disable under a Setup override if the builder declares a default. Required
+arguments stay editable so the builder can receive a value for every run. Leave
+inputs shared by signal and risk calculations untagged. See [sizing and margin](../docs/contracts/backtests.md#sizing-instrument-valuation-and-margin)
 for submission-time sizing, pending-order reservations, and account depletion.
 
 Quantities are instrument units rather than lots. `contract_multiplier` supplies

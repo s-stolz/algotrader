@@ -19,6 +19,48 @@ vi.mock('@/api/backtesterClient', async (importOriginal) => ({
 
 describe('strategy-provided setup sources', () => {
   creationSetup();
+  it('accepts a required builder input while its stop source is overridden', async () => {
+    vi.mocked(fetchStrategyCatalog).mockResolvedValue([
+      {
+        ...catalog[0],
+        provides: ['stop_loss'],
+        parameters: [
+          {
+            name: 'atr_multiplier',
+            type: 'float',
+            required: true,
+            nullable: false,
+            purpose: 'stop_loss',
+            minimum: 1,
+          },
+        ],
+      },
+    ]);
+    const wrapper = openDrawer();
+    await advancePreview();
+    const stop = wrapper
+      .findAllComponents(NSelect)
+      .find((item) => item.attributes('aria-label') === 'Stop-loss source')!;
+    stop.vm.$emit('update:value', 'none');
+    await advancePreview();
+    expect(previewBacktest).not.toHaveBeenCalled();
+    const multiplier = wrapper
+      .findAllComponents(NInputNumber)
+      .find(
+        (item) =>
+          item.attributes('data-testid') === 'creation-param-atr_multiplier',
+      )!;
+    expect(multiplier.props('disabled')).toBe(false);
+    multiplier.vm.$emit('update:value', 3);
+    await advancePreview();
+    const request = vi.mocked(previewBacktest).mock.lastCall?.[0];
+    expect(request?.execution.stop_loss?.mode).toBe('none');
+    expect(request?.parameter_axes.atr_multiplier).toEqual({
+      mode: 'constant',
+      value: 3,
+    });
+  });
+
   it('filters each source and retains compatible choices and parameter values', async () => {
     const strategy = catalog[0];
     vi.mocked(fetchStrategyCatalog).mockResolvedValue([

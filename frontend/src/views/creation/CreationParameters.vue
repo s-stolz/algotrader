@@ -247,6 +247,7 @@ const {
 } = useCreation();
 function isDisabled(parameter: StrategyParameterSchema) {
   return (
+    !parameter.required &&
     !!parameter.purpose &&
     !usesStrategySource(draft.value.execution, parameter.purpose)
   );
