@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import BacktestOrderFields from './BacktestOrderFields.vue';
 import { NButton, NIcon, NInputNumber } from 'naive-ui';
 import type { SelectOption } from 'naive-ui';
@@ -16,6 +16,10 @@ const engine = defineModel<BacktestRequestPayload['engine']>('engine', {
 });
 defineProps<{ errors: Record<string, string> }>();
 const emit = defineEmits<{ change: [field: string] }>();
+const commissionMode = computed(() => {
+  if (execution.value.round_turn_commission) return 'round_turn';
+  return execution.value.commission_bps === 0 ? 'none' : 'bps';
+});
 function setCommission(mode: string) {
   if (mode === 'round_turn') {
     execution.value.commission_bps = 0;
@@ -201,13 +205,7 @@ const exitOptions: SelectOption[] = [
     >
     <label
       >Commission type<BaseSelect
-        :value="
-          execution.round_turn_commission
-            ? 'round_turn'
-            : execution.commission_bps === 0
-              ? 'none'
-              : 'bps'
-        "
+        :value="commissionMode"
         aria-label="Commission type"
         :clearable="false"
         :options="[
@@ -245,8 +243,7 @@ const exitOptions: SelectOption[] = [
       </label>
     </template>
     <label
-      v-for="cost in execution.commission_bps !== 0 &&
-      !execution.round_turn_commission
+      v-for="cost in commissionMode === 'bps'
         ? (['slippage_bps', 'commission_bps'] as const)
         : (['slippage_bps'] as const)"
       :key="cost"
