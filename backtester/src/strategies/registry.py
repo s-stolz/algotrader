@@ -285,7 +285,7 @@ def _parameter_type(
 
 
 def _validate_metadata(name: str, kind: str, metadata: ParameterInfo) -> None:
-    if metadata.purpose not in (None, "sizing", "stop_loss", "take_profit"):
+    if metadata.purpose is not None and metadata.purpose not in _ALL_SETUP_SOURCES:
         raise ValueError(f"Unknown parameter purpose for {name}")
     _validate_bounds(name, metadata)
     if metadata.choices is None:
