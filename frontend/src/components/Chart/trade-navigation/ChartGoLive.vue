@@ -37,7 +37,25 @@ defineEmits<{ activate: [] }>();
   position: absolute;
   right: 80px;
   bottom: 40px;
+  position-anchor: --chart-time-axis;
+  right: calc(anchor(right, 80px) + var(--design-space-sm));
+  bottom: calc(anchor(top, 40px) + var(--design-space-sm));
   z-index: 2;
   background: var(--design-color-panel);
+}
+</style>
+
+<style>
+.chart-wrapper {
+  anchor-scope: --chart-time-axis;
+}
+
+/* The center cell of the time axis spans the plot across all panes. */
+.chart-container
+  .tv-lightweight-charts
+  > table
+  > tr:last-child
+  > td:nth-child(2) {
+  anchor-name: --chart-time-axis;
 }
 </style>
