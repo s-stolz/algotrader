@@ -19,7 +19,7 @@ const event = (
   timestamp_ms: number,
   limit_price?: number,
   order_id = 'buy',
-) => ({ outcome, timestamp_ms, limit_price, order_id });
+) => ({ outcome, timestamp_ms, limit_price, order_id, order_type: 'limit' });
 
 describe('entry and pending limit lines', () => {
   it.each(['long', 'short'] as const)(
@@ -97,6 +97,16 @@ describe('entry and pending limit lines', () => {
       [60, 120, 98],
       [120, 240, 97],
       [60, 300, 110],
+    ]);
+  });
+  it('ends the pending limit on a market update and ignores untyped prices', () => {
+    const events = [
+      event('submit', 60000, 98),
+      { ...event('update', 120000, 100), order_type: 'market' },
+      { ...event('submit', 180000, 101, 'other'), order_type: undefined },
+    ];
+    expect(buildBacktestLimitLines(events, range, 360000)).toEqual([
+      expect.objectContaining({ startTime: 60, endTime: 120, price: 98 }),
     ]);
   });
   it('clips to loaded history and keeps same-candle lifetimes', () => {

@@ -121,6 +121,7 @@ describe('ChartArea overlays', () => {
             order_id: 'pending',
             outcome: 'submit',
             timestamp_ms: 300000,
+            order_type: 'limit',
             limit_price: 100,
           },
           { order_id: 'pending', outcome: 'filled', timestamp_ms: 600000 },
