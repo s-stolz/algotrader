@@ -69,6 +69,34 @@ class SizedTargetArrayTests(unittest.TestCase):
             self.assertEqual(vector.diagnostics[key], event.diagnostics[key])
         return vector
 
+    def test_market_target_records_sizing_reference_and_attempts_next_available_open(self):
+        request = self.request(
+            sizing=SizingPolicy("risk", 10, 10),
+            stop_loss=ProtectionSetting("distance", 5),
+        )
+        strategy = build_sma_crossover_strategy()
+        for opening, outcome in ((98, "filled"), (110, "invalid_stop")):
+            decisions = [
+                (0, 100, 100, 100, 100, -1, 60000, -1),
+                (120000, opening, opening, opening, opening, 0, 180000, -1),
+            ]
+            for run in (run_arrays, run_events):
+                with self.subTest(opening=opening, engine=run.__module__):
+                    result = run(request, strategy, iter(decisions))
+                    sizing, submitted, terminal = result.diagnostics["order_events"]
+                    self.assertEqual(sizing["entry_price"], 100)
+                    self.assertNotIn("limit_price", sizing)
+                    self.assertNotIn("order_type", sizing)
+                    self.assertEqual(submitted["order_type"], "market")
+                    self.assertNotIn("limit_price", submitted)
+                    self.assertEqual(terminal["outcome"], outcome)
+                    self.assertEqual(terminal["timestamp_ms"], 120000)
+                    if outcome == "filled":
+                        self.assertEqual(terminal["fill_price"], opening)
+                    else:
+                        self.assertFalse(result.fills)
+                        self.assertNotIn("fill_price", terminal)
+
     def test_round_turn_commission_and_spread_at_protective_exit(self):
         result = self.compare(
             self.request(
