@@ -36,6 +36,9 @@ class RsiRangeOrderTests(unittest.TestCase):
                 self.assertEqual(
                     [event["outcome"] for event in state.events], ["submit", "update", "cancel"]
                 )
+                self.assertEqual(
+                    [event.get("order_type") for event in state.events], ["limit", "limit", None]
+                )
                 self.assertEqual(state.events[0]["side"], "sell")
 
     def test_delayed_fill_ignored_crossing_and_actual_fill_exits(self):
