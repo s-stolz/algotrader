@@ -476,11 +476,12 @@ semantics and strategy authoring are owned by [order contracts](../../backtester
 
 Order-mode Fills retain existing ordered storage and minute timestamps. Diagnostics
 persist the order lifecycle in `order_events`. Accepted `submit` and `update`
-events include the resolved `limit_price` and `side`; timestamps mark when the
-order becomes effective. Terminal events end the pending-price segment, and
-updates start a new segment. Earlier saved events may omit prices; consumers
-must not infer their pending levels. These additive diagnostic fields do not
-change the result schema version. Equity Replay descriptor v1 uses M1
+events record the effective timestamp, side, quantity and explicit `order_type`.
+Only limit orders carry `limit_price`. Sizing events keep the reference price in
+`entry_price`. Filled events carry the actual `fill_price` and executed quantity.
+The chart starts a pending-price segment only for an explicitly typed limit.
+Updates and terminal events end the previous segment. Untyped historical events
+do not establish a pending level. The result schema version stays unchanged. Equity Replay descriptor v1 uses M1
 as its timeframe identity and reads M1 candles for these runs; the request timeframe
 continues to identify strategy decisions. Target-mode fingerprints are unchanged.
 

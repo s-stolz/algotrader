@@ -145,7 +145,11 @@ export function buildBacktestLimitLines(
       continue;
     if (event.outcome === 'submit' || event.outcome === 'update') {
       close(event.order_id, event.timestamp_ms);
-      if (!isFiniteNumber(event.limit_price) || event.limit_price <= 0)
+      if (
+        event.order_type !== 'limit' ||
+        !isFiniteNumber(event.limit_price) ||
+        event.limit_price <= 0
+      )
         continue;
       active.set(event.order_id, {
         id: `${event.order_id}:limit:${index}`,
