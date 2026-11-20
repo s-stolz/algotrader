@@ -54,6 +54,14 @@ describe('entry and pending limit lines', () => {
     'oco_cancelled',
     'stop_cancelled',
     'run_end_expired',
+    'run_end_unexecuted',
+    'invalid_stop',
+    'insufficient_margin',
+    'below_minimum_quantity',
+    'account_depleted',
+    'account_depleted_cancelled',
+    'position_open_ignored',
+    'rejected',
   ])('ends pending price at %s', (outcome) => {
     expect(
       buildBacktestLimitLines(
