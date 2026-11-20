@@ -140,11 +140,7 @@ class OrderExecutionState:
             self.submitted_ids.add(key)
             if command.order.only_when_flat and self.position:
                 self.record(command.effective_at_ms, key, "position_open_ignored")
-                self.events[-1].update(
-                    side=command.order.side.value,
-                    limit_price=command.order.price,
-                    quantity=command.order.quantity,
-                )
+                self.events[-1].update(command.order.diagnostic_fields())
                 return
             if command.order.replace_group is not None:
                 for identity, pending in list(self.active.items()):
@@ -234,7 +230,6 @@ class OrderExecutionState:
                 "order_id": key,
                 "outcome": "sizing",
                 "side": order.side.value,
-                "limit_price": order.price,
                 **asdict(decision),
             }
         )
@@ -329,7 +324,7 @@ class OrderExecutionState:
         }
         if outcome in ("submit", "update"):
             order = self.active[order_id]
-            event.update(limit_price=order.price, side=order.side.value, quantity=order.quantity)
+            event.update(order.diagnostic_fields())
         self.events.append(event)
 
 

@@ -152,6 +152,16 @@ class LimitOrder:
     market: bool = False
     planned_risk: float | None = None
 
+    def diagnostic_fields(self) -> dict[str, object]:
+        fields: dict[str, object] = {
+            "order_type": "market" if self.market else "limit",
+            "side": self.side.value,
+            "quantity": self.quantity,
+        }
+        if not self.market:
+            fields["limit_price"] = self.price
+        return fields
+
     def __post_init__(self) -> None:
         if not isinstance(self.order_id, str) or not self.order_id.strip():
             raise ValueError("order_id must be non-empty")
