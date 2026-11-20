@@ -325,9 +325,6 @@ class EventOrderState:
         if outcome in ("submit", "update"):
             order = self.active[order_id]
             event.update(order.diagnostic_fields())
-        elif outcome == "filled":
-            fill = self.fills[-1]
-            event.update(fill_price=fill.price, quantity=fill.quantity)
         self.events.append(event)
 
 
@@ -571,14 +568,14 @@ def _at_price(  # noqa: C901
                         abs(state.position),
                         quote,
                         config,
+                        order_id=key,
                         limit=None if order.market else order.price,
                     )
-                    state.record(timestamp, key, "filled")
                 state.record(
                     timestamp, key, "invalid_stop" if invalid_stop else "insufficient_margin"
                 )
                 continue
-        _fill(
+        fill = _fill(
             state,
             symbol,
             timestamp,
@@ -586,14 +583,14 @@ def _at_price(  # noqa: C901
             quantity,
             quote,
             config,
+            order_id=key,
             limit=None if order.market else order.price,
         )
         if increasing:
             state.entries_today += 1
-        state.record(timestamp, key, "filled")
         if config.instrument is not None and increasing:
             stop = order.protection.stop_price if order.protection else state.stop_price
-            fill_price = state.fills[-1].price
+            fill_price = fill.price
             risk_at_fill = (
                 (
                     direction
@@ -717,7 +714,8 @@ def _fill(
     limit: float | None = None,
     reason: ExitReason | None = None,
     take_profit_override: float | None = None,
-) -> None:
+    order_id: str | None = None,
+) -> Fill:
     direction = 1 if side == OrderSide.BUY else -1
     price = raw_price * (1 + direction * config.slippage_bps / 10_000)
     if limit is not None:
@@ -737,23 +735,25 @@ def _fill(
     if before == 0 or before * state.position < 0:
         state.entry_timestamp_ms = timestamp
     state.cash -= direction * quantity * price * multiplier + fees
-    state.fills.append(
-        Fill(
-            timestamp,
-            symbol,
-            quantity,
-            price,
-            side,
-            fees,
-            reason,
-            state.stop_price,
-            (
-                take_profit_override
-                if take_profit_override is not None
-                else (state.targets[0][0] if state.targets else None)
-            ),
-        )
+    fill = Fill(
+        timestamp,
+        symbol,
+        quantity,
+        price,
+        side,
+        fees,
+        reason,
+        state.stop_price,
+        (
+            take_profit_override
+            if take_profit_override is not None
+            else (state.targets[0][0] if state.targets else None)
+        ),
     )
+    state.fills.append(fill)
+    if order_id is not None:
+        state.record(timestamp, order_id, "filled")
+        state.events[-1].update(fill_price=fill.price, quantity=fill.quantity)
     if before * state.position <= 0:
         state.stop_price = None
         state.targets.clear()
@@ -764,6 +764,7 @@ def _fill(
     else:
         state.entry_timestamp_ms = None
         state.average_entry = 0.0
+    return fill
 
 
 def _deplete(
