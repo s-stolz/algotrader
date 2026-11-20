@@ -92,6 +92,9 @@ class RsiRangeOrderTests(unittest.TestCase):
         self.assertEqual(submitted["outcome"], "submit")
         self.assertEqual(submitted["limit_price"], 95.0)
         self.assertEqual(submitted["side"], "buy")
+        filled = next(e for e in vector.diagnostics["order_events"] if e["outcome"] == "filled")
+        self.assertEqual(filled["fill_price"], 94)
+        self.assertEqual(filled["quantity"], vector.fills[0].quantity)
         self.assertEqual(len(vector.fills), 2)
         self.assertEqual(vector.fills[0].timestamp_ms, 22 * 60000)
         self.assertEqual(
