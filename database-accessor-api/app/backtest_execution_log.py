@@ -93,11 +93,25 @@ _ORDER_ITEMS_CTES = """
     JOIN page_rows p ON p.kind_order = 1 AND p.identity = e.event->>'order_id'
                    AND e.ordinal <= p.sequence
     WHERE r.run_id = :run_id AND jsonb_typeof(e.event->'order_id') = 'string'
+), price_events AS (
+    SELECT order_id, ordinal, event,
+           lag(event) OVER (PARTITION BY order_id ORDER BY ordinal) AS previous
+    FROM page_order_events
+    WHERE event ?| ARRAY['limit_price', 'entry_price', 'order_type']
+), latest_price AS (
+    SELECT DISTINCT ON (order_id) order_id,
+           CASE WHEN event->>'order_type' = 'market' THEN
+               CASE WHEN previous->>'outcome' = 'sizing'
+                     AND previous->'timestamp_ms' = event->'timestamp_ms'
+                    THEN previous->'entry_price' END
+               ELSE COALESCE(event->'limit_price', event->'entry_price')
+           END AS price
+    FROM price_events ORDER BY order_id, ordinal DESC
 ), latest_fields AS (
     SELECT DISTINCT ON (e.order_id, field.key) e.order_id, field.key, field.value
     FROM page_order_events e
     CROSS JOIN LATERAL jsonb_each(e.event) AS field
-    WHERE field.key IN ('side', 'limit_price', 'entry_price', 'quantity', 'requested_quantity')
+    WHERE field.key IN ('side', 'quantity', 'requested_quantity')
     ORDER BY e.order_id, field.key, e.ordinal DESC
 ), order_metadata AS (
     SELECT order_id, jsonb_object_agg(key, value) AS fields
@@ -110,10 +124,8 @@ _ORDER_ITEMS_CTES = """
                 'order_id', p.identity, 'outcome', p.outcome,
                 'side', CASE WHEN metadata.fields->>'side' IN ('buy', 'sell')
                              THEN metadata.fields->'side' ELSE NULL END,
-                'planned_price', CASE WHEN jsonb_typeof(COALESCE(metadata.fields->'limit_price',
-                    metadata.fields->'entry_price')) = 'number'
-                    THEN COALESCE(metadata.fields->'limit_price', metadata.fields->'entry_price')
-                    ELSE NULL END,
+                'planned_price', CASE WHEN jsonb_typeof(latest_price.price) = 'number'
+                                      THEN latest_price.price END,
                 'planned_quantity', CASE WHEN jsonb_typeof(COALESCE(metadata.fields->'quantity',
                     metadata.fields->'requested_quantity')) = 'number'
                     THEN COALESCE(metadata.fields->'quantity',
@@ -121,7 +133,8 @@ _ORDER_ITEMS_CTES = """
                     ELSE NULL END
              )
            ) AS item
-    FROM page_rows p LEFT JOIN order_metadata metadata ON metadata.order_id = p.identity
+    FROM page_rows p LEFT JOIN latest_price ON latest_price.order_id = p.identity
+    LEFT JOIN order_metadata metadata ON metadata.order_id = p.identity
     WHERE p.kind_order = 1
 )
 """

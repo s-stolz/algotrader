@@ -171,7 +171,9 @@ per order; any recorded Fill event excludes that order. Unknown outcomes and
 invalid event timestamps are excluded. Metadata uses the latest explicit field
 at or before the terminal event; explicit null clears an older value. Legacy
 missing intent remains null. New sizing/submit/ignored-position events retain
-side and planned price/quantity where available in both engines.
+side and planned price/quantity where available in both engines. A market
+instruction clears any earlier limit. Its planned price is the sizing reference
+for that instruction when available, otherwise null.
 
 When a reversal closes an existing Position but its opening portion is rejected,
 both engines record the closing `filled` event before the rejection, including
