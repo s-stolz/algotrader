@@ -325,6 +325,9 @@ class OrderExecutionState:
         if outcome in ("submit", "update"):
             order = self.active[order_id]
             event.update(order.diagnostic_fields())
+        elif outcome == "filled":
+            fill = self.fills[-1]
+            event.update(fill_price=fill.price, quantity=fill.quantity)
         self.events.append(event)
 
 
@@ -571,9 +574,6 @@ def _at_price(  # noqa: C901
                         limit=None if order.market else order.price,
                     )
                     state.record(timestamp, key, "filled")
-                    state.events[-1].update(
-                        quantity=state.fills[-1].quantity, fill_price=state.fills[-1].price
-                    )
                 state.record(
                     timestamp, key, "invalid_stop" if invalid_stop else "insufficient_margin"
                 )
@@ -605,8 +605,6 @@ def _at_price(  # noqa: C901
                 else None
             )
             state.events[-1].update(
-                fill_price=fill_price,
-                quantity=quantity,
                 stop_price=stop,
                 risk_at_fill=risk_at_fill,
                 risk_difference=(
