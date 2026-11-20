@@ -18,6 +18,47 @@ class ExecutionLogPostgresTests(unittest.IsolatedAsyncioTestCase):
     asyncTearDown = fixtures.BacktestPostgresTests.asyncTearDown
     _payload = fixtures.BacktestPostgresTests._payload
 
+    async def test_market_update_replaces_planned_limit_with_current_sizing_reference(self):
+        events = []
+        for order_id in ("sized", "unsized"):
+            events.extend(
+                [
+                    dict(order_id=order_id, outcome="sizing", timestamp_ms=1, entry_price=99),
+                    dict(
+                        order_id=order_id,
+                        outcome="submit",
+                        timestamp_ms=1,
+                        order_type="limit",
+                        limit_price=99,
+                    ),
+                ]
+            )
+            if order_id == "sized":
+                events.append(
+                    dict(order_id=order_id, outcome="sizing", timestamp_ms=2, entry_price=105)
+                )
+            events.extend(
+                [
+                    dict(order_id=order_id, outcome="update", timestamp_ms=2, order_type="market"),
+                    dict(order_id=order_id, outcome="cancel", timestamp_ms=3),
+                ]
+            )
+        async with self.sessions() as session:
+            await crud.create_backtest(session, self._payload("log", "run"))
+            await session.execute(
+                update(backtest_runs)
+                .where(backtest_runs.c.run_id == "run")
+                .values(diagnostics={"order_events": events})
+            )
+            page = await get_execution_log(
+                session, "run", page=1, page_size=10, include_unexecuted=True
+            )
+            assert page is not None
+            self.assertEqual(
+                {row["order"]["order_id"]: row["order"]["planned_price"] for row in page["items"]},
+                {"sized": 105, "unsized": None},
+            )
+
     async def test_execution_log_combines_pages_without_duplicates(self):
         async with self.sessions() as session:
             await crud.create_backtest(session, self._payload("log", "run"))
