@@ -24,54 +24,6 @@ const policy = computed({
 });
 </script>
 <template>
-  <div
-    v-if="execution.spread"
-    class="field"
-    data-setup-field="candle_quote"
-    ><span class="field-label"
-      >Candle quote
-      <BacktestFieldHelp label="candle quote">
-        <p>Choose the price your candles record: bid, ask, or midpoint.</p>
-        <p
-          >Buys use the ask and sells use the bid. The spread is the difference
-          between them. With midpoint candles at 100 and a spread of 0.10, the
-          ask is 100.05 and the bid is 99.95.</p
-        >
-        <p
-          >A long position’s stop is checked against the bid. A short position’s
-          stop is checked against the ask.</p
-        >
-      </BacktestFieldHelp>
-    </span>
-    <BaseSelect
-      v-model:value="execution.candle_quote"
-      aria-label="Candle quote"
-      :clearable="false"
-      :options="[
-        { label: 'Bid', value: 'bid' },
-        { label: 'Ask', value: 'ask' },
-        { label: 'Mid', value: 'mid' },
-      ]"
-      @update:value="emit('change', 'candle_quote')"
-    />
-  </div>
-  <div
-    class="field"
-    data-setup-field="spread"
-    >Spread (price units)
-    <n-input-number
-      v-model:value="execution.spread"
-      :min="0"
-      :input-props="{ 'aria-label': 'Spread (price units)' }"
-      :status="errors.spread ? 'error' : undefined"
-      @update:value="emit('change', 'spread')"
-    />
-    <small
-      v-if="errors.spread"
-      role="alert"
-      >{{ errors.spread }}</small
-    >
-  </div>
   <template v-if="execution.execution_mode === 'orders'">
     <div
       class="field"

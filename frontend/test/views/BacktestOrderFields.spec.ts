@@ -17,26 +17,6 @@ const stubs = {
   NInputNumber: { props: ['value'], template: '<input :value="value" />' },
 };
 describe('order execution controls', () => {
-  it('reveals order controls with midpoint quotes by default', async () => {
-    const execution = initialDraft().execution;
-    const wrapper = mount(BacktestOrderFields, {
-      props: { execution, errors: {} },
-      global: { stubs },
-    });
-    expect(wrapper.text()).toContain('Spread (price units)');
-    expect(wrapper.find('[aria-label="Candle quote"]').exists()).toBe(false);
-    execution.execution_mode = 'orders';
-    execution.spread = 0.1;
-    await wrapper.setProps({ execution: { ...execution } });
-    expect(wrapper.text()).toContain('Spread (price units)');
-    expect(wrapper.find('[aria-label="Execution mode"]').exists()).toBe(false);
-    expect(wrapper.text()).not.toContain('Ask minus bid');
-    expect(execution.candle_quote).toBe('mid');
-    expect(wrapper.get('[aria-label="Candle quote"]').element).toHaveProperty(
-      'value',
-      'mid',
-    );
-  });
   it('displays and edits saved order settings and policy', async () => {
     const execution = initialDraft().execution;
     Object.assign(execution, {
@@ -50,13 +30,7 @@ describe('order execution controls', () => {
       props: { execution, errors: {} },
       global: { stubs },
     });
-    expect(wrapper.get('[aria-label="Candle quote"]').element).toHaveProperty(
-      'value',
-      'ask',
-    );
-    expect(
-      wrapper.findAll('input').map((input) => input.element.value),
-    ).toEqual(['0.0002', '4']);
+    expect(wrapper.get('input').element.value).toBe('4');
     const policy = wrapper.get('[aria-label="Intrabar execution policy"]');
     expect(policy.element).toHaveProperty('value', 'optimistic');
     await policy.setValue('conservative');

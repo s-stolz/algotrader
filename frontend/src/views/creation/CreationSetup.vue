@@ -117,6 +117,17 @@
       <header><span>05</span><h3 id="setup-execution">Execution</h3></header>
       <CreationExecution />
     </section>
+    <section
+      class="setup-section"
+      aria-labelledby="setup-costs"
+    >
+      <header><span>06</span><h3 id="setup-costs">Trading costs</h3></header>
+      <BacktestTradingCosts
+        v-model:execution="draft.execution"
+        :errors="setupErrors"
+        @change="touchSetup"
+      />
+    </section>
   </div>
 </template>
 <script setup lang="ts">
@@ -128,6 +139,7 @@ import BaseSelect from '@/components/Common/BaseSelect.vue';
 import CreationMarketPeriod from './CreationMarketPeriod.vue';
 import CreationExecution from './CreationExecution.vue';
 import CreationTradingRules from './setup/CreationTradingRules.vue';
+import BacktestTradingCosts from '../BacktestTradingCosts.vue';
 import BacktestScheduleFields from '../BacktestScheduleFields.vue';
 import { useCreation } from './creationContext';
 const {

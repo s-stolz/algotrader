@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { ref } from 'vue';
 import BacktestOrderFields from './BacktestOrderFields.vue';
-import { NButton, NIcon, NInputNumber } from 'naive-ui';
+import { NButton, NIcon } from 'naive-ui';
 import type { SelectOption } from 'naive-ui';
 import InformationCircleOutline from '@vicons/ionicons5/es/InformationCircleOutline';
 import BasePopover from '@/components/Common/BasePopover.vue';
@@ -16,20 +16,6 @@ const engine = defineModel<BacktestRequestPayload['engine']>('engine', {
 });
 defineProps<{ errors: Record<string, string> }>();
 const emit = defineEmits<{ change: [field: string] }>();
-const commissionMode = computed(() => {
-  if (execution.value.round_turn_commission) return 'round_turn';
-  return execution.value.commission_bps === 0 ? 'none' : 'bps';
-});
-function setCommission(mode: string) {
-  if (mode === 'round_turn') {
-    execution.value.commission_bps = 0;
-    execution.value.round_turn_commission = { rate: 3.5, units_per_lot: 1 };
-  } else {
-    delete execution.value.round_turn_commission;
-    execution.value.commission_bps = mode === 'bps' ? 1 : 0;
-  }
-  emit('change', 'commission_bps');
-}
 const gapHelp = ref(false);
 const exitHelp = ref(false);
 const engineOptions: SelectOption[] = [
@@ -203,72 +189,6 @@ const exitOptions: SelectOption[] = [
         >
       </div></section
     >
-    <label
-      >Commission type<BaseSelect
-        :value="commissionMode"
-        aria-label="Commission type"
-        :clearable="false"
-        :options="[
-          { label: 'None', value: 'none' },
-          { label: 'Percentage of traded value', value: 'bps' },
-          {
-            label: 'Fixed per contract or lot (round turn)',
-            value: 'round_turn',
-          },
-        ]"
-        @update:value="setCommission"
-    /></label>
-    <template v-if="execution.round_turn_commission">
-      <label
-        v-for="field in ['rate', 'units_per_lot'] as const"
-        :key="field"
-        :data-setup-field="field"
-      >
-        {{
-          field === 'rate'
-            ? 'Round-turn fee (settlement currency)'
-            : 'Quantity units per contract or lot'
-        }}
-        <n-input-number
-          v-model:value="execution.round_turn_commission[field]"
-          :min="0"
-          :status="errors[field] ? 'error' : undefined"
-          @update:value="emit('change', field)"
-        />
-        <small
-          v-if="errors[field]"
-          role="alert"
-          >{{ errors[field] }}</small
-        >
-      </label>
-    </template>
-    <label
-      v-for="cost in commissionMode === 'bps'
-        ? (['slippage_bps', 'commission_bps'] as const)
-        : (['slippage_bps'] as const)"
-      :key="cost"
-      :data-setup-field="cost"
-    >
-      {{ cost === 'slippage_bps' ? 'Slippage (bps)' : 'Commission (bps)' }}
-      <n-input-number
-        v-model:value="execution[cost]"
-        :min="0"
-        :status="errors[cost] ? 'error' : undefined"
-        :input-props="{
-          'aria-label':
-            cost === 'slippage_bps' ? 'Slippage (bps)' : 'Commission (bps)',
-          'aria-invalid': !!errors[cost],
-          'aria-describedby': errors[cost] ? `${cost}-error` : undefined,
-        }"
-        @update:value="emit('change', cost)"
-      />
-      <small
-        v-if="errors[cost]"
-        :id="`${cost}-error`"
-        role="alert"
-        >{{ errors[cost] }}</small
-      >
-    </label>
   </div>
 </template>
 <style scoped>
