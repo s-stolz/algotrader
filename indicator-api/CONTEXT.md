@@ -32,6 +32,11 @@ datasets from sharing a live session.
   chart pages cannot replace live warmup. Entries expire at the next M1 boundary,
   and reads spanning that boundary are not cached. A cache miss loads current
   candles and shares that verified snapshot with subsequent live calculations.
+- EMA historical pages and cold live sessions use the engine's bounded input
+  history, counting available candles across market closures. When available, a
+  current chart read also supplies the last two unrounded EMA values for the
+  matching source and period. This in-memory handoff expires at the same M1
+  boundary as the candle snapshot and supports revisions to the last candle.
 - These paths adapt Candles differently. Changes to shape, warmup, or field order
   must check both; common formatting helpers live in `app/utils.py`.
 - Live output uses the Indicator stream name in [root context](../CONTEXT.md),

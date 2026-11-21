@@ -1,15 +1,30 @@
 from __future__ import annotations
 
+import math
 from typing import Dict
 
 import numpy as np
 
 from ..catalog import IndicatorRegistration
 from ..core.bars import BarTensor
+from ..core.history import MAX_SEED_INFLUENCE, InputHistory
 from ..core.spec import IndicatorSpec
 from ..core.tensor import Tensor
 from .base import IndicatorBase
 from .utils import ema
+
+
+def _input_history(params: Dict) -> InputHistory:
+    window = int(params.get("window", 20))
+    if not 0 < MAX_SEED_INFLUENCE < 1:
+        raise ValueError("MAX_SEED_INFLUENCE must be strictly between zero and one")
+    # Each update retains (1 - alpha) of any difference in the initial seed.
+    predecessors = (
+        math.ceil(math.log(MAX_SEED_INFLUENCE) / math.log1p(-2.0 / (window + 1)))
+        if window > 1
+        else 0
+    )
+    return InputHistory(predecessor_bars=predecessors)
 
 
 class EMA(IndicatorBase):
@@ -26,6 +41,7 @@ class EMA(IndicatorBase):
                 "options": ["close", "open", "high", "low"],
             },
         },
+        input_history_fn=_input_history,
         outputs=["ema"],
         required_fields=["close"],
         supports_update=True,
@@ -60,12 +76,23 @@ class EMA(IndicatorBase):
         window = int(params.get("window", 20))
         history = ema(data.data[:-1, :, source_idx], window)
         previous = history[-1] if len(history) else np.full(len(data.assets), np.nan)
+        return self.resume_state(source_idx, window, previous, previous, None)
+
+    @staticmethod
+    def resume_state(
+        source_idx: int,
+        window: int,
+        prior: np.ndarray,
+        latest: np.ndarray,
+        timestamp_ms: int | None,
+    ) -> Dict:
+        """Restore both values so a revision to the last candle uses its predecessor."""
         return {
             "source_idx": source_idx,
             "window": window,
-            "latest": previous,
-            "prior": previous,
-            "timestamp": None,
+            "latest": latest,
+            "prior": prior,
+            "timestamp": timestamp_ms,
         }
 
     def update(self, state: Dict, *, new_row, asset_mask, timestamp_ms):

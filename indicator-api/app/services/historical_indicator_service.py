@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import time
 from typing import Optional
 
@@ -16,7 +17,7 @@ from app import (
 )
 from app.candles import get_candles
 from app.services.anchored_indicator_service import calculate_anchored_indicator
-from app.services.candle_cache import CandleCache
+from app.services.candle_cache import CandleCache, EmaHandoff
 from app.utils import (
     adjust_fetch_bounds,
     format_indicator_response,
@@ -71,9 +72,8 @@ async def _fetch_single_asset_candles(
     end_ms: Optional[int],
     fetch_limit: Optional[int],
     exchange: Optional[str],
-    candle_cache: CandleCache,
+    predecessor_bars: int = 0,
 ) -> pd.DataFrame:
-    read_started_at = time.time()
     candles = await get_candles(
         symbol=symbol,
         timeframe=timeframe_code,
@@ -82,14 +82,18 @@ async def _fetch_single_asset_candles(
         limit=fetch_limit,
         exchange=exchange,
     )
-    candle_cache.put_current(
-        exchange=exchange,
-        symbol=symbol,
-        timeframe=timeframe_code,
-        candles=candles,
-        end_ms=end_ms,
-        read_started_at=read_started_at,
-    )
+    if predecessor_bars and not candles.empty:
+        first_ms = int(pd.Timestamp(candles.index[0]).value // 1_000_000)
+        prior = await get_candles(
+            symbol=symbol,
+            timeframe=timeframe_code,
+            start_ms=None,
+            end_ms=first_ms,
+            limit=predecessor_bars,
+            exchange=exchange,
+        )
+        if not prior.empty:
+            candles = pd.concat([prior, candles])
     return candles
 
 
@@ -121,7 +125,8 @@ async def run_historical_indicator(
 
     engine_id = get_engine_id(indicator_id)
     indicator = ENGINE_REGISTRY.get(engine_id)
-    if indicator.spec.resolve_input_history(indicator_params).anchor != "rolling":
+    history = indicator.spec.resolve_input_history(indicator_params)
+    if history.anchor != "rolling":
         indicator_data = await calculate_anchored_indicator(
             engine_id=engine_id,
             parameters=indicator_params,
@@ -133,7 +138,7 @@ async def run_historical_indicator(
             limit=limit,
         )
         return format_indicator_response(indicator_data, metadata)
-    warmup = indicator.spec.warmup(indicator_params)
+    warmup = max(indicator.spec.warmup(indicator_params), history.predecessor_bars + 1)
     required_assets = metadata.get("inputs", [])
 
     fetch_start, fetch_limit, orig_start, orig_limit = adjust_fetch_bounds(
@@ -143,6 +148,7 @@ async def run_historical_indicator(
         warmup=warmup,
     )
 
+    read_started_at = time.time()
     if required_assets:
         candles = await _fetch_multi_asset_candles(
             required_assets=required_assets,
@@ -156,17 +162,43 @@ async def run_historical_indicator(
         candles = await _fetch_single_asset_candles(
             symbol=symbol,
             timeframe_code=timeframe_code,
-            fetch_start=fetch_start,
+            fetch_start=start_ms if history.predecessor_bars else fetch_start,
             end_ms=end_ms,
-            fetch_limit=fetch_limit,
+            fetch_limit=limit if history.predecessor_bars and start_ms is not None else fetch_limit,
             exchange=exchange,
-            candle_cache=candle_cache,
+            predecessor_bars=warmup - 1 if history.predecessor_bars and start_ms is not None else 0,
         )
+
+    if candles.empty:
+        return format_indicator_response(pd.DataFrame(), metadata)
 
     bar_tensor = bars_from_dataframe(candles)
     param_grid = ParamGrid(indicator_params)
     indicator_result = BATCH_ENGINE.run(engine_id, bar_tensor, param_grid)
     indicator_raw = tensor_to_dataframe_single(indicator_result.tensor)
+
+    if not required_assets:
+        handoff = None
+        if engine_id == "ema" and len(indicator_raw) >= 2:
+            prior, latest = indicator_raw["ema"].iloc[-2:]
+            if math.isfinite(prior) and math.isfinite(latest):
+                handoff = EmaHandoff(
+                    window=int(indicator_params["window"]),
+                    source=indicator_params["source"],
+                    timestamp_ms=int(pd.Timestamp(candles.index[-1]).value // 1_000_000),
+                    prior=float(prior),
+                    latest=float(latest),
+                    seeded_bars=len(candles),
+                )
+        candle_cache.put_current(
+            exchange=exchange,
+            symbol=symbol,
+            timeframe=timeframe_code,
+            candles=candles,
+            end_ms=end_ms,
+            read_started_at=read_started_at,
+            ema=handoff,
+        )
 
     dropna_how = "all" if required_assets else "any"
     indicator_data = trim_indicator_output(

@@ -7,6 +7,9 @@ from typing import Literal
 
 from .session import SessionWindow
 
+# Maximum fraction of an initial-state discrepancy remaining at the first output.
+MAX_SEED_INFLUENCE = 1e-6
+
 UTC_DAY_MS = 86_400_000
 
 

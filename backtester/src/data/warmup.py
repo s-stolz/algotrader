@@ -49,7 +49,11 @@ def compute_required_warmup_bars(strategy: StrategyDefinition) -> int:
             raise ValueError(
                 f"Unknown indicator '{indicator_id}' in strategy requirements"
             ) from exc
-        warmups.append(int(indicator.spec.warmup(params)))
+        history = indicator.spec.resolve_input_history(params)
+        bars = indicator.spec.warmup(params)
+        if history.anchor == "rolling":
+            bars = max(bars, history.predecessor_bars + 1)
+        warmups.append(bars)
 
     return max(1, max(warmups))
 

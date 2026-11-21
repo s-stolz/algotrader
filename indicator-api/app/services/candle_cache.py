@@ -2,9 +2,20 @@ from __future__ import annotations
 
 import time
 from collections import OrderedDict
+from dataclasses import dataclass
 
 import pandas as pd
 from db_accessor_client import timeframe_to_minutes
+
+
+@dataclass(frozen=True)
+class EmaHandoff:
+    window: int
+    source: str
+    timestamp_ms: int
+    prior: float
+    latest: float
+    seeded_bars: int
 
 
 class CandleCache:
@@ -12,6 +23,8 @@ class CandleCache:
         self.ttl_seconds = max(1, int(ttl_seconds))
         self.max_entries = max(1, int(max_entries))
         self._store: OrderedDict[str, tuple[float, pd.DataFrame]] = OrderedDict()
+
+        self._ema: OrderedDict[tuple[str, int, str], tuple[float, EmaHandoff]] = OrderedDict()
 
     @staticmethod
     def _cache_key(*, exchange: str | None, symbol: str, timeframe: str) -> str:
@@ -26,6 +39,7 @@ class CandleCache:
         timeframe: str,
         candles: pd.DataFrame,
         valid_until: float | None = None,
+        ema: EmaHandoff | None = None,
     ) -> None:
         if candles is None or candles.empty:
             return
@@ -37,6 +51,12 @@ class CandleCache:
         if valid_until is not None:
             expires_at = min(expires_at, valid_until)
         self._store[key] = (expires_at, candles.copy())
+        if ema is not None:
+            seed_key = (key, ema.window, ema.source)
+            self._ema[seed_key] = (expires_at, ema)
+            self._ema.move_to_end(seed_key)
+            while len(self._ema) > self.max_entries:
+                self._ema.popitem(last=False)
         self._store.move_to_end(key)
 
         while len(self._store) > self.max_entries:
@@ -51,6 +71,7 @@ class CandleCache:
         candles: pd.DataFrame,
         end_ms: int | None,
         read_started_at: float,
+        ema: EmaHandoff | None = None,
     ) -> None:
         if candles is None or candles.empty:
             return
@@ -74,7 +95,23 @@ class CandleCache:
             timeframe=timeframe,
             candles=candles,
             valid_until=valid_until,
+            ema=ema,
         )
+
+    def get_ema(
+        self, *, exchange: str | None, symbol: str, timeframe: str, window: int, source: str
+    ) -> EmaHandoff | None:
+        key = self._cache_key(exchange=exchange, symbol=symbol, timeframe=timeframe)
+        seed_key = (key, window, source)
+        item = self._ema.get(seed_key)
+        if item is None:
+            return None
+        expires_at, ema = item
+        if expires_at <= time.time():
+            self._ema.pop(seed_key)
+            return None
+        self._ema.move_to_end(seed_key)
+        return ema
 
     def get_tail(
         self,

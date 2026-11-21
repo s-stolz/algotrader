@@ -66,6 +66,7 @@ class UpdateEngine:
         max_delay_ms: Optional[int] = None,
         max_delay_bars: Optional[int] = None,
         allow_out_of_order: bool = False,
+        initial_state: Optional[dict] = None,
     ) -> None:
         """Register an indicator for streaming updates on a timeframe."""
         if timeframe not in self._bar_buffers:
@@ -114,6 +115,10 @@ class UpdateEngine:
             max_delay_bars=max_delay_bars or self.max_delay_bars,
         )
 
+        if initial_state is not None:
+            if len(grid) != 1 or not indicator.spec.supports_update:
+                raise ValueError("Resuming requires one incremental indicator configuration")
+            self._states[indicator_id, grid.param_ids[0], timeframe] = initial_state
         self._registrations.setdefault(timeframe, []).append(registration)
 
     def on_bar(
@@ -198,11 +203,11 @@ class UpdateEngine:
 
         for p_idx, (param_id, params) in enumerate(reg.param_grid):
             warmup = reg.indicator.spec.warmup(params)
-            if len(bar_buffer) < warmup:
-                continue
-
             state_key = (reg.indicator_id, param_id, reg.timeframe)
             state = self._states.get(state_key)
+
+            if state is None and len(bar_buffer) < warmup:
+                continue
 
             if reg.indicator.spec.supports_update:
                 if state is None:

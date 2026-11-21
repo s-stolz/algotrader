@@ -17,6 +17,7 @@ from algotrader_logger import get_logger
 from db_accessor_client import normalize_timeframe_code
 from db_accessor_client.market_sources import BrokerMarketResolver
 from indicator_engine import HistoryPolicy, ParamGrid, get_update_engine
+from indicator_engine.indicators.ema import EMA
 
 from app import ENGINE_REGISTRY, get_engine_id, supports_live
 from app.candles import get_candles
@@ -171,8 +172,29 @@ class LiveIndicatorManager:
                 await daily_basket.initialize(redis)
                 seeded_bars, source = 0, "none"
             else:
+                handoff = None
+                if spec.engine_id == "ema":
+                    handoff = self.candle_cache.get_ema(
+                        exchange=spec.exchange,
+                        symbol=spec.symbol,
+                        timeframe=spec.timeframe,
+                        window=int(spec.parameters.get("window", 20)),
+                        source=spec.parameters.get("source", "close"),
+                    )
+                initial_state = None
+                if handoff is not None:
+                    initial_state = EMA.resume_state(
+                        CANDLE_FIELDS.index(handoff.source),
+                        handoff.window,
+                        np.array([handoff.prior]),
+                        np.array([handoff.latest]),
+                        handoff.timestamp_ms,
+                    )
+                history_rows = self.history_rows
+                if spec.engine_id == "ema" and initial_state is None:
+                    history_rows = max(history_rows, EMA.spec.warmup(spec.parameters))
                 update_engine = get_update_engine(
-                    history=HistoryPolicy(mode="rolling", max_rows=self.history_rows),
+                    history=HistoryPolicy(mode="rolling", max_rows=history_rows),
                     registry=ENGINE_REGISTRY,
                 )
                 update_engine.register_indicator(
@@ -182,9 +204,13 @@ class LiveIndicatorManager:
                     fields=CANDLE_FIELDS,
                     param_grid=ParamGrid(spec.parameters),
                     allow_out_of_order=True,
+                    initial_state=initial_state,
                 )
 
-                seeded_bars, source = await self._seed_warmup(spec, update_engine)
+                if handoff is None:
+                    seeded_bars, source = await self._seed_warmup(spec, update_engine)
+                else:
+                    seeded_bars, source = handoff.seeded_bars, "cache"
 
             session = LiveSession(
                 spec=spec,
@@ -339,6 +365,10 @@ class LiveIndicatorManager:
     ) -> LiveIndicatorWarmupInfo:
         indicator = ENGINE_REGISTRY.get(spec.engine_id)
         required = indicator.spec.warmup(spec.parameters)
+        if spec.engine_id == "ema":
+            required = (
+                indicator.spec.plan_history(start_ms=0, params=spec.parameters).predecessor_bars + 1
+            )
         return LiveIndicatorWarmupInfo(
             required_bars=max(1, int(required)),
             seeded_bars=max(0, int(seeded_bars)),
@@ -347,7 +377,8 @@ class LiveIndicatorManager:
 
     async def _seed_warmup(self, spec: LiveStreamSpec, update_engine: Any) -> tuple[int, str]:
         indicator = ENGINE_REGISTRY.get(spec.engine_id)
-        warmup = max(1, int(indicator.spec.warmup(spec.parameters)))
+        plan = indicator.spec.plan_history(start_ms=0, params=spec.parameters)
+        warmup = plan.predecessor_bars + 1
 
         warmup_df = self.candle_cache.get_tail(
             exchange=spec.exchange,
