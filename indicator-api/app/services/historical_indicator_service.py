@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 import time
 from typing import Optional
 
@@ -8,6 +7,7 @@ import pandas as pd
 from db_accessor_client import normalize_timeframe_code, timeframe_to_minutes
 from indicator_engine.adapters import bars_from_dataframe
 from indicator_engine.core import ParamGrid
+from indicator_engine.core.registry import ResumableIndicator
 
 from app import (
     BATCH_ENGINE,
@@ -15,9 +15,9 @@ from app import (
     get_engine_id,
     get_indicator_metadata,
 )
-from app.candles import get_candles
+from app.candles import CANDLE_FIELDS, get_candles
 from app.services.anchored_indicator_service import calculate_anchored_indicator
-from app.services.candle_cache import CandleCache, EmaHandoff
+from app.services.candle_cache import CandleCache, IndicatorHandoff
 from app.utils import (
     adjust_fetch_bounds,
     format_indicator_response,
@@ -172,24 +172,32 @@ async def run_historical_indicator(
     if candles.empty:
         return format_indicator_response(pd.DataFrame(), metadata)
 
-    bar_tensor = bars_from_dataframe(candles)
     param_grid = ParamGrid(indicator_params)
-    indicator_result = BATCH_ENGINE.run(engine_id, bar_tensor, param_grid)
+    capture_state = (
+        not required_assets
+        and isinstance(indicator, ResumableIndicator)
+        and len(param_grid) == 1
+        and all(field in candles for field in CANDLE_FIELDS)
+    )
+    bar_tensor = (
+        bars_from_dataframe(candles.reindex(columns=CANDLE_FIELDS), assets=[symbol])
+        if capture_state
+        else bars_from_dataframe(candles)
+    )
+    indicator_result = BATCH_ENGINE.run(
+        engine_id, bar_tensor, param_grid, capture_state=capture_state
+    )
     indicator_raw = tensor_to_dataframe_single(indicator_result.tensor)
 
     if not required_assets:
         handoff = None
-        if engine_id == "ema" and len(indicator_raw) >= 2:
-            prior, latest = indicator_raw["ema"].iloc[-2:]
-            if math.isfinite(prior) and math.isfinite(latest):
-                handoff = EmaHandoff(
-                    window=int(indicator_params["window"]),
-                    source=indicator_params["source"],
-                    timestamp_ms=int(pd.Timestamp(candles.index[-1]).value // 1_000_000),
-                    prior=float(prior),
-                    latest=float(latest),
-                    seeded_bars=len(candles),
-                )
+        if indicator_result.initial_state is not None:
+            handoff = IndicatorHandoff(
+                engine_id=engine_id,
+                parameters=indicator_params,
+                state=indicator_result.initial_state,
+                seeded_bars=len(candles),
+            )
         candle_cache.put_current(
             exchange=exchange,
             symbol=symbol,
@@ -197,7 +205,7 @@ async def run_historical_indicator(
             candles=candles,
             end_ms=end_ms,
             read_started_at=read_started_at,
-            ema=handoff,
+            handoff=handoff,
         )
 
     dropna_how = "all" if required_assets else "any"

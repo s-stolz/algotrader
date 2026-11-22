@@ -36,11 +36,10 @@ See [ADR-0009](../docs/adr/0009-shared-indicator-registration-catalog.md).
 - `InputHistory`: calculation anchor and predecessor requirements, resolved from
   parameters separately from buffer retention. `SessionWindow` supplies local-day
   boundaries and the window in which source completeness is required.
-- EMA uses the shared `MAX_SEED_INFLUENCE` fraction in
-  [history policy](indicator_engine/indicator_engine/core/history.py). Set it strictly
-  between zero and one. EMA chooses the smallest number of preceding candles that
-  reduces a starting discrepancy to this fraction. A one-period EMA needs none.
-  This calculation history is separate from output readiness (one period).
+- EMA, Wilder RSI, MACD, and EMA-mode Bollinger Bands use the shared
+  `MAX_SEED_INFLUENCE` fraction to size calculation history independently of
+  chart page length. The [engine README](indicator_engine/README.md#inputhistory)
+  describes the per-indicator bounds and the minimum history for display.
 - NaNs propagate; the engine does not forward-fill.
 
 For usage and shape examples, read [indicator engine README](indicator_engine/README.md).

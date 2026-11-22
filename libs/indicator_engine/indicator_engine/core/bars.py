@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Dict, Iterable, Optional, Tuple
 
 import numpy as np
@@ -21,6 +22,16 @@ class BarTensor:
     time: np.ndarray
     assets: np.ndarray
     fields: np.ndarray
+
+    def timestamp_ms(self, index: int) -> int:
+        """Read an integer, NumPy datetime or UTC datetime coordinate in epoch milliseconds."""
+        value = self.time[index]
+        if isinstance(value, np.datetime64):
+            return int(value.astype("datetime64[ms]").astype(np.int64))
+        if isinstance(value, datetime):
+            epoch = datetime(1970, 1, 1, tzinfo=UTC if value.tzinfo is not None else None)
+            return (value - epoch) // timedelta(milliseconds=1)
+        return int(value)
 
     def to_dict(self) -> Dict[str, np.ndarray]:
         return {

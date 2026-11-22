@@ -1,17 +1,34 @@
 import asyncio
 import json
 import unittest
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
+import numpy as np
 import pandas as pd
 from app.schemas_live import LiveIndicatorStreamRequest
 from app.services.candle_cache import CandleCache
-from app.services.live_indicator_manager import LiveIndicatorManager
+from app.services.live_indicator_manager import LiveIndicatorManager, LiveStreamSpec
 
 from tests.live_market_fixtures import live_market_resolver
 
 
 class LiveCandleCompatibilityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_partial_cold_history_reaches_rsi_readiness_on_the_next_candle(self):
+        manager = LiveIndicatorManager(CandleCache())
+        spec = LiveStreamSpec("123", "TEST", "M1", 2, "BROKER", {"length": 3}, 1)
+        frame = pd.DataFrame(
+            {field: [3.0, 2.0, 4.0] for field in ("open", "high", "low", "close", "volume")},
+            index=pd.to_datetime([0, 60000, 120000], unit="ms", utc=True),
+        )
+        with patch(
+            "app.services.live_indicator_manager.get_candles", new=AsyncMock(return_value=frame)
+        ):
+            engine, count, source = await manager._start_rolling(spec)
+        self.assertEqual((count, source), (3, "database"))
+        for price, expected in ((6.0, 80.0), (1.0, 100.0 / 3.0)):
+            output = engine.on_bar("M1", 180000, np.full((1, 5), price))
+            self.assertAlmostEqual(output["rsi"].data[0, 0, 0, 0], expected)
+
     async def test_opening_range_rejects_live_streaming_without_daily_history(self):
         manager = LiveIndicatorManager(CandleCache(), live_market_resolver())
         request = LiveIndicatorStreamRequest(

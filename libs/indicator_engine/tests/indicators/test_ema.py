@@ -4,9 +4,10 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 from indicator_engine import run
+from indicator_engine.adapters.pandas import bars_from_dataframe
 from indicator_engine.core.history import MAX_SEED_INFLUENCE, HistoryPolicy
 from indicator_engine.core.params import ParamGrid
-from indicator_engine.defaults import get_update_engine
+from indicator_engine.defaults import get_batch_engine, get_update_engine
 from indicator_engine.indicators.ema import EMA
 
 
@@ -45,12 +46,26 @@ class EMATests(unittest.TestCase):
 
     def test_tightening_accuracy_extends_history_without_delaying_readiness(self) -> None:
         for tolerance, expected in ((0.01, 461), (0.0001, 922), (0.000001, 1382)):
-            with patch("indicator_engine.indicators.ema.MAX_SEED_INFLUENCE", tolerance):
+            with patch("indicator_engine.core.history.MAX_SEED_INFLUENCE", tolerance):
                 params = {"window": 200}
                 self.assertEqual(
                     EMA.spec.plan_history(start_ms=0, params=params).predecessor_bars, expected
                 )
                 self.assertEqual(EMA.spec.warmup(params), 200)
+
+    def test_capture_resumes_first_ready_candle_with_hidden_predecessor(self) -> None:
+        grid = ParamGrid({"window": 3})
+        times = pd.date_range("2026-01-01", periods=3, freq="min", tz="Europe/Berlin")
+        bars = bars_from_dataframe(pd.DataFrame({"close": [2.0, 4.0, 8.0]}, index=times))
+        batch = get_batch_engine().run("ema", bars, grid, capture_state=True)
+        self.assertIsNotNone(batch.initial_state)
+        self.assertIsNone(get_batch_engine().run("ema", bars, grid).initial_state)
+        stream = get_update_engine()
+        stream.register_indicator(
+            "ema", "M1", bars.assets, bars.fields, grid, initial_state=batch.initial_state
+        )
+        updated = stream.on_bar("M1", int(times.as_unit("ms").asi8[-1]), np.array([[10.0]]))
+        self.assertEqual(updated["ema"].data.item(), 6.5)
 
     def test_window_one_returns_source_without_warmup(self) -> None:
         result = run("ema", pd.DataFrame({"close": [2.0, 4.0, 1.0]}), {"window": 1})

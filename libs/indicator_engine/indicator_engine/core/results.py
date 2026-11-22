@@ -8,6 +8,7 @@ from typing import Dict, Iterable, Optional, Tuple
 import numpy as np
 
 from .history import HistoryPolicy
+from .state import IndicatorState
 from .tensor import Tensor
 
 
@@ -16,6 +17,7 @@ class IndicatorResult:
     """Wrapper around a result Tensor."""
 
     tensor: Tensor
+    initial_state: IndicatorState | None = None
 
 
 class ResultBuffer:

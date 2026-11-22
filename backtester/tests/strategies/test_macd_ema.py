@@ -4,6 +4,7 @@ from data.warmup import compute_required_warmup_bars
 from domain.enums import AllowedDirections, StrategySignal
 from domain.types import FeatureMatrix, StrategyConfig
 from indicator_engine.indicators.ema import EMA
+from indicator_engine.indicators.macd import MACD
 from strategies.examples.macd_ema import build_macd_ema_strategy
 from strategies.registry import (
     InvalidParameterCombinationError,
@@ -113,7 +114,8 @@ class TestMacdEmaStrategy(unittest.TestCase):
             compute_required_warmup_bars(resolve_strategy(resolved)), plan.predecessor_bars + 1
         )
         strategy = build_macd_ema_strategy(ema_window=3)
-        self.assertEqual(compute_required_warmup_bars(strategy), 35)
+        macd_plan = MACD.spec.plan_history(start_ms=0, params={})
+        self.assertEqual(compute_required_warmup_bars(strategy), macd_plan.predecessor_bars + 1)
         with self.assertRaises(InvalidParameterCombinationError) as caught:
             validate_parameters(StrategyConfig("macd_ema", {"fast_window": 26}))
         self.assertEqual(caught.exception.fields, ("fast_window", "slow_window"))

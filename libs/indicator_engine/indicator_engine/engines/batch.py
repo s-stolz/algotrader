@@ -8,7 +8,7 @@ import numpy as np
 
 from ..core.bars import BarTensor, DataBundle
 from ..core.params import ParamGrid
-from ..core.registry import IndicatorRegistry
+from ..core.registry import IndicatorRegistry, ResumableIndicator
 from ..core.results import IndicatorResult
 from ..core.tensor import Tensor
 
@@ -25,11 +25,15 @@ class BatchEngine:
         data: BarTensor | DataBundle,
         param_grid: Optional[ParamGrid] = None,
         timeframe: Optional[str] = None,
+        *,
+        capture_state: bool = False,
     ) -> IndicatorResult:
         """Run a batch indicator computation.
 
         - If data is a DataBundle, timeframe is required.
         - Returns a Tensor with dims (time, asset, output, param).
+        - A single resumable configuration can capture its terminal update state.
+          Resume with the same assets, field order, and parameters.
         """
         if isinstance(data, dict):
             if timeframe is None:
@@ -43,7 +47,16 @@ class BatchEngine:
         indicator = self.registry.get(indicator_id)
         grid = param_grid or ParamGrid({})
 
-        if indicator.spec.supports_vectorized and hasattr(indicator, "batch_vectorized"):
+        resumable = (
+            indicator
+            if capture_state and len(grid) == 1 and isinstance(indicator, ResumableIndicator)
+            else None
+        )
+        if (
+            resumable is None
+            and indicator.spec.supports_vectorized
+            and hasattr(indicator, "batch_vectorized")
+        ):
             result = indicator.batch_vectorized(bar, grid)
             tensor = _unwrap_tensor(result)
             tensor = _ensure_dims(
@@ -54,9 +67,13 @@ class BatchEngine:
             tensor = _with_param_metadata(tensor, grid)
             return IndicatorResult(tensor=tensor)
 
+        initial_state = None
         per_param = []
         for param_id, params in grid:
-            result = indicator.batch(bar, params)
+            if resumable is not None:
+                result, initial_state = resumable.batch_with_state(bar, params)
+            else:
+                result = indicator.batch(bar, params)
             tensor = _unwrap_tensor(result)
             tensor = _ensure_dims(
                 tensor,
@@ -67,7 +84,7 @@ class BatchEngine:
 
         combined = _concat_param(per_param, grid.param_ids)
         combined = _with_param_metadata(combined, grid)
-        return IndicatorResult(tensor=combined)
+        return IndicatorResult(tensor=combined, initial_state=initial_state)
 
 
 def _unwrap_tensor(result) -> Tensor:

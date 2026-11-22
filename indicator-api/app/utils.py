@@ -28,6 +28,13 @@ def _to_epoch_ms(value: Any) -> int | None:
     return int(ts.value // 1_000_000)
 
 
+def resolve_indicator_parameters(definitions: dict, supplied: dict) -> dict:
+    """Apply catalog defaults to produce a consistent calculation and handoff key."""
+    return {
+        name: supplied.get(name, details.get("default")) for name, details in definitions.items()
+    }
+
+
 def prepare_parameters(
     indicator_info: dict,
     custom_parameters: dict,
@@ -37,11 +44,7 @@ def prepare_parameters(
     limit: int | None,
 ) -> dict:
     """Prepare parameters for the indicator."""
-    parameters = {}
-
-    for param_name, param_details in indicator_info["parameters"].items():
-        param_default = param_details.get("default")
-        parameters[param_name] = custom_parameters.get(param_name, param_default)
+    parameters = resolve_indicator_parameters(indicator_info["parameters"], custom_parameters)
 
     parameters["timeframe"] = parameters["timeframe"] if "timeframe" in parameters else timeframe
     parameters["limit"] = limit

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -11,6 +12,17 @@ from .session import SessionWindow
 MAX_SEED_INFLUENCE = 1e-6
 
 UTC_DAY_MS = 86_400_000
+
+
+def seed_decay_bars(alpha: float) -> int:
+    """Preceding updates needed to reduce initial seed influence to the shared tolerance."""
+    if not 0 < MAX_SEED_INFLUENCE < 1:
+        raise ValueError("MAX_SEED_INFLUENCE must be strictly between zero and one")
+    if not 0 < alpha <= 1:
+        raise ValueError("alpha must be in (0, 1]")
+    if alpha == 1:
+        return 0
+    return math.ceil(math.log(MAX_SEED_INFLUENCE) / math.log1p(-alpha))
 
 
 @dataclass(frozen=True)

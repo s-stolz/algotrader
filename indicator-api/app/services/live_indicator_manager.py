@@ -16,11 +16,12 @@ import redis.asyncio as aioredis
 from algotrader_logger import get_logger
 from db_accessor_client import normalize_timeframe_code
 from db_accessor_client.market_sources import BrokerMarketResolver
-from indicator_engine import HistoryPolicy, ParamGrid, get_update_engine
-from indicator_engine.indicators.ema import EMA
+from indicator_engine import HistoryPolicy, ParamGrid, UpdateEngine, get_update_engine
+from indicator_engine.adapters import bars_from_dataframe
+from indicator_engine.core.registry import ResumableIndicator
 
-from app import ENGINE_REGISTRY, get_engine_id, supports_live
-from app.candles import get_candles
+from app import BATCH_ENGINE, ENGINE_REGISTRY, get_engine_id, supports_live
+from app.candles import CANDLE_FIELDS, get_candles
 from app.schemas_live import (
     LiveIndicatorStartResponse,
     LiveIndicatorStatusResponse,
@@ -30,14 +31,12 @@ from app.schemas_live import (
 )
 from app.services.candle_cache import CandleCache
 from app.services.live_daily_basket import LiveDailyBasket
+from app.utils import resolve_indicator_parameters
 
 if TYPE_CHECKING:
     from redis.typing import EncodableT, FieldT
 
 log = get_logger(__name__)
-
-
-CANDLE_FIELDS = ["open", "high", "low", "close", "volume"]
 
 
 def _redis_socket_timeout_seconds(block_ms: int) -> float | None:
@@ -172,45 +171,7 @@ class LiveIndicatorManager:
                 await daily_basket.initialize(redis)
                 seeded_bars, source = 0, "none"
             else:
-                handoff = None
-                if spec.engine_id == "ema":
-                    handoff = self.candle_cache.get_ema(
-                        exchange=spec.exchange,
-                        symbol=spec.symbol,
-                        timeframe=spec.timeframe,
-                        window=int(spec.parameters.get("window", 20)),
-                        source=spec.parameters.get("source", "close"),
-                    )
-                initial_state = None
-                if handoff is not None:
-                    initial_state = EMA.resume_state(
-                        CANDLE_FIELDS.index(handoff.source),
-                        handoff.window,
-                        np.array([handoff.prior]),
-                        np.array([handoff.latest]),
-                        handoff.timestamp_ms,
-                    )
-                history_rows = self.history_rows
-                if spec.engine_id == "ema" and initial_state is None:
-                    history_rows = max(history_rows, EMA.spec.warmup(spec.parameters))
-                update_engine = get_update_engine(
-                    history=HistoryPolicy(mode="rolling", max_rows=history_rows),
-                    registry=ENGINE_REGISTRY,
-                )
-                update_engine.register_indicator(
-                    indicator_id=spec.engine_id,
-                    timeframe=spec.timeframe,
-                    assets=[spec.symbol],
-                    fields=CANDLE_FIELDS,
-                    param_grid=ParamGrid(spec.parameters),
-                    allow_out_of_order=True,
-                    initial_state=initial_state,
-                )
-
-                if handoff is None:
-                    seeded_bars, source = await self._seed_warmup(spec, update_engine)
-                else:
-                    seeded_bars, source = handoff.seeded_bars, "cache"
+                update_engine, seeded_bars, source = await self._start_rolling(spec)
 
             session = LiveSession(
                 spec=spec,
@@ -364,18 +325,69 @@ class LiveIndicatorManager:
         source: str,
     ) -> LiveIndicatorWarmupInfo:
         indicator = ENGINE_REGISTRY.get(spec.engine_id)
-        required = indicator.spec.warmup(spec.parameters)
-        if spec.engine_id == "ema":
-            required = (
-                indicator.spec.plan_history(start_ms=0, params=spec.parameters).predecessor_bars + 1
-            )
+        plan = indicator.spec.plan_history(start_ms=0, params=spec.parameters)
+        required = max(indicator.spec.warmup(spec.parameters), plan.predecessor_bars + 1)
         return LiveIndicatorWarmupInfo(
             required_bars=max(1, int(required)),
             seeded_bars=max(0, int(seeded_bars)),
             source=source,  # type: ignore[arg-type]
         )
 
-    async def _seed_warmup(self, spec: LiveStreamSpec, update_engine: Any) -> tuple[int, str]:
+    async def _start_rolling(self, spec: LiveStreamSpec) -> tuple[UpdateEngine, int, str]:
+        indicator = ENGINE_REGISTRY.get(spec.engine_id)
+        parameters = resolve_indicator_parameters(indicator.spec.parameters, spec.parameters)
+        grid = ParamGrid(parameters)
+        resumable = len(grid) == 1 and isinstance(indicator, ResumableIndicator)
+        handoff = None
+        if resumable:
+            handoff = self.candle_cache.get_handoff(
+                exchange=spec.exchange,
+                symbol=spec.symbol,
+                timeframe=spec.timeframe,
+                engine_id=spec.engine_id,
+                parameters=parameters,
+            )
+        ready = indicator.spec.warmup(parameters)
+        state = None
+        candles = pd.DataFrame()
+        if handoff is not None:
+            state = handoff.state
+            seeded, source = handoff.seeded_bars, "cache"
+        else:
+            candles, source = await self._load_warmup(spec)
+            seeded = len(candles)
+            # With only the readiness window, registration already initializes
+            # from those same rows. Bulk capture avoids replay of longer history.
+            if resumable and seeded > ready:
+                result = BATCH_ENGINE.run(
+                    spec.engine_id,
+                    bars_from_dataframe(candles, assets=[spec.symbol]),
+                    grid,
+                    capture_state=True,
+                )
+                state = result.initial_state
+
+        engine = get_update_engine(
+            history=HistoryPolicy(mode="rolling", max_rows=max(self.history_rows, ready)),
+            registry=ENGINE_REGISTRY,
+        )
+        engine.register_indicator(
+            indicator_id=spec.engine_id,
+            timeframe=spec.timeframe,
+            assets=[spec.symbol],
+            fields=CANDLE_FIELDS,
+            param_grid=grid,
+            allow_out_of_order=True,
+            initial_state=state,
+        )
+        if state is None:
+            for timestamp, row in zip(
+                candles.index, candles.to_numpy(dtype=np.float64), strict=True
+            ):
+                engine.on_bar(spec.timeframe, _to_timestamp_ms(timestamp), row[np.newaxis, :])
+        return engine, seeded, source
+
+    async def _load_warmup(self, spec: LiveStreamSpec) -> tuple[pd.DataFrame, str]:
         indicator = ENGINE_REGISTRY.get(spec.engine_id)
         plan = indicator.spec.plan_history(start_ms=0, params=spec.parameters)
         warmup = plan.predecessor_bars + 1
@@ -408,25 +420,13 @@ class LiveIndicatorManager:
                 read_started_at=read_started_at,
             )
 
-        if warmup_df is None or warmup_df.empty:
-            return 0, "none"
-
-        seeded = 0
-        cols = [c for c in CANDLE_FIELDS if c in warmup_df.columns]
-        if len(cols) != len(CANDLE_FIELDS):
-            return 0, "none"
-
-        for timestamp, row in warmup_df[CANDLE_FIELDS].iterrows():
-            row_values = row.to_numpy(dtype=np.float64)[np.newaxis, :]
-            timestamp_ms = _to_timestamp_ms(timestamp)
-            update_engine.on_bar(
-                timeframe=spec.timeframe,
-                timestamp_ms=timestamp_ms,
-                new_row=row_values,
-            )
-            seeded += 1
-
-        return seeded, source
+        if (
+            warmup_df is None
+            or warmup_df.empty
+            or not all(field in warmup_df for field in CANDLE_FIELDS)
+        ):
+            return pd.DataFrame(), "none"
+        return warmup_df.reindex(columns=CANDLE_FIELDS), source
 
     async def _run_session(self, session: LiveSession) -> None:
         redis = await self._ensure_redis()

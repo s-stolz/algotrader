@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from importlib.metadata import entry_points
-from typing import Any, Dict, Iterable, Protocol, Tuple, Union
+from typing import Any, Dict, Iterable, Protocol, Tuple, Union, runtime_checkable
 
 import numpy as np
 
+from .bars import BarTensor
 from .results import IndicatorResult
 from .spec import IndicatorSpec
+from .state import IndicatorState
 from .tensor import Tensor
 
 
@@ -25,6 +27,15 @@ class Indicator(Protocol):
     def init_state(self, *args, **kwargs) -> Any: ...
 
     def update(self, *args, **kwargs) -> Tuple[Any, Union[Tensor, np.ndarray]]: ...
+
+
+@runtime_checkable
+class ResumableIndicator(Protocol):
+    """Optional batch hook returning enough state to continue the same input stream."""
+
+    def batch_with_state(
+        self, data: BarTensor, params: Dict
+    ) -> tuple[Tensor, IndicatorState | None]: ...
 
 
 @dataclass

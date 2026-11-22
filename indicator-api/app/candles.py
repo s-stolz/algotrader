@@ -10,6 +10,8 @@ from db_accessor_client import (
 
 log = get_logger(__name__)
 
+CANDLE_FIELDS = ["open", "high", "low", "close", "volume"]
+
 
 async def get_candles(
     symbol: str | Iterable[str],

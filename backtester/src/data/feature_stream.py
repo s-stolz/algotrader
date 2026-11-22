@@ -11,6 +11,7 @@ from typing import Any, Mapping, NamedTuple
 import numpy as np
 import pandas as pd
 from domain.types import BarView
+from indicator_engine import get_registry
 from strategies.base import IndicatorFeatureRequirement, StrategyDefinition
 
 from data.source_features import SourceFeatureStream
@@ -118,15 +119,19 @@ class EventDrivenFeatureStream:
         history_rows: int,
     ) -> _RegisteredFeature:
         get_update_engine, history_policy_cls, param_grid_cls = _import_update_engine_parts()
+        params = dict(requirement.parameters)
+        registry = get_registry()
+        readiness = registry.get(requirement.indicator_id).spec.warmup(params)
         engine = get_update_engine(
-            history=history_policy_cls(mode="rolling", max_rows=history_rows)
+            registry=registry,
+            history=history_policy_cls(mode="rolling", max_rows=max(history_rows, readiness)),
         )
         engine.register_indicator(
             indicator_id=requirement.indicator_id,
             timeframe=self._timeframe,
             assets=[self._symbol],
             fields=BAR_FIELD_ORDER,
-            param_grid=param_grid_cls(dict(requirement.parameters)),
+            param_grid=param_grid_cls(params),
         )
         return _RegisteredFeature(requirement=requirement, engine=engine)
 

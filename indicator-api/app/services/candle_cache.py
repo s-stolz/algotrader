@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import time
 from collections import OrderedDict
+from copy import deepcopy
 from dataclasses import dataclass
 
 import pandas as pd
@@ -9,13 +11,20 @@ from db_accessor_client import timeframe_to_minutes
 
 
 @dataclass(frozen=True)
-class EmaHandoff:
-    window: int
-    source: str
-    timestamp_ms: int
-    prior: float
-    latest: float
+class IndicatorHandoff:
+    engine_id: str
+    parameters: dict
+    state: dict
     seeded_bars: int
+
+
+def _handoff_parameters(parameters: dict) -> str:
+    # JSON input permits both 2 and 2.0 for the same numerical parameter.
+    canonical = {
+        key: int(value) if isinstance(value, float) and value.is_integer() else value
+        for key, value in parameters.items()
+    }
+    return json.dumps(canonical, sort_keys=True)
 
 
 class CandleCache:
@@ -24,7 +33,9 @@ class CandleCache:
         self.max_entries = max(1, int(max_entries))
         self._store: OrderedDict[str, tuple[float, pd.DataFrame]] = OrderedDict()
 
-        self._ema: OrderedDict[tuple[str, int, str], tuple[float, EmaHandoff]] = OrderedDict()
+        self._handoffs: OrderedDict[tuple[str, str, str], tuple[float, IndicatorHandoff]] = (
+            OrderedDict()
+        )
 
     @staticmethod
     def _cache_key(*, exchange: str | None, symbol: str, timeframe: str) -> str:
@@ -39,7 +50,7 @@ class CandleCache:
         timeframe: str,
         candles: pd.DataFrame,
         valid_until: float | None = None,
-        ema: EmaHandoff | None = None,
+        handoff: IndicatorHandoff | None = None,
     ) -> None:
         if candles is None or candles.empty:
             return
@@ -51,12 +62,12 @@ class CandleCache:
         if valid_until is not None:
             expires_at = min(expires_at, valid_until)
         self._store[key] = (expires_at, candles.copy())
-        if ema is not None:
-            seed_key = (key, ema.window, ema.source)
-            self._ema[seed_key] = (expires_at, ema)
-            self._ema.move_to_end(seed_key)
-            while len(self._ema) > self.max_entries:
-                self._ema.popitem(last=False)
+        if handoff is not None:
+            seed_key = (key, handoff.engine_id, _handoff_parameters(handoff.parameters))
+            self._handoffs[seed_key] = (expires_at, handoff)
+            self._handoffs.move_to_end(seed_key)
+            while len(self._handoffs) > self.max_entries:
+                self._handoffs.popitem(last=False)
         self._store.move_to_end(key)
 
         while len(self._store) > self.max_entries:
@@ -71,7 +82,7 @@ class CandleCache:
         candles: pd.DataFrame,
         end_ms: int | None,
         read_started_at: float,
-        ema: EmaHandoff | None = None,
+        handoff: IndicatorHandoff | None = None,
     ) -> None:
         if candles is None or candles.empty:
             return
@@ -95,23 +106,23 @@ class CandleCache:
             timeframe=timeframe,
             candles=candles,
             valid_until=valid_until,
-            ema=ema,
+            handoff=handoff,
         )
 
-    def get_ema(
-        self, *, exchange: str | None, symbol: str, timeframe: str, window: int, source: str
-    ) -> EmaHandoff | None:
+    def get_handoff(
+        self, *, exchange: str | None, symbol: str, timeframe: str, engine_id: str, parameters: dict
+    ) -> IndicatorHandoff | None:
         key = self._cache_key(exchange=exchange, symbol=symbol, timeframe=timeframe)
-        seed_key = (key, window, source)
-        item = self._ema.get(seed_key)
+        seed_key = (key, engine_id, _handoff_parameters(parameters))
+        item = self._handoffs.get(seed_key)
         if item is None:
             return None
-        expires_at, ema = item
+        expires_at, handoff = item
         if expires_at <= time.time():
-            self._ema.pop(seed_key)
+            self._handoffs.pop(seed_key)
             return None
-        self._ema.move_to_end(seed_key)
-        return ema
+        self._handoffs.move_to_end(seed_key)
+        return deepcopy(handoff)
 
     def get_tail(
         self,

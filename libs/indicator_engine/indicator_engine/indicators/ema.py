@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import math
 from typing import Dict
 
 import numpy as np
 
 from ..catalog import IndicatorRegistration
 from ..core.bars import BarTensor
-from ..core.history import MAX_SEED_INFLUENCE, InputHistory
+from ..core.history import InputHistory, seed_decay_bars
 from ..core.spec import IndicatorSpec
 from ..core.tensor import Tensor
 from .base import IndicatorBase
@@ -16,15 +15,9 @@ from .utils import ema
 
 def _input_history(params: Dict) -> InputHistory:
     window = int(params.get("window", 20))
-    if not 0 < MAX_SEED_INFLUENCE < 1:
-        raise ValueError("MAX_SEED_INFLUENCE must be strictly between zero and one")
-    # Each update retains (1 - alpha) of any difference in the initial seed.
-    predecessors = (
-        math.ceil(math.log(MAX_SEED_INFLUENCE) / math.log1p(-2.0 / (window + 1)))
-        if window > 1
-        else 0
-    )
-    return InputHistory(predecessor_bars=predecessors)
+    if window <= 0:
+        raise ValueError("window must be > 0")
+    return InputHistory(predecessor_bars=seed_decay_bars(2.0 / (window + 1)))
 
 
 class EMA(IndicatorBase):
@@ -50,7 +43,15 @@ class EMA(IndicatorBase):
     )
 
     def batch(self, data: BarTensor, params: Dict) -> Tensor:
-        """Compute EMA over the requested source field."""
+        tensor, _ = self._calculate(data, params, capture_state=False)
+        return tensor
+
+    def batch_with_state(self, data: BarTensor, params: Dict) -> tuple[Tensor, Dict | None]:
+        return self._calculate(data, params, capture_state=True)
+
+    def _calculate(
+        self, data: BarTensor, params: Dict, *, capture_state: bool
+    ) -> tuple[Tensor, Dict | None]:
         window = int(params.get("window", 20))
         source = params.get("source", "close")
         if source not in data.fields:
@@ -58,9 +59,15 @@ class EMA(IndicatorBase):
         field_idx = int(np.where(data.fields == source)[0][0])
         series = data.data[:, :, field_idx]
         values = ema(series, window)
+        state = None
+        if capture_state and len(values) >= window:
+            prior = values[-2].copy() if len(values) > 1 else np.full(len(data.assets), np.nan)
+            state = self.resume_state(
+                field_idx, window, prior, values[-1].copy(), data.timestamp_ms(-1)
+            )
         values[: window - 1] = np.nan
         out = values[:, :, np.newaxis]
-        return Tensor(
+        tensor = Tensor(
             data=out,
             dims=("time", "asset", "output"),
             coords={
@@ -69,6 +76,8 @@ class EMA(IndicatorBase):
                 "output": np.array(["ema"], dtype=object),
             },
         )
+
+        return tensor, state
 
     def init_state(self, data: BarTensor, params: Dict) -> Dict:
         """Seed through the prior bar; UpdateEngine applies the current row next."""

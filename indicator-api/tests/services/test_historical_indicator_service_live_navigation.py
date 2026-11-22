@@ -149,8 +149,8 @@ class LiveHistoryNavigationTests(unittest.IsolatedAsyncioTestCase):
                     custom_parameters={"window": window},
                     candle_cache=cache,
                 )
-                count, source = await manager._seed_warmup(
-                    LiveStreamSpec("123", "BTCUSD", "M1", 1, None, {"window": window}, 1), Mock()
+                _, count, source = await manager._start_rolling(
+                    LiveStreamSpec("123", "BTCUSD", "M1", 1, None, {"window": window}, 1)
                 )
                 self.assertEqual((count, source), (window, "cache"))
             reads.assert_not_awaited()

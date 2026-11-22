@@ -54,7 +54,25 @@ calculation start and the number of available candles needed strictly before
 that start. Fetch adapters own retrieval and trim results to the original output
 interval only after calculation.
 
-Rolling indicators request `warmup - 1` predecessors before the requested start.
+Fixed-window indicators request `warmup - 1` predecessors. Recursive indicators
+request enough earlier candles to reduce the influence of their initialization
+to `MAX_SEED_INFLUENCE` (one part per million by default).
+
+- EMA multiplies a seed difference by `1 - 2/(N+1)` each candle. EMA-mode
+  Bollinger Bands use the same bound for their centerline and the latest `N`
+  prices for their population standard deviation.
+- RSI initializes average gain and loss from `N` price changes. Each further
+  update multiplies discrepancies in these averages by `1 - 1/N`. RSI(14)
+  requests 201 predecessors. During flat periods the displayed ratio can retain
+  a difference even as both averages shrink.
+- MACD accounts for the two price EMAs and the additional smoothing in the
+  signal line. Its bound covers the line, signal, and histogram relative to
+  the largest initial component discrepancy. MACD(12,26,9) requests 192
+  predecessors.
+
+The minimum history for displaying a value still applies when storage begins
+inside the requested warm-up interval.
+
 Currency strength declares a UTC-day anchor with one predecessor: a noon request
 needs candles from midnight and the preceding available close, not merely its
 two-bar minimum warmup. This declaration does not itself fetch or validate data;

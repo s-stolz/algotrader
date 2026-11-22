@@ -1,6 +1,11 @@
 import unittest
+from dataclasses import asdict, replace
 
+import numpy as np
+import pandas as pd
 from data.feature_stream import EventDrivenFeatureStream
+from data.indicators import build_feature_frame
+from data.warmup import compute_required_warmup_bars
 from domain.types import BarView, ExecutionArrayBundle, FeatureMatrix, SignalMatrix
 from strategies.base import IndicatorFeatureRequirement, StrategyDefinition
 from strategies.examples.sma_crossover import build_sma_crossover_strategy
@@ -67,6 +72,33 @@ class TestEventDrivenFeatureStream(unittest.TestCase):
         self.assertAlmostEqual(second.features["open"], 20.0)
         self.assertAlmostEqual(second.features["close"], 2.0)
         self.assertAlmostEqual(second.features["open_sma"], 15.0)
+
+    def test_recursive_features_match_batch_through_warmup_and_buffer_rollover(self):
+        prices = 100 + np.arange(220) * 0.03 + np.sin(np.arange(220) / 7)
+        bars = [self._bar(i * 60_000, p) for i, p in enumerate(prices)]
+        frame = pd.DataFrame([asdict(bar) for bar in bars])
+        for indicator_id, output, params, expected_bars in (
+            ("rsi", "rsi", {"length": 14}, 202),
+            ("macd", "hist", {"fast": 12, "slow": 26, "signal": 9}, 193),
+            ("bbands", "upper", {"length": 20, "ma_mode": "EMA"}, 140),
+        ):
+            with self.subTest(indicator_id=indicator_id):
+                requirement = IndicatorFeatureRequirement("value", indicator_id, output, params)
+                strategy = replace(
+                    _open_sma_strategy(),
+                    feature_specs=("value",),
+                    indicator_requirements=(requirement,),
+                )
+                self.assertEqual(compute_required_warmup_bars(strategy), expected_bars)
+                expected = build_feature_frame(bars=frame, strategy=strategy)["value"]
+                stream = EventDrivenFeatureStream(
+                    strategy=strategy, symbol="AAPL", timeframe="M1", history_rows=2
+                )
+                values = []
+                for bar in bars:
+                    snapshot = stream.update(bar)
+                    values.append(np.nan if snapshot is None else snapshot.features["value"])
+                np.testing.assert_allclose(values, expected, rtol=1e-9, atol=1e-9, equal_nan=True)
 
     def test_non_finite_indicator_values_prevent_feature_snapshot(self) -> None:
         strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3, quantity=1.0)
