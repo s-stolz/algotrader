@@ -26,6 +26,7 @@ class SymbolRuntimeState:
     exchange: str
     stream_key: str
     recovery_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    history_window_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     protection_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     live_ready: asyncio.Event = field(default_factory=asyncio.Event)
     recovery_requested: asyncio.Event = field(default_factory=asyncio.Event)
@@ -291,7 +292,7 @@ class IngestionService:
 
         async def verify():
             try:
-                async with self._history_semaphore:
+                async with state.history_window_lock, self._history_semaphore:
                     await self._backfill_symbol(state.symbol_id, state.symbol, start, end - 1)
             finally:
                 state.chart_checks.pop(interval, None)
@@ -651,7 +652,7 @@ class IngestionService:
                     pending = None
                     try:
                         # Release scarce capacity before sleeping, including on persistence failure.
-                        async with self._history_semaphore:
+                        async with state.history_window_lock, self._history_semaphore:
                             pending = await self._db_call(
                                 self.db_client.get_pending_recovery,
                                 state.symbol_id,
