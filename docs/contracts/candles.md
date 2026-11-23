@@ -130,8 +130,9 @@ A lost continuation or subscriber queue overflow triggers another snapshot.
 If overflow discards indicator corrections, the replacement snapshot carries
 `replayRange`, an inclusive pair of corrected candle timestamps. The gateway
 preserves these bounds across repeated overflows until delivery. The browser
-rereads the affected portion of the loaded indicator range, including when the
-snapshot contains no points.
+confirms the closed interval for each required input market and rereads the
+affected portion of the loaded indicator range, including when the snapshot
+contains no points.
 Clients that omit the generation retain their existing update protocol.
 
 Candle history and the live subscription start together. The browser merges

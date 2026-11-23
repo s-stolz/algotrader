@@ -143,6 +143,11 @@ it('limits replay to loaded history without trimming a newer live tail', () => {
 });
 
 it('restores overlapping overflow corrections without losing newer replays', async () => {
+  info.inputs.forEach((symbol, i) =>
+    seedBrokerMarket({ symbol, symbol_id: i + 1 }),
+  );
+  seedBrokerMarket({ symbol: 'USDJPY', exchange: 'OTHER', symbol_id: 99 });
+  seedBrokerMarket();
   const store = useIndicatorsStore();
   const bars = [1, 2, 3].map((i) => ({ timestamp_ms: i * 60000, EUR: i }));
   const id = store.addIndicator(info, bars, 5);
@@ -151,7 +156,7 @@ it('restores overlapping overflow corrections without losing newer replays', asy
     timeframe: 'M1',
     indicatorId: 5,
     parameters: {},
-    exchange: 'FX',
+    exchange: null,
   });
   const generation = String(
     vi.mocked(wsService.send).mock.calls.at(-1)?.[1]?.generation,
@@ -195,11 +200,21 @@ it('restores overlapping overflow corrections without losing newer replays', asy
     values: { EUR: 23 },
   });
   await flushPromises();
-  expect(
-    vi.mocked(readChartCoverage).mock.calls.map((call) => call[1]),
-  ).toEqual([
-    { startMs: 120000, endMs: 180000 },
-    { startMs: 60000, endMs: 120000 },
-  ]);
+  const checked = vi
+    .mocked(readChartCoverage)
+    .mock.calls.map(([market, interval]) => [
+      market.market_id,
+      market.symbol,
+      interval,
+    ]);
+  expect(checked).toEqual(
+    [120000, 60000].flatMap((startMs) =>
+      info.inputs.map((symbol, i) => [
+        i + 1,
+        symbol,
+        { startMs, endMs: startMs + 60000 },
+      ]),
+    ),
+  );
   expect(store.getById(id)!.data.map((bar) => bar.EUR)).toEqual([11, 23, 3]);
 });

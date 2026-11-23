@@ -11,6 +11,7 @@ import {
   replaceIndicatorData,
 } from './historyData';
 import type { IndicatorLiveSubscription, StoreIndicator } from './types';
+import { resolveIndicatorInputs } from './marketSource';
 
 // Own outstanding reads for the lifetime of one indicator subscription.
 export class IndicatorLiveCoverage {
@@ -72,14 +73,28 @@ export class IndicatorLiveCoverage {
     try {
       const { indicatorId, parameters, symbol, timeframe, exchange } =
         this.subscription;
-      await readChartCoverage(
-        { market_id: this.subscription.market_id, symbol, timeframe, exchange },
-        { startMs: start, endMs: end },
-        signal,
+      const inputs = this.indicator.info.inputs;
+      const markets = inputs.length
+        ? resolveIndicatorInputs(this.subscription.market_id, inputs)
+        : [{ symbol, market_id: this.subscription.market_id, exchange }];
+      await Promise.all(
+        markets.map((market) =>
+          readChartCoverage(
+            { ...market, timeframe },
+            { startMs: start, endMs: end },
+            signal,
+          ),
+        ),
       );
       const response = await requestIndicator(
         indicatorId,
-        { symbol, timeframe, exchange, startMs: start, endMs: end },
+        {
+          symbol,
+          timeframe,
+          exchange: markets[0].exchange,
+          startMs: start,
+          endMs: end,
+        },
         { parameters },
         signal,
       );
