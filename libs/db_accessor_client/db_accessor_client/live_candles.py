@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import Any, AsyncGenerator
 
 from .chart_coverage import confirmed_candles
-from .client import AsyncDatabaseAccessorClient
 from .timeframes import timeframe_to_minutes
 
 OHLCV = dict(o="open", h="high", l="low", c="close", v="volume")
@@ -104,37 +103,26 @@ class CandleFeed:
         return CandleBatch(bars, True, native.cursor, native.continuity)
 
     async def _cold_buckets(self, minutes, newest):
-        # Fetch at most two buckets of minute bars, never the Redis revision history.
-        start = newest - self.period
-        async with AsyncDatabaseAccessorClient() as db:
-            frame = await db.get_candles(
-                self.market["symbol"],
-                "M1",
-                exchange=self.market["exchange"],
-                market_id=self.market["symbol_id"],
-                start_ms=start,
-                end_ms=minutes.candles[-1]["timestamp_ms"] + 1,
-                include_timestamp_ms=True,
-            )
-        rows = {int(row["timestamp_ms"]): row for row in frame.to_dict("records")}
-        first_live = max(start, minutes.candles[0]["timestamp_ms"])
-        # A cold native bucket must include all its older minutes, even if
-        # ingestion was behind the two retained revisions when the chart joined.
-        stored_before = max((t for t in rows if t < first_live), default=start - 60000)
-        missing = stored_before + 60000
-        if missing < first_live:
-            recovered = await confirmed_candles(
-                self.market["symbol"],
-                "M1",
-                self.market["exchange"],
-                self.market["symbol_id"],
-                missing,
-                first_live,
-            )
-            rows.update({int(row["timestamp_ms"]): row for row in recovered})
+        # Each retained M1 revision covers its own minute. Confirm every closed
+        # interval between the bucket boundary and those observations.
+        cursor = newest - self.period
+        rows = {}
         for bar in minutes.candles:
-            if bar["timestamp_ms"] >= start:
-                rows[bar["timestamp_ms"]] = bar
+            timestamp = bar["timestamp_ms"]
+            if timestamp < cursor:
+                continue
+            if cursor < timestamp:
+                closed = await confirmed_candles(
+                    self.market["symbol"],
+                    "M1",
+                    self.market["exchange"],
+                    self.market["symbol_id"],
+                    cursor,
+                    timestamp,
+                )
+                rows.update({int(row["timestamp_ms"]): row for row in closed})
+            rows[timestamp] = bar
+            cursor = timestamp + 60000
         buckets = {}
         for ts in sorted(rows):
             bar = self._update_bucket(rows[ts])

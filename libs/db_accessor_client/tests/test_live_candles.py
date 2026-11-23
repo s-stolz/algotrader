@@ -79,21 +79,19 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
                     return minute_tail if key.endswith(":M1") else {}
 
                 redis.hgetall.side_effect = tail
-                db = AsyncMock()
-                db.get_candles.return_value = pd.DataFrame(
-                    [dict(timestamp_ms=start - 60000, open=1, high=1, low=1, close=1, volume=1)]
-                )
+                rows = [dict(timestamp_ms=start - 60000, open=1, high=1, low=1, close=1, volume=1)]
                 with patch(
-                    "db_accessor_client.live_candles.AsyncDatabaseAccessorClient"
-                ) as factory:
-                    factory.return_value.__aenter__.return_value = db
+                    "db_accessor_client.live_candles.confirmed_candles",
+                    new=AsyncMock(return_value=rows),
+                ) as confirmed:
                     batch = await feed.snapshot()
+                confirmed.assert_awaited_once_with(
+                    "TEST", "M1", "FX", 7, start - step * 60000, start
+                )
                 self.assertEqual(
                     [b["timestamp_ms"] for b in batch.candles], [start - step * 60000, start]
                 )
                 self.assertEqual(batch.candles[-1]["volume"], 5)
-                assert db.get_candles.await_args
-                self.assertEqual(db.get_candles.await_args.kwargs["market_id"], 7)
                 if feed.derived:
                     revised = feed._update_bucket(
                         dict(
@@ -104,3 +102,33 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
                         (revised["open"], revised["high"], revised["close"], revised["volume"]),
                         (2, 4, 4, 6),
                     )
+
+    async def test_sparse_interior_minute_is_confirmed_before_m5_aggregation(self):
+        feed, redis = self.feed("M5")
+        start = bucket_start(1800000000000, 300000)
+        tail = self.snapshot("7-0", self.fields(start), self.fields(start + 60000))
+        redis.hgetall.side_effect = lambda key: tail if key.endswith(":M1") else {}
+        full = [
+            dict(
+                timestamp_ms=start - i * 60000,
+                open=1,
+                high=100 if i == 3 else 1,
+                low=1,
+                close=1,
+                volume=1,
+            )
+            for i in range(5, 0, -1)
+        ]
+        with (
+            patch("db_accessor_client.chart_coverage.AsyncDatabaseAccessorClient") as storage,
+            patch("db_accessor_client.chart_coverage.httpx.AsyncClient") as http,
+        ):
+            read = storage.return_value.__aenter__.return_value.get_candles
+            read.side_effect = [pd.DataFrame(full[:2] + full[3:]), pd.DataFrame(full)]
+            post = http.return_value.__aenter__.return_value.post
+            post.return_value = Mock()
+            post.return_value.json.return_value = dict(start_ms=start - 300000, end_ms=start)
+            batch = await feed.snapshot()
+        post.assert_awaited_once()
+        self.assertEqual(read.await_count, 2)
+        self.assertEqual((batch.candles[0]["high"], batch.candles[0]["volume"]), (100, 5))
