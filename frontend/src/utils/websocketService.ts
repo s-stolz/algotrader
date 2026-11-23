@@ -1,3 +1,4 @@
+import type { IndicatorSnapshot } from '@/types/chartSnapshot';
 import type {
   HistoryDownloadChanged,
   HistoryDownloadsConnection,
@@ -32,6 +33,7 @@ export interface WebSocketServiceEventMap {
   disconnected: CloseEvent | Event;
   candleUpdate: CandleUpdateMessage;
   indicatorUpdate: IndicatorUpdateMessage;
+  indicatorReplayRange: IndicatorSnapshot;
   serverError: WebSocketErrorMessage;
 }
 
@@ -172,6 +174,7 @@ export class WebSocketService {
           }
           return;
         case 'indicatorSnapshot':
+          if (message.replayRange) this.emit('indicatorReplayRange', message);
           for (const point of message.points) {
             this.emit('indicatorUpdate', {
               ...point,

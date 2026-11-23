@@ -127,6 +127,11 @@ The gateway sends a `candleSnapshot` or `indicatorSnapshot` with `generation`,
 Indicator frames also identify the stream and local indicator. The shared reader
 continues after that cursor. Each subscriber receives its own ordered delivery.
 A lost continuation or subscriber queue overflow triggers another snapshot.
+If overflow discards indicator corrections, the replacement snapshot carries
+`replayRange`, an inclusive pair of corrected candle timestamps. The gateway
+preserves these bounds across repeated overflows until delivery. The browser
+rereads the affected portion of the loaded indicator range, including when the
+snapshot contains no points.
 Clients that omit the generation retain their existing update protocol.
 
 Candle history and the live subscription start together. The browser merges

@@ -106,6 +106,30 @@ describe('WebSocket service', () => {
     wsService.close();
   });
 
+  it('delivers an overflow replay range even with an empty snapshot', async () => {
+    const { wsService } = await loadService();
+    const replay = vi.fn();
+    wsService.on('indicatorReplayRange', replay);
+    wsService.connect('ws://example.test');
+    const [socket] = mockSockets;
+    const frame = {
+      market_id: 1,
+      generation: 'join',
+      timeframe: 'M1',
+      symbol: 'EURUSD',
+      clientIndicatorId: 'basket',
+      streamId: 'stream',
+      type: 'indicatorSnapshot',
+      cursor: '3-0',
+      points: [],
+      replayRange: [60000, 120000],
+    };
+    socket.receive(JSON.stringify(frame));
+    socket.receive(JSON.stringify({ ...frame, replayRange: [120000, 60000] }));
+    expect(replay.mock.calls).toEqual([[frame]]);
+    wsService.close();
+  });
+
   it('restores valid stages without regressions or lifecycle refreshes', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { wsService } = await loadService();

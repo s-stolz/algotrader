@@ -1,9 +1,16 @@
+import { flushPromises } from '@vue/test-utils';
+import { requestIndicator } from '@/api/indicatorClient';
+import { readChartCoverage } from '@/api/chartCoverage';
+import { wsService } from '@/utils/websocketService';
 import { seedBrokerMarket } from '../fixtures/brokerMarket';
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { useIndicatorsStore } from '@/stores/indicatorsStore';
 import type { IndicatorInfo } from '@/types/contracts';
 
+vi.mock('@/api/chartCoverage', () => ({
+  readChartCoverage: vi.fn(async () => []),
+}));
 vi.mock('@/api/indicatorClient', () => ({ requestIndicator: vi.fn() }));
 vi.mock('@/utils/websocketService', () => ({ wsService: { send: vi.fn() } }));
 
@@ -133,4 +140,66 @@ it('limits replay to loaded history without trimming a newer live tail', () => {
     { timestamp_ms: 3000, EUR: 3 },
   ]);
   expect(store.getById(id)!.lastLivePoint?.timestamp_ms).toBe(3000);
+});
+
+it('restores overlapping overflow corrections without losing newer replays', async () => {
+  const store = useIndicatorsStore();
+  const bars = [1, 2, 3].map((i) => ({ timestamp_ms: i * 60000, EUR: i }));
+  const id = store.addIndicator(info, bars, 5);
+  await store.subscribeIndicatorLive(id, {
+    symbol: 'EURUSD',
+    timeframe: 'M1',
+    indicatorId: 5,
+    parameters: {},
+    exchange: 'FX',
+  });
+  const generation = String(
+    vi.mocked(wsService.send).mock.calls.at(-1)?.[1]?.generation,
+  );
+  const frame = {
+    type: 'indicatorSnapshot' as const,
+    cursor: '4-0',
+    points: [],
+    market_id: 1,
+    clientIndicatorId: id,
+    streamId: 'basket',
+    generation,
+    timeframe: 'M1',
+    symbol: 'EURUSD',
+  };
+  vi.mocked(requestIndicator)
+    .mockResolvedValueOnce({
+      data: {
+        indicator_info: info,
+        indicator_data: [{ timestamp_ms: 120000, EUR: 22 }],
+      },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        indicator_info: info,
+        indicator_data: [{ timestamp_ms: 60000, EUR: 11 }],
+      },
+    });
+  store.recoverReplayRange({
+    ...frame,
+    generation: 'stale',
+    replayRange: [60000, 120000],
+  });
+  store.recoverReplayRange({ ...frame, replayRange: [120000, 120000] });
+  store.recoverReplayRange({ ...frame, replayRange: [60000, 60000] });
+  store.handleLiveUpdate({
+    ...frame,
+    type: 'indicatorUpdate',
+    replay: true,
+    timestamp_ms: 120000,
+    values: { EUR: 23 },
+  });
+  await flushPromises();
+  expect(
+    vi.mocked(readChartCoverage).mock.calls.map((call) => call[1]),
+  ).toEqual([
+    { startMs: 120000, endMs: 180000 },
+    { startMs: 60000, endMs: 120000 },
+  ]);
+  expect(store.getById(id)!.data.map((bar) => bar.EUR)).toEqual([11, 23, 3]);
 });

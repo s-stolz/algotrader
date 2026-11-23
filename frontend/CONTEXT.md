@@ -86,7 +86,8 @@ Source binding, history requests, and delivery recovery follow the
   false`, skip live subscriptions, and display a Historical label. Currency
   strength now receives ordinary live updates. Its recovery points carry
   `replay: true`; the indicator store merges these within the loaded Candle range
-  and redraws without rewinding its live tail or showing recovery status.
+  and redraws without rewinding its live tail or showing recovery status. An overflow
+  replay range triggers a bounded indicator history read for that subscription.
 - Backtest overlays use Closed Trades with explicit direction and saved planned
   protective prices. Selecting a run changes Market/Timeframe but preserves the
   normal latest-Candles, live-update, and lazy-history workflow. Render overlays

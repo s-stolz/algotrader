@@ -13,6 +13,7 @@ export type ChartSnapshot =
   | (SnapshotIdentity & { type: 'candleSnapshot'; points: Candle[] })
   | (SnapshotIdentity & {
       type: 'indicatorSnapshot';
+      replayRange?: [number, number];
       clientIndicatorId: string;
       streamId: string;
       points: {
@@ -21,6 +22,11 @@ export type ChartSnapshot =
         values: Record<string, number | null>;
       }[];
     });
+
+export type IndicatorSnapshot = Extract<
+  ChartSnapshot,
+  { type: 'indicatorSnapshot' }
+>;
 
 export function isChartSnapshot(value: unknown): value is ChartSnapshot {
   if (
@@ -42,6 +48,11 @@ export function isChartSnapshot(value: unknown): value is ChartSnapshot {
   if (value.type === 'candleSnapshot') return value.points.every(isCandle);
   return (
     value.type === 'indicatorSnapshot' &&
+    (value.replayRange === undefined ||
+      (Array.isArray(value.replayRange) &&
+        value.replayRange.length === 2 &&
+        value.replayRange.every((t) => Number.isSafeInteger(t) && t > 0) &&
+        value.replayRange[0] <= value.replayRange[1])) &&
     typeof value.clientIndicatorId === 'string' &&
     typeof value.streamId === 'string' &&
     value.points.every(

@@ -1,3 +1,7 @@
+import type {
+  IndicatorDataPoint,
+  IndicatorUpdateMessage,
+} from '@/types/contracts';
 import { readChartCoverage } from '@/api/chartCoverage';
 import { requestIndicator } from '@/api/indicatorClient';
 import { timeframeToMinutes } from '@/utils/timeframes';
@@ -11,8 +15,12 @@ import type { IndicatorLiveSubscription, StoreIndicator } from './types';
 export class IndicatorLiveCoverage {
   private controller = new AbortController();
   private timer?: ReturnType<typeof setTimeout>;
-  private through = 0;
-  private running = false;
+  private pending?: { start: number; end: number };
+  private active?: {
+    start: number;
+    end: number;
+    replays: Map<number, IndicatorDataPoint>;
+  };
   private delay = 500;
 
   constructor(
@@ -27,16 +35,39 @@ export class IndicatorLiveCoverage {
       this.indicator.data.at(-1)?.timestamp_ms ??
       (this.historyEndMs == null ? undefined : this.historyEndMs - step);
     if (last === undefined || time <= last + step) return;
-    this.indicator.coveredThrough ??= last;
-    this.through = Math.max(this.through, time);
+    this.recover(last, time);
+  }
+
+  recover(start: number, end: number) {
+    this.pending = {
+      start: Math.min(start, this.pending?.start ?? start),
+      end: Math.max(end, this.pending?.end ?? end),
+    };
+    this.indicator.coveredThrough = Math.min(
+      this.indicator.coveredThrough ?? start,
+      start,
+    );
     void this.load();
   }
 
+  recordReplay(message: IndicatorUpdateMessage) {
+    if (
+      this.active &&
+      message.timestamp_ms >= this.active.start &&
+      message.timestamp_ms < this.active.end
+    )
+      this.active.replays.set(message.timestamp_ms, {
+        timestamp_ms: message.timestamp_ms,
+        ...message.values,
+      });
+  }
+
   private async load() {
-    const start = this.indicator.coveredThrough;
-    if (start == null || this.running || this.timer) return;
-    this.running = true;
-    const end = this.through;
+    if (!this.pending || this.active || this.timer) return;
+    const { start, end } = this.pending;
+    this.pending = undefined;
+    const replays = new Map<number, IndicatorDataPoint>();
+    this.active = { start, end, replays };
     const { signal } = this.controller;
     try {
       const { indicatorId, parameters, symbol, timeframe, exchange } =
@@ -58,13 +89,14 @@ export class IndicatorLiveCoverage {
         mergeRecoveredIndicatorData(
           this.indicator.data,
           response.data.indicator_data,
-          [],
+          [...replays.values()],
         ),
       );
-      this.indicator.coveredThrough = this.through > end ? end : undefined;
+      this.indicator.coveredThrough = this.nextStart();
       this.delay = 500;
     } catch {
       if (!signal.aborted) {
+        this.recover(start, end);
         this.timer = setTimeout(() => {
           this.timer = undefined;
           void this.load();
@@ -72,10 +104,14 @@ export class IndicatorLiveCoverage {
         this.delay = Math.min(this.delay * 2, 30000);
       }
     } finally {
-      this.running = false;
+      this.active = undefined;
     }
     if (!signal.aborted && !this.timer && this.indicator.coveredThrough != null)
       void this.load();
+  }
+
+  private nextStart() {
+    return this.pending?.start;
   }
 
   stop() {

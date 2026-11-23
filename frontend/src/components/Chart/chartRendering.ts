@@ -161,6 +161,7 @@ export function createChartRendering({
       );
       scheduleIndicatorFlush();
     };
+    wsService.on('indicatorReplayRange', indicatorsStore.recoverReplayRange);
     wsService.on('indicatorUpdate', state.indicatorMessageHandler);
     cancelFontWait = whenChartFontReady(initializeChart);
   }
@@ -490,6 +491,7 @@ export function createChartRendering({
         null;
     state.pendingIndicatorMessages.clear();
     if (state.indicatorMessageHandler) {
+      wsService.off('indicatorReplayRange', indicatorsStore.recoverReplayRange);
       wsService.off('indicatorUpdate', state.indicatorMessageHandler);
       state.indicatorMessageHandler = null;
     }

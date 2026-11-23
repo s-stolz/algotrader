@@ -96,6 +96,21 @@ class ChartFanout:
         for key in list(self.subscribers):
             self._remove(key)
 
+    def _replace_backlog(self, queue, remaining):
+        snapshot = self.snapshot_message()
+        dropped = [queue.get_nowait() for _ in range(queue.qsize())]
+        if self.kind == "indicator":
+            times = []
+            for frame in [*dropped, *remaining]:
+                if "replayRange" in frame:
+                    times.extend(frame["replayRange"])
+                for point in frame.get("points", [frame]):
+                    if point.get("replay"):
+                        times.append(point["timestamp_ms"])
+            if times:
+                snapshot["replayRange"] = [min(times), max(times)]
+        queue.put_nowait(snapshot)
+
     def publish(self, batch: CandleBatch):
         self.cursor = batch.cursor
         if batch.snapshot:
@@ -109,11 +124,9 @@ class ChartFanout:
             else [{**point, "type": self.kind + "Update"} for point in batch.candles]
         )
         for queue, _ in self.subscribers.values():
-            for message in messages:
+            for index, message in enumerate(messages):
                 if queue.full():
-                    while not queue.empty():
-                        queue.get_nowait()
-                    queue.put_nowait(self.snapshot_message())
+                    self._replace_backlog(queue, messages[index:])
                     break
                 queue.put_nowait(message)
 

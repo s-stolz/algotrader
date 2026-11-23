@@ -55,3 +55,29 @@ class ChartFanoutTests(unittest.IsolatedAsyncioTestCase):
         finally:
             channel.close()
             await asyncio.sleep(0)
+
+    async def test_repeated_overflow_preserves_the_range_of_discarded_corrections(self):
+        channel = ChartFanout(Feed(), "indicator", {})
+        receiver = AsyncMock()
+        channel.join(1, receiver, {"generation": "join"})
+        try:
+
+            def publish(t, revision, replay=False):
+                point = dict(timestamp_ms=t, values={"EUR": revision}, replay=replay)
+                channel.publish(CandleBatch([point], False, f"{revision}-0"))
+
+            publish(120000, 1)
+            publish(180000, 2)
+            publish(60000, 3, replay=True)
+            for i in range(4, 1029):
+                publish(180000, i)
+            publish(120000, 1029, replay=True)
+            for i in range(1030, 1543):
+                publish(180000, i)
+            await asyncio.sleep(0)
+            snapshot = json.loads(receiver.send.await_args_list[0].args[0])
+            self.assertEqual(snapshot["replayRange"], [60000, 120000])
+            self.assertEqual([p["timestamp_ms"] for p in snapshot["points"]], [120000, 180000])
+        finally:
+            channel.close()
+            await asyncio.sleep(0)

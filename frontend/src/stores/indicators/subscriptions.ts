@@ -1,3 +1,6 @@
+import type { IndicatorSnapshot } from '@/types/chartSnapshot';
+import { getLoadedCandleRange } from './historyCoverage';
+import { timeframeToMinutes } from '@/utils/timeframes';
 import { reactive, type Ref } from 'vue';
 import type {
   IndicatorDataPoint,
@@ -46,7 +49,30 @@ export function createIndicatorSubscriptions(
     const coverage = defaultCoverageOptions.value;
     if (message.generation && (message.snapshot || !message.replay))
       liveCoverage.get(indicator._id)?.observe(message.timestamp_ms);
-    return applyIndicatorUpdate(indicator, message, coverage);
+    const point = applyIndicatorUpdate(indicator, message, coverage);
+    if (message.replay) liveCoverage.get(indicator._id)?.recordReplay(message);
+    return point;
+  }
+
+  function recoverReplayRange(snapshot: IndicatorSnapshot) {
+    const sub = liveSubscriptions.get(snapshot.clientIndicatorId);
+    if (
+      !snapshot.replayRange ||
+      !sub ||
+      historicalMode.value ||
+      !matchesCurrentBrokerMarket(snapshot.market_id) ||
+      sub.generation !== snapshot.generation ||
+      sub.market_id !== snapshot.market_id ||
+      sub.timeframe !== snapshot.timeframe
+    )
+      return;
+    const range = getLoadedCandleRange(defaultCoverageOptions.value ?? {});
+    const [first, last] = snapshot.replayRange;
+    const step = timeframeToMinutes(sub.timeframe) * 60000;
+    const start = Math.max(first, range?.oldestTimestampMs ?? first);
+    const end = Math.min(last + step, range?.exclusiveEndMs ?? last + step);
+    if (start < end)
+      liveCoverage.get(snapshot.clientIndicatorId)?.recover(start, end);
   }
 
   async function subscribeIndicatorLive(
@@ -146,6 +172,7 @@ export function createIndicatorSubscriptions(
   return {
     liveSubscriptions,
     handleLiveUpdate,
+    recoverReplayRange,
     subscribeIndicatorLive,
     unsubscribeIndicatorLive,
     unsubscribeAllLive,

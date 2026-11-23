@@ -67,6 +67,7 @@ export const useIndicatorsStore = defineStore('indicators', () => {
   const {
     liveSubscriptions,
     handleLiveUpdate,
+    recoverReplayRange,
     subscribeIndicatorLive,
     unsubscribeIndicatorLive,
     unsubscribeAllLive,
@@ -465,6 +466,7 @@ export const useIndicatorsStore = defineStore('indicators', () => {
     addIndicator,
     updateIndicatorData,
     handleLiveUpdate,
+    recoverReplayRange,
     subscribeIndicatorLive,
     unsubscribeIndicatorLive,
     unsubscribeAllLive,
