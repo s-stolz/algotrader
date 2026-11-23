@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from app.subscription_manager import SubscriptionManager
 
@@ -42,6 +42,19 @@ class IndicatorSourceTests(unittest.IsolatedAsyncioTestCase):
         self.manager = SubscriptionManager(self.broker, self.consumer, self.api, self.resolver)
         self.first = self.manager.register_client(Mock())
         self.second = self.manager.register_client(Mock())
+
+    async def test_chart_acquires_and_releases_the_timeframe_its_reader_uses(self):
+        self.resolver.resolve.return_value["broker_account_id"] = 42
+        for chart, source in [("W1", "M1"), ("MN1", "M1"), ("H1", "H1")]:
+            with self.subTest(chart=chart), patch("app.subscription_manager.ChartFanout") as fanout:
+                await self.manager.subscribe_candles(self.first, 1, chart, "join")
+                feed = fanout.call_args.args[0]
+                self.assertEqual(feed.key, f"candles:42:EURUSD:{source}")
+                self.assertEqual(
+                    self.manager.source_dependency_counts, {f"source:10:EURUSD:{source}": 1}
+                )
+                await self.manager.unsubscribe_candles(self.first, 1, chart)
+                self.assertFalse(self.manager.source_dependency_counts)
 
     async def subscribe(self, client):
         return await self.manager.subscribe_indicator(
