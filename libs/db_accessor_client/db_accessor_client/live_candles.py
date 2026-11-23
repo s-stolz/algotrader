@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any, AsyncGenerator
 
 from .chart_coverage import confirmed_candles
-from .timeframes import timeframe_to_minutes
+from .timeframes import chart_source_timeframe, timeframe_to_minutes
 
 OHLCV = dict(o="open", h="high", l="low", c="close", v="volume")
 # Timescale's origin for fixed-width time_bucket intervals is Monday, 2000-01-03.
@@ -39,9 +39,10 @@ class CandleFeed:
         self.market = market
         self.timeframe = timeframe
         self.period = timeframe_to_minutes(timeframe) * 60000
-        self.derived = timeframe in {"W1", "MN1"}
+        source = chart_source_timeframe(timeframe)
+        self.derived = source != timeframe
         self.prefix = f"candles:{market['broker_account_id']}:{market['symbol'].upper()}:"
-        self.key = self.prefix + ("M1" if self.derived else timeframe)
+        self.key = self.prefix + source
         self.closed_prefix: dict | None = None
         self.last_minute: dict | None = None
         self.latest_time = -1

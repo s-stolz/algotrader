@@ -21,6 +21,7 @@ TIMEFRAME_TO_MINUTES: Final[dict[str, int]] = {
     "MN1": 43200,
 }
 
+
 def normalize_timeframe_code(timeframe: str) -> str:
     """Normalize a timeframe input to broker/cTrader code format."""
     normalized = timeframe.upper()
@@ -33,3 +34,8 @@ def timeframe_to_minutes(timeframe: str) -> int:
     """Convert a timeframe code to minutes."""
     code = normalize_timeframe_code(timeframe)
     return TIMEFRAME_TO_MINUTES[code]
+
+
+def chart_source_timeframe(timeframe: str) -> str:
+    """Return the broker stream supplying a chart with this timeframe."""
+    return "M1" if timeframe in {"W1", "MN1"} else timeframe

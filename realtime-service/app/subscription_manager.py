@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from db_accessor_client.live_candles import CandleFeed
 from db_accessor_client.market_sources import BrokerMarketResolver
+from db_accessor_client.timeframes import chart_source_timeframe
 from websockets.asyncio.server import ServerConnection
 
 from app.chart_fanout import ChartFanout, IndicatorFeed
@@ -83,7 +84,7 @@ class SubscriptionManager:
                 if generation:
                     self._join_chart(sub_key, client_id, market, timeframe, generation)
                 return
-            source_tf = self._source_timeframe(timeframe, generation is not None)
+            source_tf = chart_source_timeframe(timeframe) if generation is not None else timeframe
             await self._increment_source_dependency(market, source_tf)
             count = self.subscription_counts.get(sub_key, 0)
             try:
@@ -104,13 +105,16 @@ class SubscriptionManager:
             self.subscription_counts[sub_key] = count + 1
 
     async def unsubscribe_candles(self, client_id: int, market_id: int, timeframe: str):
-        sub_key = self._make_candle_sub_key(market_id, timeframe.upper())
+        timeframe = timeframe.upper()
+        sub_key = self._make_candle_sub_key(market_id, timeframe)
         async with self._subscription_lock:
             client_subs = self.client_subscriptions.get(client_id, set())
             if sub_key not in client_subs:
                 return
-            source_tf = self._source_timeframe(
-                timeframe.upper(), self._uses_snapshot(sub_key, client_id)
+            source_tf = (
+                chart_source_timeframe(timeframe)
+                if self._uses_snapshot(sub_key, client_id)
+                else timeframe
             )
             self._leave_chart(sub_key, client_id)
             client_subs.remove(sub_key)
@@ -172,7 +176,7 @@ class SubscriptionManager:
             try:
                 for source in sources:
                     await self._increment_source_dependency(
-                        source, self._source_timeframe(timeframe, True)
+                        source, chart_source_timeframe(timeframe)
                     )
                     acquired.append(source)
                 if meta is None:
@@ -218,7 +222,7 @@ class SubscriptionManager:
                         logger.exception("Could not roll back indicator stream")
                 for source in reversed(acquired):
                     await self._decrement_source_dependency(
-                        source, self._source_timeframe(timeframe, True)
+                        source, chart_source_timeframe(timeframe)
                     )
                 raise
             client_subs.add(sub_key)
@@ -251,7 +255,7 @@ class SubscriptionManager:
             meta = self.indicator_meta_by_sub_key[sub_key]
             for source in meta["sources"]:
                 await self._decrement_source_dependency(
-                    source, self._source_timeframe(meta["timeframe"], True)
+                    source, chart_source_timeframe(meta["timeframe"])
                 )
             remaining = self.subscription_counts[sub_key] - 1
             if remaining:
@@ -323,10 +327,6 @@ class SubscriptionManager:
         if subscriptions is None:
             raise ValueError(f"Client {client_id} not found")
         return subscriptions
-
-    @staticmethod
-    def _source_timeframe(timeframe, chart_feed):
-        return "M1" if chart_feed and timeframe in {"W1", "MN1"} else timeframe
 
     async def _increment_source_dependency(self, market: dict, timeframe: str) -> None:
         symbol = market["symbol"].upper()
