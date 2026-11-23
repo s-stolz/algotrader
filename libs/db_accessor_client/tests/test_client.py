@@ -492,6 +492,27 @@ class DatabaseAccessorClientTests(unittest.TestCase):
 
 
 class AsyncDatabaseAccessorClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_candle_clients_send_matching_opt_in_raw_queries(self):
+        queries = []
+
+        def handler(request):
+            queries.append(dict(request.url.params))
+            return httpx.Response(200, json=[])
+
+        with DatabaseAccessorClient() as sync:
+            sync.client.close()
+            sync.client = httpx.Client(transport=httpx.MockTransport(handler))
+            async with AsyncDatabaseAccessorClient() as client:
+                await client.client.aclose()
+                client.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+                for options in ({}, {"raw": True}):
+                    bounds = dict(start_ms=300000, end_ms=600000, market_id=7)
+                    sync.get_candles("EURUSD", "M5", **bounds, **options)
+                    await client.get_candles("EURUSD", "M5", **bounds, **options)
+        self.assertEqual(queries[::2], queries[1::2])
+        self.assertNotIn("raw", queries[0])
+        self.assertEqual(queries[2]["raw"], "true")
+
     async def test_async_historical_write_preserves_contract_and_failure(self):
         requests = []
 

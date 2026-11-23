@@ -214,9 +214,11 @@ class DatabaseAccessorClient(_BaseClient):
         limit: int | None = None,
         include_timestamp_ms: bool = False,
         market_id: int | None = None,
+        raw: bool = False,
     ) -> pd.DataFrame:
         params = _build_params(
             market_id=market_id,
+            raw="true" if raw else None,
             exchange=exchange,
             timeframe=normalize_timeframe_code(timeframe),
             start_ms=start_ms,
