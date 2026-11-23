@@ -505,10 +505,11 @@ class AsyncDatabaseAccessorClientTests(unittest.IsolatedAsyncioTestCase):
             async with AsyncDatabaseAccessorClient() as client:
                 await client.client.aclose()
                 client.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-                for options in ({}, {"raw": True}):
-                    bounds = dict(start_ms=300000, end_ms=600000, market_id=7)
-                    sync.get_candles("EURUSD", "M5", **bounds, **options)
-                    await client.get_candles("EURUSD", "M5", **bounds, **options)
+                for raw in (False, True):
+                    sync.get_candles("EURUSD", "M5", start_ms=300000, end_ms=600000, raw=raw)
+                    await client.get_candles(
+                        "EURUSD", "M5", start_ms=300000, end_ms=600000, raw=raw
+                    )
         self.assertEqual(queries[::2], queries[1::2])
         self.assertNotIn("raw", queries[0])
         self.assertEqual(queries[2]["raw"], "true")
