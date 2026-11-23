@@ -8,14 +8,14 @@ import logging
 from collections.abc import AsyncIterator
 from typing import Protocol
 
-from db_accessor_client.live_candles import CandleBatch
+from db_accessor_client.live_candles import ChartPointBatch
 
 log = logging.getLogger(__name__)
 
 
 class Feed(Protocol):
-    async def snapshot(self) -> CandleBatch: ...
-    def changes(self, *, count: int, block: int) -> AsyncIterator[CandleBatch]: ...
+    async def snapshot(self) -> ChartPointBatch: ...
+    def changes(self, *, count: int, block: int) -> AsyncIterator[ChartPointBatch]: ...
 
 
 class IndicatorFeed:
@@ -26,7 +26,7 @@ class IndicatorFeed:
     async def snapshot(self):
         snap = await self.client.snapshot(self.meta["stream_id"])
         self.cursor = snap["cursor"]
-        return CandleBatch(snap["points"], True, self.cursor)
+        return ChartPointBatch(snap["points"], True, self.cursor)
 
     async def changes(self, *, count, block):
         while True:
@@ -42,7 +42,7 @@ class IndicatorFeed:
                     point = dict(timestamp_ms=int(fields["t"]), values=json.loads(fields["d"]))
                     if fields.get("replay") == "1":
                         point["replay"] = True
-                    yield CandleBatch([point], False, cursor)
+                    yield ChartPointBatch([point], False, cursor)
 
 
 class ChartFanout:
@@ -111,17 +111,17 @@ class ChartFanout:
                 snapshot["replayRange"] = [min(times), max(times)]
         queue.put_nowait(snapshot)
 
-    def publish(self, batch: CandleBatch):
+    def publish(self, batch: ChartPointBatch):
         self.cursor = batch.cursor
         if batch.snapshot:
             self.tail.clear()
-        for point in batch.candles:
+        for point in batch.points:
             self.tail[point["timestamp_ms"]] = point
         self.tail = {t: self.tail[t] for t in sorted(self.tail)[-2:]}
         messages = (
             [self.snapshot_message()]
             if batch.snapshot
-            else [{**point, "type": self.kind + "Update"} for point in batch.candles]
+            else [{**point, "type": self.kind + "Update"} for point in batch.points]
         )
         for queue, _ in self.subscribers.values():
             for index, message in enumerate(messages):

@@ -74,7 +74,7 @@ class LiveDailyBasket:
                 self.sources[feed.key] = feed
                 batch = await feed.snapshot()
                 self.cursors[feed.key] = batch.cursor
-                for bar in batch.candles:
+                for bar in batch.points:
                     self.ingest(
                         market["symbol"].upper(),
                         {

@@ -183,7 +183,7 @@ class LiveIndicatorManager:
                 seeded_bars, source = 0, "none"
             else:
                 feed = CandleFeed(redis, market, spec.timeframe)
-                initial = (await feed.snapshot()).candles
+                initial = (await feed.snapshot()).points
                 update_engine, seeded_bars, source = await self._start_rolling(
                     spec, initial[0]["timestamp_ms"] if initial else None
                 )
@@ -492,15 +492,15 @@ class LiveIndicatorManager:
             try:
                 if retry:
                     snap = await feed.snapshot()
-                    if snap.candles:
-                        await self._reseed(session, redis, snap.candles)
+                    if snap.points:
+                        await self._reseed(session, redis, snap.points)
                 async for batch in feed.changes(
                     count=self.redis_batch_size, block=self.redis_block_ms
                 ):
                     if batch.snapshot:
-                        await self._reseed(session, redis, batch.candles)
+                        await self._reseed(session, redis, batch.points)
                     else:
-                        for candle in batch.candles:
+                        for candle in batch.points:
                             await self._publish_bar(session, redis, candle)
             except Exception:
                 retry = True

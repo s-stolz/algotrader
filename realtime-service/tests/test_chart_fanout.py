@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import AsyncMock
 
 from app.chart_fanout import ChartFanout
-from db_accessor_client.live_candles import CandleBatch
+from db_accessor_client.live_candles import ChartPointBatch
 
 
 class Feed:
@@ -16,7 +16,7 @@ class Feed:
     async def snapshot(self):
         self.starts += 1
         await self.ready.wait()
-        return CandleBatch([{"timestamp_ms": 60}, {"timestamp_ms": 120}], True, "2-0")
+        return ChartPointBatch([{"timestamp_ms": 60}, {"timestamp_ms": 120}], True, "2-0")
 
     async def changes(self, *, count, block):
         while True:
@@ -31,11 +31,11 @@ class ChartFanoutTests(unittest.IsolatedAsyncioTestCase):
         try:
             channel.join(1, first, {"generation": "a", "clientIndicatorId": "manual"})
             feed.ready.set()
-            await feed.rows.put(CandleBatch([{"timestamp_ms": 180}], False, "3-0"))
+            await feed.rows.put(ChartPointBatch([{"timestamp_ms": 180}], False, "3-0"))
             await asyncio.sleep(0)
             await asyncio.sleep(0)
             channel.join(1, late, {"generation": "b", "clientIndicatorId": "run"})
-            await feed.rows.put(CandleBatch([{"timestamp_ms": 240}], False, "4-0"))
+            await feed.rows.put(ChartPointBatch([{"timestamp_ms": 240}], False, "4-0"))
             await asyncio.sleep(0)
             await asyncio.sleep(0)
             initial = [json.loads(call.args[0]) for call in first.send.await_args_list]
@@ -64,7 +64,7 @@ class ChartFanoutTests(unittest.IsolatedAsyncioTestCase):
 
             def publish(t, revision, replay=False):
                 point = dict(timestamp_ms=t, values={"EUR": revision}, replay=replay)
-                channel.publish(CandleBatch([point], False, f"{revision}-0"))
+                channel.publish(ChartPointBatch([point], False, f"{revision}-0"))
 
             publish(120000, 1)
             publish(180000, 2)

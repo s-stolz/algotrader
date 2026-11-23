@@ -26,8 +26,8 @@ def bucket_start(timestamp: int, period: int) -> int:
 
 
 @dataclass
-class CandleBatch:
-    candles: list[dict]
+class ChartPointBatch:
+    points: list[dict]
     snapshot: bool
     cursor: str
     continuity: str = ""
@@ -55,60 +55,60 @@ class CandleFeed:
             and fields.get("environment") == self.market["broker_environment"]
         )
 
-    async def _tail(self, key: str) -> CandleBatch:
+    async def _tail(self, key: str) -> ChartPointBatch:
         # A missing snapshot (empty stream / rolling upgrade) still needs a concrete cursor.
         tail = await self.redis.xrevrange(key, count=1)
         cursor = tail[0][0] if tail else "0-0"
         values = await self.redis.hgetall(f"chart-tail:{key}")
         if not tail or not self.matches(values):
-            return CandleBatch([], True, cursor)
+            return ChartPointBatch([], True, cursor)
         if tuple(map(int, values["cursor"].split("-"))) < tuple(map(int, cursor.split("-"))):
-            return CandleBatch([], True, cursor)
+            return ChartPointBatch([], True, cursor)
         bars = [expand(json.loads(values[k])) for k in ("previous", "current") if values.get(k)]
-        return CandleBatch(bars, True, values["cursor"], values["continuity"])
+        return ChartPointBatch(bars, True, values["cursor"], values["continuity"])
 
-    async def snapshot(self) -> CandleBatch:
+    async def snapshot(self) -> ChartPointBatch:
         batch = await self._bootstrap()
-        self.latest_time = batch.candles[-1]["timestamp_ms"] if batch.candles else -1
+        self.latest_time = batch.points[-1]["timestamp_ms"] if batch.points else -1
         return batch
 
-    async def _bootstrap(self) -> CandleBatch:
+    async def _bootstrap(self) -> ChartPointBatch:
         self.closed_prefix = self.last_minute = None
         native = await self._tail(self.key)
         self.cursor, self.continuity = native.cursor, native.continuity
         if self.period == 60000:
             return native
         minutes = native if self.derived else await self._tail(self.prefix + "M1")
-        if not minutes.candles:
-            return CandleBatch(
-                [] if self.derived else native.candles, True, native.cursor, native.continuity
+        if not minutes.points:
+            return ChartPointBatch(
+                [] if self.derived else native.points, True, native.cursor, native.continuity
             )
-        newest = bucket_start(minutes.candles[-1]["timestamp_ms"], self.period)
+        newest = bucket_start(minutes.points[-1]["timestamp_ms"], self.period)
         if (
             not self.derived
-            and len(native.candles) == 2
-            and native.candles[-1]["timestamp_ms"] >= newest
+            and len(native.points) == 2
+            and native.points[-1]["timestamp_ms"] >= newest
         ):
             return native
         bars = await self._cold_buckets(minutes, newest)
         if not self.derived:
             # Native observations win for the same open bucket only if at least as fresh.
             indexed = {bar["timestamp_ms"]: bar for bar in bars}
-            for bar in native.candles:
+            for bar in native.points:
                 if bar["timestamp_ms"] not in indexed or (
                     bar["timestamp_ms"] == newest
                     and int(native.cursor.split("-")[0]) >= int(minutes.cursor.split("-")[0])
                 ):
                     indexed[bar["timestamp_ms"]] = bar
             bars = [indexed[t] for t in sorted(indexed)[-2:]]
-        return CandleBatch(bars, True, native.cursor, native.continuity)
+        return ChartPointBatch(bars, True, native.cursor, native.continuity)
 
     async def _cold_buckets(self, minutes, newest):
         # Each retained M1 revision covers its own minute. Confirm every closed
         # interval between the bucket boundary and those observations.
         cursor = newest - self.period
         rows = {}
-        for bar in minutes.candles:
+        for bar in minutes.points:
             timestamp = bar["timestamp_ms"]
             if timestamp < cursor:
                 continue
@@ -154,7 +154,7 @@ class CandleFeed:
             volume=prefix["volume"] + minute["volume"],
         )
 
-    async def changes(self, *, count: int, block: int) -> AsyncGenerator[CandleBatch, None]:
+    async def changes(self, *, count: int, block: int) -> AsyncGenerator[ChartPointBatch, None]:
         while True:
             rows = await self.redis.xread({self.key: self.cursor}, count=count, block=block)
             for _, entries in rows:
@@ -180,4 +180,4 @@ class CandleFeed:
                     if bar["timestamp_ms"] < self.latest_time:
                         continue
                     self.latest_time = bar["timestamp_ms"]
-                    yield CandleBatch([bar], False, cursor, self.continuity)
+                    yield ChartPointBatch([bar], False, cursor, self.continuity)

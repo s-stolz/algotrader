@@ -60,11 +60,11 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
         batch = await anext(updates)
         self.assertTrue(batch.snapshot)
         self.assertEqual(
-            (batch.cursor, [c["timestamp_ms"] for c in batch.candles]), ("9-0", [180000, 240000])
+            (batch.cursor, [c["timestamp_ms"] for c in batch.points]), ("9-0", [180000, 240000])
         )
         await updates.aclose()
         redis.hgetall.return_value["instrument"] = "11"
-        self.assertFalse((await feed.snapshot()).candles)
+        self.assertFalse((await feed.snapshot()).points)
 
     async def test_cold_bucket_uses_raw_minutes_and_replaces_revisions(self):
         for timeframe, step in (("M5", 5), ("H1", 60), ("W1", 10080), ("MN1", 43200)):
@@ -89,13 +89,13 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
                     "TEST", "M1", "FX", 7, start - step * 60000, start
                 )
                 self.assertEqual(
-                    [b["timestamp_ms"] for b in batch.candles], [start - step * 60000, start]
+                    [b["timestamp_ms"] for b in batch.points], [start - step * 60000, start]
                 )
-                self.assertEqual(batch.candles[-1]["volume"], 5)
+                self.assertEqual(batch.points[-1]["volume"], 5)
                 if feed.derived:
                     revised = feed._update_bucket(
                         dict(
-                            batch.candles[-1], timestamp_ms=start + 60000, high=4, close=4, volume=4
+                            batch.points[-1], timestamp_ms=start + 60000, high=4, close=4, volume=4
                         )
                     )
                     self.assertEqual(
@@ -131,4 +131,4 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
             batch = await feed.snapshot()
         post.assert_awaited_once()
         self.assertEqual(read.await_count, 2)
-        self.assertEqual((batch.candles[0]["high"], batch.candles[0]["volume"]), (100, 5))
+        self.assertEqual((batch.points[0]["high"], batch.points[0]["volume"]), (100, 5))
