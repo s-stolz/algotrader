@@ -176,6 +176,7 @@ export function createBacktestIndicators({
         );
         void store.subscribeIndicatorLive(id, {
           ...key,
+          historyEndMs: range.exclusiveEndMs,
           indicatorId: indicator.indicatorId,
           parameters: saved[index].parameters,
         });

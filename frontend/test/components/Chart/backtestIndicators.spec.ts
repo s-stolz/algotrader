@@ -1,3 +1,5 @@
+import { seedBrokerMarket } from '../../fixtures/brokerMarket';
+import { wsService } from '@/utils/websocketService';
 import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +12,9 @@ import { useIndicatorsStore } from '@/stores/indicatorsStore';
 import type { BacktestRun } from '@/types/backtesterContracts';
 import type { IndicatorInfo, IndicatorResponse } from '@/types/contracts';
 
+vi.mock('@/api/chartCoverage', () => ({
+  readChartCoverage: vi.fn(async () => []),
+}));
 vi.mock('@/api/indicatorClient', () => ({
   fetchAvailableIndicators: vi.fn(),
   requestIndicator: vi.fn(),
@@ -48,7 +53,13 @@ const run = {
   },
 } satisfies Pick<BacktestRun, 'run_id' | 'diagnostics'>;
 
-function fixture() {
+function fixture(
+  range = {
+    oldestTimestampMs: 1000,
+    newestTimestampMs: 2000,
+    exclusiveEndMs: 302000,
+  },
+) {
   const store = useIndicatorsStore();
   vi.spyOn(store, 'ensureCoverageForAll').mockResolvedValue();
   const manager = {
@@ -60,11 +71,7 @@ function fixture() {
   const coordinator = createBacktestIndicators({
     store,
     manager,
-    getRange: () => ({
-      oldestTimestampMs: 1000,
-      newestTimestampMs: 2000,
-      exclusiveEndMs: 302000,
-    }),
+    getRange: () => range,
   });
   coordinator.invalidate(run.run_id);
   return { store, manager, coordinator };
@@ -78,6 +85,56 @@ describe('backtest indicator group', () => {
       .mockReset()
       .mockResolvedValue([{ id: 1, indicator_id: 'sma', name: 'SMA' }]);
     vi.mocked(requestIndicator).mockReset().mockResolvedValue(response);
+  });
+
+  it('recovers the first SMA values after empty saved Run history', async () => {
+    seedBrokerMarket();
+    const step = 60000;
+    const { store, coordinator } = fixture({
+      oldestTimestampMs: step,
+      newestTimestampMs: 199 * step,
+      exclusiveEndMs: 200 * step,
+    });
+    const indicator_info = { ...info, supports_live: true };
+    vi.mocked(requestIndicator)
+      .mockResolvedValueOnce({ data: { indicator_info, indicator_data: [] } })
+      .mockResolvedValueOnce({
+        data: {
+          indicator_info,
+          indicator_data: [200, 201].map((i) => ({
+            timestamp_ms: i * step,
+            sma: i,
+          })),
+        },
+      });
+    await coordinator.load(
+      {
+        ...run,
+        diagnostics: {
+          chart_indicators: {
+            schema_version: 1,
+            items: [{ indicator_id: 'sma', parameters: { window: 200 } }],
+          },
+        },
+      },
+      { symbol: 'EURUSD', exchange: 'FX', timeframe: 'M1' },
+    );
+    const generation = String(
+      vi.mocked(wsService.send).mock.calls.at(-1)?.[1]?.generation,
+    );
+    const [indicator] = store.all;
+    for (const i of [202, 203])
+      store.handleLiveUpdate({
+        type: 'indicatorUpdate',
+        market_id: 1,
+        clientIndicatorId: indicator._id,
+        generation,
+        snapshot: true,
+        timestamp_ms: i * step,
+        values: { sma: i },
+      });
+    await flushPromises();
+    expect(indicator.data.map((bar) => bar.sma)).toEqual([200, 201, 202, 203]);
   });
 
   it('loads both rolling range lines from the catalog and saved window', async () => {
