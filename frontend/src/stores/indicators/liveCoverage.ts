@@ -1,3 +1,4 @@
+import { CoverageRetry } from '@/utils/chart/coverageRetry';
 import type {
   IndicatorDataPoint,
   IndicatorUpdateMessage,
@@ -14,14 +15,13 @@ import type { IndicatorLiveSubscription, StoreIndicator } from './types';
 // Own outstanding reads for the lifetime of one indicator subscription.
 export class IndicatorLiveCoverage {
   private controller = new AbortController();
-  private timer?: ReturnType<typeof setTimeout>;
+  private readonly retry = new CoverageRetry();
   private pending?: { start: number; end: number };
   private active?: {
     start: number;
     end: number;
     replays: Map<number, IndicatorDataPoint>;
   };
-  private delay = 500;
 
   constructor(
     private indicator: StoreIndicator,
@@ -63,7 +63,7 @@ export class IndicatorLiveCoverage {
   }
 
   private async load() {
-    if (!this.pending || this.active || this.timer) return;
+    if (!this.pending || this.active || this.retry.scheduled) return;
     const { start, end } = this.pending;
     this.pending = undefined;
     const replays = new Map<number, IndicatorDataPoint>();
@@ -93,20 +93,20 @@ export class IndicatorLiveCoverage {
         ),
       );
       this.indicator.coveredThrough = this.nextStart();
-      this.delay = 500;
+      this.retry.reset();
     } catch {
       if (!signal.aborted) {
         this.recover(start, end);
-        this.timer = setTimeout(() => {
-          this.timer = undefined;
-          void this.load();
-        }, this.delay);
-        this.delay = Math.min(this.delay * 2, 30000);
+        this.retry.schedule(() => void this.load());
       }
     } finally {
       this.active = undefined;
     }
-    if (!signal.aborted && !this.timer && this.indicator.coveredThrough != null)
+    if (
+      !signal.aborted &&
+      !this.retry.scheduled &&
+      this.indicator.coveredThrough != null
+    )
       void this.load();
   }
 
@@ -116,7 +116,7 @@ export class IndicatorLiveCoverage {
 
   stop() {
     this.controller.abort();
-    clearTimeout(this.timer);
+    this.retry.reset();
     this.indicator.coveredThrough = undefined;
   }
 }

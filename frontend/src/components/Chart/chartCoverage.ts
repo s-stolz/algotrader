@@ -1,3 +1,4 @@
+import { CoverageRetry } from '@/utils/chart/coverageRetry';
 import type { CandleUpdateMessage, ChartCandle } from '@/types/contracts';
 import { timeframeToMinutes } from '@/utils/timeframes';
 import type { ChartSessionKey } from './chartSessionIdentity';
@@ -25,8 +26,7 @@ export class ChartCoverage {
   private gaps: CoverageInterval[] = [];
   private running = false;
   private loaded = false;
-  private timer?: ReturnType<typeof setTimeout>;
-  private delay = 500;
+  private readonly retry = new CoverageRetry();
   private readonly controller = new AbortController();
   private readonly step: number;
 
@@ -64,7 +64,13 @@ export class ChartCoverage {
   }
 
   private async repair() {
-    if (!this.loaded || this.running || this.timer || !this.gaps.length) return;
+    if (
+      !this.loaded ||
+      this.running ||
+      this.retry.scheduled ||
+      !this.gaps.length
+    )
+      return;
     this.running = true;
     const { signal } = this.controller;
     try {
@@ -80,7 +86,7 @@ export class ChartCoverage {
         );
         signal.throwIfAborted();
         this.gaps.shift();
-        this.delay = 500;
+        this.retry.reset();
         this.coverage.limitIndicators(
           this.gaps.length
             ? Math.min(...this.gaps.map((item) => item.startMs))
@@ -89,11 +95,7 @@ export class ChartCoverage {
       }
     } catch {
       if (!signal.aborted) {
-        this.timer = setTimeout(() => {
-          this.timer = undefined;
-          void this.repair();
-        }, this.delay);
-        this.delay = Math.min(30000, this.delay * 2);
+        this.retry.schedule(() => void this.repair());
       }
     } finally {
       this.running = false;
@@ -102,7 +104,7 @@ export class ChartCoverage {
 
   stop() {
     this.controller.abort();
-    clearTimeout(this.timer);
+    this.retry.reset();
     this.coverage.limitIndicators(null);
   }
 }
