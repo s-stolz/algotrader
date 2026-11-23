@@ -6,8 +6,11 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any
 
+from db_accessor_client.live_candles import CandleFeed
 from db_accessor_client.market_sources import BrokerMarketResolver
 from websockets.asyncio.server import ServerConnection
+
+from app.chart_fanout import ChartFanout, IndicatorFeed
 
 if TYPE_CHECKING:
     from app.broker_client import BrokerClient
@@ -38,6 +41,7 @@ class SubscriptionManager:
         self.indicator_sub_key_by_stream_id: dict[str, str] = {}
         self.source_dependency_counts: dict[str, int] = {}
         self._subscription_lock = asyncio.Lock()
+        self.chart_channels: dict[str, ChartFanout] = {}
         self.next_client_id = 1
 
     def register_client(self, ws: ServerConnection) -> int:
@@ -66,7 +70,9 @@ class SubscriptionManager:
         self.client_indicator_bindings.pop(client_id, None)
         self.clients.pop(client_id, None)
 
-    async def subscribe_candles(self, client_id: int, market_id: int, timeframe: str):
+    async def subscribe_candles(
+        self, client_id: int, market_id: int, timeframe: str, generation: str | None = None
+    ):
         market = await self.market_resolver.resolve(market_id)
         symbol = market["symbol"].upper()
         timeframe = timeframe.upper()
@@ -74,14 +80,19 @@ class SubscriptionManager:
         async with self._subscription_lock:
             client_subs = self._client_subscriptions(client_id)
             if sub_key in client_subs:
+                if generation:
+                    self._join_chart(sub_key, client_id, market, timeframe, generation)
                 return
-            await self._increment_source_dependency(market, timeframe)
+            source_tf = self._source_timeframe(timeframe, generation is not None)
+            await self._increment_source_dependency(market, source_tf)
             count = self.subscription_counts.get(sub_key, 0)
             try:
-                if count == 0:
+                if generation:
+                    self._join_chart(sub_key, client_id, market, timeframe, generation)
+                elif count == 0 or sub_key in self.chart_channels:
                     await self.redis_consumer.start_candle_stream(symbol, timeframe)
             except Exception:
-                await self._decrement_source_dependency(market, timeframe)
+                await self._decrement_source_dependency(market, source_tf)
                 raise
             self.candle_meta_by_sub_key[sub_key] = {
                 "market_id": market_id,
@@ -98,6 +109,10 @@ class SubscriptionManager:
             client_subs = self.client_subscriptions.get(client_id, set())
             if sub_key not in client_subs:
                 return
+            source_tf = self._source_timeframe(
+                timeframe.upper(), self._uses_snapshot(sub_key, client_id)
+            )
+            self._leave_chart(sub_key, client_id)
             client_subs.remove(sub_key)
             meta = self.candle_meta_by_sub_key[sub_key]
             remaining = self.subscription_counts[sub_key] - 1
@@ -113,7 +128,7 @@ class SubscriptionManager:
                     self.redis_consumer.stop_stream(
                         self.redis_consumer.get_candle_stream_key(meta["symbol"], meta["timeframe"])
                     )
-            await self._decrement_source_dependency(meta, meta["timeframe"])
+            await self._decrement_source_dependency(meta, source_tf)
 
     async def subscribe_indicator(
         self,
@@ -124,6 +139,7 @@ class SubscriptionManager:
         indicator_id: int,
         parameters: dict | None,
         client_indicator_id: str,
+        generation: str | None = None,
     ) -> dict:
         market = await self.market_resolver.resolve(market_id)
         symbol = market["symbol"].upper()
@@ -144,6 +160,9 @@ class SubscriptionManager:
                 raise ValueError("Live indicator inputs changed; reopen the subscription")
             if sub_key in client_subs:
                 self.client_indicator_bindings[client_id][sub_key] = client_indicator_id
+                await self._join_indicator(
+                    sub_key, client_id, market, timeframe, generation, meta, client_indicator_id
+                )
                 return {
                     "stream_id": self.indicator_meta_by_sub_key[sub_key]["stream_id"],
                     "already_subscribed": True,
@@ -152,7 +171,9 @@ class SubscriptionManager:
             started = None
             try:
                 for source in sources:
-                    await self._increment_source_dependency(source, timeframe)
+                    await self._increment_source_dependency(
+                        source, self._source_timeframe(timeframe, True)
+                    )
                     acquired.append(source)
                 if meta is None:
                     started = await self.indicator_api_client.start_live_indicator_stream(
@@ -162,9 +183,6 @@ class SubscriptionManager:
                         indicator_id=indicator_id,
                         parameters=params,
                         exchange=exchange,
-                    )
-                    await self.redis_consumer.start_indicator_stream(
-                        stream_key=started["redis_stream_key"], stream_id=started["stream_id"]
                     )
                     meta = {
                         "market_id": market_id,
@@ -179,8 +197,13 @@ class SubscriptionManager:
                     }
                     self.indicator_meta_by_sub_key[sub_key] = meta
                     self.indicator_sub_key_by_stream_id[meta["stream_id"]] = sub_key
+                await self._join_indicator(
+                    sub_key, client_id, market, timeframe, generation, meta, client_indicator_id
+                )
             except Exception:
                 if started is not None:
+                    self.indicator_meta_by_sub_key.pop(sub_key, None)
+                    self.indicator_sub_key_by_stream_id.pop(started["stream_id"], None)
                     self.redis_consumer.stop_stream(started["redis_stream_key"])
                     try:
                         await self.indicator_api_client.stop_live_indicator_stream(
@@ -194,7 +217,9 @@ class SubscriptionManager:
                     except Exception:
                         logger.exception("Could not roll back indicator stream")
                 for source in reversed(acquired):
-                    await self._decrement_source_dependency(source, timeframe)
+                    await self._decrement_source_dependency(
+                        source, self._source_timeframe(timeframe, True)
+                    )
                 raise
             client_subs.add(sub_key)
             self.subscription_counts[sub_key] = self.subscription_counts.get(sub_key, 0) + 1
@@ -209,6 +234,7 @@ class SubscriptionManager:
         timeframe: str,
         indicator_id: int,
         parameters: dict | None,
+        client_indicator_id: str | None = None,
     ) -> None:
         sub_key = self._make_indicator_sub_key(
             market_id, timeframe.upper(), indicator_id, parameters or {}
@@ -217,11 +243,16 @@ class SubscriptionManager:
             client_subs = self.client_subscriptions.get(client_id, set())
             if sub_key not in client_subs:
                 return
+            self._leave_chart(sub_key, client_id, client_indicator_id)
+            if self._uses_snapshot(sub_key, client_id):
+                return
             client_subs.remove(sub_key)
             self.client_indicator_bindings[client_id].pop(sub_key, None)
             meta = self.indicator_meta_by_sub_key[sub_key]
             for source in meta["sources"]:
-                await self._decrement_source_dependency(source, meta["timeframe"])
+                await self._decrement_source_dependency(
+                    source, self._source_timeframe(meta["timeframe"], True)
+                )
             remaining = self.subscription_counts[sub_key] - 1
             if remaining:
                 self.subscription_counts[sub_key] = remaining
@@ -242,18 +273,67 @@ class SubscriptionManager:
             except Exception:
                 logger.exception("Failed to stop indicator stream %s", meta["stream_id"])
 
+    async def _join_indicator(
+        self, sub_key, client_id, market, timeframe, generation, meta, local_id
+    ):
+        if generation:
+            self._join_chart(sub_key, client_id, market, timeframe, generation, meta, local_id)
+        else:
+            await self.redis_consumer.start_indicator_stream(
+                stream_key=meta["redis_stream_key"], stream_id=meta["stream_id"]
+            )
+
+    def _join_chart(
+        self, sub_key, client_id, market, timeframe, generation, indicator=None, local_id=None
+    ):
+        identity = dict(
+            market_id=market["symbol_id"], symbol=market["symbol"].upper(), timeframe=timeframe
+        )
+        subscriber = dict(generation=generation)
+        if indicator:
+            identity.update(streamId=indicator["stream_id"], indicatorId=indicator["indicator_id"])
+            subscriber.update(clientIndicatorId=local_id)
+        channel = self.chart_channels.get(sub_key)
+        if channel is None:
+            redis = self.redis_consumer.redis
+            if redis is None:
+                raise RuntimeError("Redis is unavailable")
+            if indicator:
+                feed = IndicatorFeed(redis, self.indicator_api_client, indicator)
+            else:
+                feed = CandleFeed(redis, market, timeframe)
+            channel = ChartFanout(feed, "indicator" if indicator else "candle", identity)
+            self.chart_channels[sub_key] = channel
+        channel.join(client_id, self.clients[client_id], subscriber)
+
+    def _leave_chart(self, sub_key, client_id, local_id=None):
+        channel = self.chart_channels.get(sub_key)
+        if channel:
+            channel.leave(client_id, local_id)
+            if not channel.subscribers:
+                channel.close()
+                del self.chart_channels[sub_key]
+
+    def _uses_snapshot(self, sub_key, client_id):
+        channel = self.chart_channels.get(sub_key)
+        return channel is not None and channel.has_client(client_id)
+
     def _client_subscriptions(self, client_id: int) -> set[str]:
         subscriptions = self.client_subscriptions.get(client_id)
         if subscriptions is None:
             raise ValueError(f"Client {client_id} not found")
         return subscriptions
 
+    @staticmethod
+    def _source_timeframe(timeframe, chart_feed):
+        return "M1" if chart_feed and timeframe in {"W1", "MN1"} else timeframe
+
     async def _increment_source_dependency(self, market: dict, timeframe: str) -> None:
         symbol = market["symbol"].upper()
         expected_symbol_id = market["broker_symbol_id"]
         source_key = self._make_source_key(symbol, timeframe, expected_symbol_id)
         count = self.source_dependency_counts.get(source_key, 0)
-        if count == 0:
+        if count == 0 and timeframe != "M1":
             await self.broker_client.start_trendbar_stream(
                 symbol, timeframe, expected_symbol_id=expected_symbol_id
             )
@@ -268,6 +348,8 @@ class SubscriptionManager:
             self.source_dependency_counts[source_key] = count - 1
         elif count == 1:
             self.source_dependency_counts.pop(source_key)
+            if timeframe == "M1":
+                return
             try:
                 await self.broker_client.stop_trendbar_stream(
                     symbol, timeframe, expected_symbol_id=expected_symbol_id
@@ -297,7 +379,7 @@ class SubscriptionManager:
         if not meta:
             return
         for client_id, subscriptions in self.client_subscriptions.items():
-            if sub_key not in subscriptions:
+            if sub_key not in subscriptions or self._uses_snapshot(sub_key, client_id):
                 continue
             client_indicator_id = self.client_indicator_bindings[client_id].get(sub_key)
             ws = self.clients.get(client_id)
@@ -325,7 +407,11 @@ class SubscriptionManager:
     def _broadcast(self, sub_key: str, message: str):
         for client_id, subscriptions in self.client_subscriptions.items():
             ws = self.clients.get(client_id)
-            if sub_key in subscriptions and ws is not None:
+            if (
+                sub_key in subscriptions
+                and ws is not None
+                and not self._uses_snapshot(sub_key, client_id)
+            ):
                 asyncio.create_task(self._send(ws, message))
 
     @staticmethod

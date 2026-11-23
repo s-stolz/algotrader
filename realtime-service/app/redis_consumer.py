@@ -168,7 +168,7 @@ class RedisConsumer:
         numeric_fields = {"t", "o", "h", "l", "c", "v"}
 
         for key, value in fields.items():
-            if key == "continuity":
+            if key in {"continuity", "after", "environment", "instrument"}:
                 continue
             if key in numeric_fields:
                 if key == "t":

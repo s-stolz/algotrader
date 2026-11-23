@@ -55,9 +55,11 @@ class TrendbarStreamRegistry:
         unsubscribe_fn: TrendbarUnsubscribeFn,
         publisher: TrendbarPublisher,
         settings: Settings,
+        reset_snapshot: Callable[[AccountId, str, Timeframe], Awaitable[None]] | None = None,
     ) -> None:
         self._subscribe_fn = subscribe_fn
         self._unsubscribe_fn = unsubscribe_fn
+        self._reset_snapshot = reset_snapshot
         self._publish_candle = publisher
         self._settings = settings
         self._streams: Dict[Tuple[int, str, str], TrendbarStreamEntry] = {}
@@ -128,19 +130,14 @@ class TrendbarStreamRegistry:
                     _ = stream_entry.queue.get_nowait()
                     stream_entry.queue.put_nowait(bar)
 
-            async def on_trendbar(bar: Trendbar) -> None:
-                stream_entry = self._streams.get(key)
-                if stream_entry is None:
-                    return
-
-                await enqueue_bar(bar)
-
             try:
+                if self._reset_snapshot:
+                    await self._reset_snapshot(account_id, normalized_symbol, timeframe)
                 subscription = await self._subscribe_fn(
                     int(account_id),
                     normalized_symbol,
                     timeframe,
-                    on_trendbar,
+                    enqueue_bar,
                     expected_symbol_id,
                 )
             except BaseException:
@@ -225,7 +222,11 @@ class TrendbarStreamRegistry:
                         entry.account_id,
                         entry.symbol,
                         entry.timeframe,
-                        replace(bar, continuity=publication_continuity),
+                        replace(
+                            bar,
+                            continuity=publication_continuity,
+                            broker_symbol_id=entry.subscription.symbol_id,
+                        ),
                     )
                     entry.last_bar_at = time.time()
                     entry.error = None

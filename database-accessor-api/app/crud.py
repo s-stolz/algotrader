@@ -228,9 +228,9 @@ async def get_candles(
         # Continuous aggregate policies only materialize a rolling time window.
         # If older buckets are not materialized, fallback to direct bucketing
         # to avoid returning false empty pages during lazy-loading.
-        return await _get_bucketed_candles(session, symbol_id, timeframe, start_ms, end_ms, limit)
+        return await get_raw_buckets(session, symbol_id, timeframe, start_ms, end_ms, limit)
 
-    return await _get_bucketed_candles(session, symbol_id, timeframe, start_ms, end_ms, limit)
+    return await get_raw_buckets(session, symbol_id, timeframe, start_ms, end_ms, limit)
 
 
 def _build_time_filters(
@@ -458,7 +458,7 @@ async def _get_cagg_candles(
     return await _execute_candle_query(session, sql, params, limit)
 
 
-async def _get_bucketed_candles(
+async def get_raw_buckets(
     session,
     symbol_id: int,
     timeframe: int,

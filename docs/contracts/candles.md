@@ -110,3 +110,39 @@ it does not assert historical completeness or that ingestion is current.
 so missing aggregate retention cannot skip the prefix of a forward page. Chart
 paging passes full bucket boundaries to avoid partial first bars. No storage or
 streaming contract changes are required.
+
+## Joining a live chart
+
+The broker appends each revision to its existing Redis Stream and atomically
+updates `chart-tail:<stream-key>` with the latest revisions of two **distinct
+candle timestamps** and the new Redis ID. The hash records the instrument,
+environment and publication continuity. A fresh upstream subscription clears its
+old snapshot. A new continuity starts with one candle. Stream trimming does not
+trim the hash. Each new stream entry carries the preceding publication ID in
+`after` so readers can detect lost entries when continuing from an absolute ID.
+
+A browser supplies an opaque `generation` on candle and indicator subscriptions.
+The gateway sends a `candleSnapshot` or `indicatorSnapshot` with `generation`,
+`market_id`, `symbol`, `timeframe`, `cursor` and zero to two ascending `points`.
+Indicator frames also identify the stream and local indicator. The shared reader
+continues after that cursor. Each subscriber receives its own ordered delivery.
+A lost continuation or subscriber queue overflow triggers another snapshot.
+Clients that omit the generation retain their existing update protocol.
+
+Candle history and the live subscription start together. The browser merges
+observations by timestamp and checks the join on entry, reconnect and return
+from historical navigation. Native cold higher timeframes use stored M1 and the
+source-bound M1 tail. W1 and fixed 30-day MN1 use storage-aligned M1 buckets.
+A historical Indicator request precedes its subscription. The worker initializes
+from inputs preceding its first retained candle and processes both distinct
+candles in order. Its internal `GET /indicator-streams/{stream_id}/snapshot`
+returns the currently running worker's points and output cursor.
+
+For a disjoint M1 join, read the closed interval from raw storage first. Bounded
+`GET /candles/{symbol}?raw=true` reads bucketed M1 directly for indicator
+calculations. Forward chart pages already use this source. When a stored page
+is sparse or the timeframe aggregates multiple minutes, `POST /chart-coverage/{market_id}?start_ms=...&end_ms=...` on ingestion
+verifies closed M1 windows, at most one day each, within the market's collection
+lifetime. Bounds are minute-aligned and the end is exclusive. Completion includes
+confirmed broker delivery and persistence of every returned row. Empty broker
+intervals contribute no candles. The client rereads storage after completion.

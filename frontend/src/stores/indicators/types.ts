@@ -37,6 +37,7 @@ export interface IndicatorStoreQuery {
 }
 
 export interface IndicatorLiveSubscription {
+  generation?: string;
   market_id: number;
   symbol: string;
   timeframe: string;
@@ -49,7 +50,7 @@ export interface IndicatorLiveSubscription {
 export type IndicatorLiveSubscriptionInput = Omit<
   IndicatorLiveSubscription,
   'clientIndicatorId' | 'market_id'
->;
+> & { historyEndMs?: number | null };
 
 export interface StoreIndicator {
   ownerRunId?: string;
@@ -61,6 +62,7 @@ export interface StoreIndicator {
   data: IndicatorDataPoint[];
   lastLivePoint: IndicatorDataPoint | null;
   dataVersion: number;
+  coveredThrough?: number;
   parameters: IndicatorParameterMap;
   styles: IndicatorStyles;
   currentLimit: number;

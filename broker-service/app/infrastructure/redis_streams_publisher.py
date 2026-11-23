@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+import json
 from typing import Any, cast
 
 from app.application.interfaces import RedisPublisherPort
 from app.domain.models import Tick, Trendbar
 from app.domain.value_objects import AccountId, Timeframe
+from app.infrastructure.candle_publication import PUBLISH_CANDLE
 from app.settings import Settings
 from redis.asyncio import Redis
 
 
 class RedisStreamsPublisher(RedisPublisherPort):
-    def __init__(self, redis: Redis, settings: Settings) -> None:
+    def __init__(self, redis: Redis, settings: Settings, *, environment: str = "") -> None:
+        self._environment = environment
         self._redis = redis
         self._settings = settings
 
@@ -22,6 +25,11 @@ class RedisStreamsPublisher(RedisPublisherPort):
             "t": str(tick.t),
         }
         await self._xadd(key, fields, self._settings.tick_stream_maxlen)
+
+    async def reset_candle_snapshot(
+        self, account_id: AccountId, symbol: str, timeframe: Timeframe
+    ) -> None:
+        await self._redis.delete(f"chart-tail:candles:{account_id}:{symbol}:{timeframe.value}")
 
     async def publish_candle(
         self,
@@ -43,7 +51,24 @@ class RedisStreamsPublisher(RedisPublisherPort):
             "v": str(candle.v),
             "t": str(candle.t),
         }
-        await self._xadd(key, fields, self._settings.candle_stream_maxlen)
+        instrument = str(candle.broker_symbol_id or "")
+        payload = json.dumps(
+            {k: v for k, v in fields.items() if k != "continuity"}, separators=(",", ":")
+        )
+        fields.update(instrument=instrument, environment=self._environment)
+        await self._redis.eval(
+            PUBLISH_CANDLE,
+            2,
+            key,
+            f"chart-tail:{key}",
+            candle.continuity,
+            instrument,
+            self._environment,
+            str(candle.t),
+            payload,
+            str(self._settings.candle_stream_maxlen or 0),
+            *(part for item in fields.items() for part in item),
+        )
 
     async def publish_order_event(self, account_id: AccountId, event: dict) -> None:
         key = f"order-events:{account_id}"

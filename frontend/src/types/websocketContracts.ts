@@ -1,3 +1,4 @@
+import { isChartSnapshot, type ChartSnapshot } from './chartSnapshot';
 import {
   isHistoryEvent,
   type HistoryDownloadChanged,
@@ -16,6 +17,9 @@ import {
 } from './transportValues';
 
 export interface CandleUpdateMessage extends Candle {
+  generation?: string;
+  snapshot?: boolean;
+  snapshotStart?: boolean;
   market_id: number;
   type: 'candleUpdate';
   symbol: string;
@@ -23,6 +27,8 @@ export interface CandleUpdateMessage extends Candle {
 }
 
 export interface IndicatorUpdateMessage {
+  generation?: string;
+  snapshot?: boolean;
   market_id: number;
   type: 'indicatorUpdate';
   clientIndicatorId: string;
@@ -73,6 +79,7 @@ export type WebSocketControlMessage =
   | WebSocketErrorMessage;
 
 export type WebSocketInboundMessage =
+  | ChartSnapshot
   | HistoryDownloadChanged
   | HistoryDownloadsConnection
   | BacktestEventMessage
@@ -97,6 +104,7 @@ export function isCandleUpdateMessage(
   return (
     isRecord(value) &&
     value.type === 'candleUpdate' &&
+    (value.generation === undefined || isNonEmptyString(value.generation)) &&
     Number.isInteger(value.market_id) &&
     Number(value.market_id) > 0 &&
     isNonEmptyString(value.symbol) &&
@@ -111,6 +119,7 @@ export function isIndicatorUpdateMessage(
   return (
     isRecord(value) &&
     value.type === 'indicatorUpdate' &&
+    (value.generation === undefined || isNonEmptyString(value.generation)) &&
     Number.isInteger(value.market_id) &&
     Number(value.market_id) > 0 &&
     isNonEmptyString(value.clientIndicatorId) &&
@@ -202,6 +211,7 @@ export function isWebSocketInboundMessage(
   value: unknown,
 ): value is WebSocketInboundMessage {
   return (
+    isChartSnapshot(value) ||
     isHistoryEvent(value) ||
     isBacktestEventMessage(value) ||
     isCandleUpdateMessage(value) ||

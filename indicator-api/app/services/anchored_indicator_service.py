@@ -133,11 +133,13 @@ async def _fetch_sources(
     start_ms: int | None,
     end_ms: int | None,
     limit: int | None,
+    market_ids: dict[str, int] | None = None,
 ) -> list[pd.DataFrame]:
     frames = await asyncio.gather(
         *[
             get_candles(
                 symbol=asset,
+                **({"market_id": market_ids[asset]} if market_ids else {}),
                 timeframe=timeframe,
                 exchange=exchange,
                 start_ms=start_ms,

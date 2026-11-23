@@ -47,20 +47,27 @@ class IndicatorSourceTests(unittest.IsolatedAsyncioTestCase):
         return await self.manager.subscribe_indicator(
             client_id=client,
             market_id=1,
-            timeframe="M1",
+            timeframe="M5",
             indicator_id=5,
             parameters={},
             client_indicator_id="strength",
         )
 
-    async def test_basket_sources_shared_with_chart_and_clients_and_released_on_disconnect(self):
+    async def test_m1_chart_attaches_and_detaches_without_controlling_collection(self):
         await self.manager.subscribe_candles(self.first, 1, "M1")
+        await self.manager.unregister_client(self.first)
+        self.broker.start_trendbar_stream.assert_not_awaited()
+        self.broker.stop_trendbar_stream.assert_not_awaited()
+        self.assertFalse(self.manager.source_dependency_counts)
+
+    async def test_basket_sources_shared_with_chart_and_clients_and_released_on_disconnect(self):
+        await self.manager.subscribe_candles(self.first, 1, "M5")
         await self.subscribe(self.first)
         await self.subscribe(self.first)
         await self.subscribe(self.second)
         self.assertEqual(self.broker.start_trendbar_stream.await_count, 7)
         self.assertEqual(self.api.start_live_indicator_stream.await_count, 1)
-        self.assertEqual(self.manager.source_dependency_counts["source:10:EURUSD:M1"], 3)
+        self.assertEqual(self.manager.source_dependency_counts["source:10:EURUSD:M5"], 3)
         await self.manager.unregister_client(self.first)
         self.broker.stop_trendbar_stream.assert_not_awaited()
         await self.manager.unregister_client(self.second)
@@ -70,13 +77,13 @@ class IndicatorSourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.manager.subscription_counts)
 
     async def test_partial_source_failure_rolls_back_only_acquired_dependencies(self):
-        await self.manager.subscribe_candles(self.first, 1, "M1")
+        await self.manager.subscribe_candles(self.first, 1, "M5")
         self.broker.start_trendbar_stream.side_effect = [None, RuntimeError("source failed")]
         with self.assertRaisesRegex(RuntimeError, "source failed"):
             await self.subscribe(self.second)
-        self.assertEqual(self.manager.source_dependency_counts, {"source:10:EURUSD:M1": 1})
+        self.assertEqual(self.manager.source_dependency_counts, {"source:10:EURUSD:M5": 1})
         self.broker.stop_trendbar_stream.assert_awaited_once_with(
-            "USDJPY", "M1", expected_symbol_id=11
+            "USDJPY", "M5", expected_symbol_id=11
         )
         self.api.start_live_indicator_stream.assert_not_awaited()
         self.assertFalse(self.manager.client_subscriptions[self.second])
@@ -102,11 +109,11 @@ class IndicatorSourceTests(unittest.IsolatedAsyncioTestCase):
         self.api.get_indicator_metadata.return_value = {"inputs": [], "supports_live": True}
         await self.subscribe(self.first)
         self.broker.start_trendbar_stream.assert_awaited_once_with(
-            "EURUSD", "M1", expected_symbol_id=10
+            "EURUSD", "M5", expected_symbol_id=10
         )
         await self.manager.unregister_client(self.first)
         self.broker.stop_trendbar_stream.assert_awaited_once_with(
-            "EURUSD", "M1", expected_symbol_id=10
+            "EURUSD", "M5", expected_symbol_id=10
         )
 
     async def test_concurrent_subscribers_share_one_basket_session(self):
@@ -154,7 +161,7 @@ class IndicatorSourceTests(unittest.IsolatedAsyncioTestCase):
     async def test_custom_market_rejected_before_broker_or_indicator_dependencies(self):
         self.resolver.resolve.side_effect = ValueError("Custom markets do not support broker data")
         with self.assertRaisesRegex(ValueError, "Custom"):
-            await self.manager.subscribe_candles(self.first, 1, "M1")
+            await self.manager.subscribe_candles(self.first, 1, "M5")
         with self.assertRaisesRegex(ValueError, "Custom"):
             await self.subscribe(self.first)
         self.broker.start_trendbar_stream.assert_not_awaited()
@@ -182,10 +189,10 @@ class IndicatorSourceTests(unittest.IsolatedAsyncioTestCase):
             {"symbol_id": 1, "broker_symbol_id": 10, "symbol": "EURUSD", "exchange": "BROKER"},
             ValueError("Custom markets do not support broker data"),
         ]
-        await self.manager.subscribe_candles(self.first, 1, "M1")
+        await self.manager.subscribe_candles(self.first, 1, "M5")
         with self.assertRaises(ValueError):
-            await self.manager.subscribe_candles(self.second, 2, "M1")
-        self.manager.broadcast_candle("EURUSD", "M1", {"timestamp_ms": 60000, "close": 1.2})
+            await self.manager.subscribe_candles(self.second, 2, "M5")
+        self.manager.broadcast_candle("EURUSD", "M5", {"timestamp_ms": 60000, "close": 1.2})
         await asyncio.sleep(0)
         self.assertEqual(json.loads(first.send.call_args.args[0])["market_id"], 1)
         second.send.assert_not_awaited()
@@ -194,19 +201,19 @@ class IndicatorSourceTests(unittest.IsolatedAsyncioTestCase):
         import asyncio
 
         await asyncio.gather(
-            self.manager.subscribe_candles(self.first, 1, "M1"),
-            self.manager.subscribe_candles(self.second, 1, "M1"),
+            self.manager.subscribe_candles(self.first, 1, "M5"),
+            self.manager.subscribe_candles(self.second, 1, "M5"),
         )
         self.broker.start_trendbar_stream.assert_awaited_once_with(
-            "EURUSD", "M1", expected_symbol_id=10
+            "EURUSD", "M5", expected_symbol_id=10
         )
-        self.consumer.start_candle_stream.assert_awaited_once_with("EURUSD", "M1")
+        self.consumer.start_candle_stream.assert_awaited_once_with("EURUSD", "M5")
         await self.manager.unregister_client(self.first)
         self.consumer.stop_stream.assert_not_called()
         await self.manager.unregister_client(self.second)
         self.consumer.stop_stream.assert_called_once()
         self.broker.stop_trendbar_stream.assert_awaited_once_with(
-            "EURUSD", "M1", expected_symbol_id=10
+            "EURUSD", "M5", expected_symbol_id=10
         )
 
     async def test_each_basket_source_acquires_its_frozen_broker_id(self):
@@ -239,7 +246,7 @@ class IndicatorSourceTests(unittest.IsolatedAsyncioTestCase):
     async def test_disconnect_uses_captured_identity_after_market_or_broker_becomes_unavailable(
         self,
     ):
-        await self.manager.subscribe_candles(self.first, 1, "M1")
+        await self.manager.subscribe_candles(self.first, 1, "M5")
         await self.subscribe(self.first)
         lookups = self.resolver.resolve.await_count
         dependencies = self.resolver.dependencies.await_count

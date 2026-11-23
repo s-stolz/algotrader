@@ -157,6 +157,35 @@ export class WebSocketService {
         case 'backtestHealth':
           this.emit('backtestHealth', message);
           return;
+        case 'candleSnapshot':
+          for (const point of message.points) {
+            this.emit('candleUpdate', {
+              ...point,
+              type: 'candleUpdate',
+              generation: message.generation,
+              market_id: message.market_id,
+              timeframe: message.timeframe,
+              symbol: message.symbol,
+              snapshot: true,
+              snapshotStart: point === message.points[0],
+            });
+          }
+          return;
+        case 'indicatorSnapshot':
+          for (const point of message.points) {
+            this.emit('indicatorUpdate', {
+              ...point,
+              type: 'indicatorUpdate',
+              generation: message.generation,
+              market_id: message.market_id,
+              timeframe: message.timeframe,
+              symbol: message.symbol,
+              clientIndicatorId: message.clientIndicatorId,
+              streamId: message.streamId,
+              snapshot: true,
+            });
+          }
+          return;
         case 'candleUpdate':
           this.emit('candleUpdate', message);
           return;

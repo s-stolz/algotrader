@@ -161,3 +161,5 @@ changed identity returns 409 without falling back to a newly created namesake.
 CSV uploads bind the Custom Market ID verified at acceptance to the same write
 path. Legacy omitted-ID calls retain name resolution, while ingestion always
 supplies its runtime state's stable ID.
+
+Bounded chart Indicator reads can select raw M1 bucketing after recovery writes, including intervals inside aggregate retention. See the [chart handoff contract](../docs/contracts/candles.md#joining-a-live-chart).

@@ -59,6 +59,53 @@ describe('WebSocket service', () => {
     vi.unstubAllGlobals();
   });
 
+  it('delivers both SMA snapshot timestamps before the next revision', async () => {
+    const { wsService } = await loadService();
+    const point = vi.fn();
+    wsService.on('indicatorUpdate', point);
+    wsService.connect('ws://example.test');
+    const [socket] = mockSockets;
+    socket.open();
+    const identity = {
+      market_id: 1,
+      generation: 'join',
+      timeframe: 'M1',
+      symbol: 'BTCUSD',
+      clientIndicatorId: 'local',
+      streamId: 'sma',
+    };
+    const previous = { timestamp_ms: 60000, values: { sma: 59823.38 } };
+    const current = { timestamp_ms: 120000, values: { sma: 59809.17 } };
+    socket.receive(
+      JSON.stringify({
+        ...identity,
+        type: 'indicatorSnapshot',
+        cursor: '8-0',
+        points: [previous, current],
+      }),
+    );
+    socket.receive(
+      JSON.stringify({
+        ...identity,
+        type: 'indicatorUpdate',
+        ...current,
+        values: { sma: 59810 },
+      }),
+    );
+    expect(
+      point.mock.calls.map(([message]) => [
+        message.timestamp_ms,
+        message.values.sma,
+        message.generation,
+      ]),
+    ).toEqual([
+      [60000, 59823.38, 'join'],
+      [120000, 59809.17, 'join'],
+      [120000, 59810, 'join'],
+    ]);
+    wsService.close();
+  });
+
   it('restores valid stages without regressions or lifecycle refreshes', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { wsService } = await loadService();

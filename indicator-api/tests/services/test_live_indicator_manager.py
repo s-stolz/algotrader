@@ -64,7 +64,13 @@ class LiveCandleCompatibilityTests(unittest.IsolatedAsyncioTestCase):
         async def read(*args, **kwargs):
             return await queue.get()
 
-        redis = Mock(xread=AsyncMock(side_effect=read), xadd=AsyncMock(), close=AsyncMock())
+        redis = Mock(
+            xrevrange=AsyncMock(return_value=[]),
+            hgetall=AsyncMock(return_value={}),
+            xread=AsyncMock(side_effect=read),
+            xadd=AsyncMock(),
+            close=AsyncMock(),
+        )
         manager = LiveIndicatorManager(cache, live_market_resolver())
         manager._redis = redis
         request = LiveIndicatorStreamRequest(
@@ -98,7 +104,7 @@ class LiveCandleCompatibilityTests(unittest.IsolatedAsyncioTestCase):
             )
             for call in redis.xadd.call_args_list:
                 self.assertEqual(call.args[0], started.redis_stream_key)
-                self.assertEqual(set(call.args[1]), {"t", "s", "i", "d"})
+                self.assertEqual(set(call.args[1]), {"t", "s", "i", "d", "after"})
         finally:
             await manager.shutdown()
 

@@ -101,7 +101,12 @@ it('corrects duplicates while preserving old history and fresh samples', async (
   history.data.indicator_data[2] = { ...point(240_000, 4), signal: 12 };
   pending.resolve(history);
   await recovery;
-  expect(requestIndicator).toHaveBeenCalledWith(1, query, { parameters: {} });
+  expect(requestIndicator).toHaveBeenCalledWith(
+    1,
+    query,
+    { parameters: {} },
+    expect.any(AbortSignal),
+  );
   expect(store.getById(id)!.data).toEqual([
     point(0),
     point(60_000, 8),

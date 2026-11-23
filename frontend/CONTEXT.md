@@ -46,14 +46,11 @@ Source binding, history requests, and delivery recovery follow the
   Keep session sequencing there. Related state and rendering live in
   `src/stores/candlesticksStore.ts`, `src/stores/indicatorsStore.ts`, and
   `src/utils/chart/ChartManager.ts`.
-- `chartRecovery.ts` owns browser reconnect recovery within each Chart session.
-  Freeze the last Candle timestamp on disconnect; fetch that timestamp inclusively
-  through reconnect time, without the latest-batch limit. Merge Candles and
-  Indicators in one silent recovery pass, with fresh live values taking precedence.
-  Preserve loaded history; viewport movement follows the chart library's normal
-  data updates, without explicit scrolling or restoration during recovery.
-  Failed requests retain the anchor for the next reconnect; there are no timed
-  retries or database-completeness guarantees.
+- Broker chart sessions start history and their generation-tagged live subscription
+  together. `chartCoverage.ts` compares candle timestamps at the join and repairs
+  disjoint intervals through raw storage and ingestion. Indicators retain new
+  values while their plotted lines stop at the unresolved boundary. Repairs
+  preserve the viewport and retry until completion or session cancellation.
   Indicator recovery lives in `stores/indicators/recovery.ts`; it includes run-owned
   indicators and guards session, removal, and calculation-generation changes.
   `stores/indicators/pendingRequests.ts` orders recovery after pending initial or
@@ -67,8 +64,8 @@ Source binding, history requests, and delivery recovery follow the
   No automatic catch-up stream runs. Historical windows ignore live candle and
   indicator messages, retaining only the latest three Candle timestamps. Pause live
   indicator subscriptions while historical; resume them only upon reaching the present. At the
-  present, replay that bounded tail and recover Candles and Indicators inclusively
-  from the final loaded bar so slow indicator requests cannot lose closed bars. `chartSession.ts` owns cancellation; `trade-navigation/latestChart.ts`
+  present, replay that bounded tail and repair any interval between it and the
+  final stored bar. `chartSession.ts` owns cancellation; `trade-navigation/latestChart.ts`
   clears the historical window and reuses the normal latest-500 snapshot and live
   workflow for return-to-live only when the present is not loaded. Already-live
   windows retain data and zoom; the action only scrolls if the latest bar is offscreen.

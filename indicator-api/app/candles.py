@@ -5,8 +5,9 @@ import pandas as pd
 from algotrader_logger import get_logger
 from db_accessor_client import (
     AsyncDatabaseAccessorClient,
-    DatabaseAccessorClientError,
+    timeframe_to_minutes,
 )
+from db_accessor_client.live_candles import bucket_start
 
 log = get_logger(__name__)
 
@@ -21,6 +22,7 @@ async def get_candles(
     limit: int | None,
     exchange: str | None = None,
     concurrency: int = 10,
+    market_id: int | None = None,
 ) -> pd.DataFrame:
     """Fetch candles for one or many symbols.
 
@@ -30,22 +32,26 @@ async def get_candles(
     Concurrency controls the number of parallel requests when fetching multiple symbols.
     """
 
+    step = timeframe_to_minutes(timeframe) * 60000
+    raw = (
+        start_ms is not None
+        and end_ms is not None
+        and bucket_start(start_ms, step) == start_ms
+        and bucket_start(end_ms, step) == end_ms
+    )
     # Single symbol path
     if isinstance(symbol, str):
-        try:
-            async with AsyncDatabaseAccessorClient() as client:
-                data = await client.get_candles(
-                    symbol=symbol,
-                    timeframe=timeframe,
-                    exchange=exchange,
-                    start_ms=start_ms,
-                    end_ms=end_ms,
-                    limit=limit,
-                )
-            return data
-        except DatabaseAccessorClientError as e:
-            log.error(f"Error in get_candles for symbol {symbol}: {e}")
-            return pd.DataFrame()
+        async with AsyncDatabaseAccessorClient() as client:
+            return await client.get_candles(
+                symbol=symbol,
+                timeframe=timeframe,
+                exchange=exchange,
+                market_id=market_id,
+                start_ms=start_ms,
+                end_ms=end_ms,
+                limit=limit,
+                raw=raw,
+            )
 
     # Multiple symbols path
     semaphore = asyncio.Semaphore(concurrency)
@@ -54,19 +60,16 @@ async def get_candles(
         client: AsyncDatabaseAccessorClient, symbol: str
     ) -> tuple[str, pd.DataFrame]:
         async with semaphore:
-            try:
-                data = await client.get_candles(
-                    symbol=symbol,
-                    timeframe=timeframe,
-                    exchange=exchange,
-                    start_ms=start_ms,
-                    end_ms=end_ms,
-                    limit=limit,
-                )
-                return symbol, data
-            except DatabaseAccessorClientError as e:
-                log.error(f"Error in get_candles for symbol {symbol}: {e}")
-                return symbol, pd.DataFrame()
+            data = await client.get_candles(
+                symbol=symbol,
+                timeframe=timeframe,
+                exchange=exchange,
+                start_ms=start_ms,
+                end_ms=end_ms,
+                limit=limit,
+                raw=raw,
+            )
+            return symbol, data
 
     all_dataframes = []
     async with AsyncDatabaseAccessorClient() as client:

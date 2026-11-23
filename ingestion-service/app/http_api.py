@@ -34,6 +34,15 @@ async def source_error(request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse(status_code=400, content={"detail": str(exc)})
 
 
+def register_chart_coverage(app: FastAPI, service: IngestionService) -> None:
+    @app.post("/chart-coverage/{market_id}")
+    async def chart_coverage(market_id: int, start_ms: int, end_ms: int):
+        if not service.ready.is_set():
+            raise HTTPException(503, "Ingestion is starting")
+        await service.verify_chart_interval(market_id, start_ms, end_ms)
+        return {"start_ms": start_ms, "end_ms": end_ms}
+
+
 def create_app(service: IngestionService) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -58,6 +67,8 @@ def create_app(service: IngestionService) -> FastAPI:
     async def health():
         ready = service.ready.is_set() and not service._shutdown
         return JSONResponse(status_code=200 if ready else 503, content={"ready": ready})
+
+    register_chart_coverage(app, service)
 
     @app.post("/history-downloads", status_code=201)
     async def create(request: HistoryRequest):

@@ -178,8 +178,9 @@ any old open Candle. Historical retrieval recovers broker-available closed data.
 If storage is unavailable, the cursor stays put and retries. This deliberately
 keeps an old producer from silently bypassing protection. Realtime service and
 Indicator consumers accept legacy and enriched rows; publication continuity is
-not exposed as a Candle/Indicator value. Realtime delivery and rolling
-single-symbol Indicators ignore it. Daily basket Indicators use session changes
+not exposed as a Candle/Indicator value. Cursor-based chart readers and rolling
+Indicators refresh their source snapshot when the publication chain changes. See
+the [chart handoff](candles.md#joining-a-live-chart). Daily basket Indicators use session changes
 and Redis interruptions to request fresh storage history and rebuild cumulative
 state. Recovery remains pending through the interrupted forming Candle's close;
 missing inputs silently pause output until storage supplies them. Ingestion owns

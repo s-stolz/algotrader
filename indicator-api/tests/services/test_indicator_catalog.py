@@ -85,7 +85,12 @@ class SingleRegistrationTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(float(np.asarray(result.tensor.data).reshape(-1)[-1]), 2.0)
             manager = LiveIndicatorManager(cache, live_market_resolver("TEST"))
-            manager._redis = Mock(xread=AsyncMock(return_value=[]), close=AsyncMock())
+            manager._redis = Mock(
+                xrevrange=AsyncMock(return_value=[]),
+                hgetall=AsyncMock(return_value={}),
+                xread=AsyncMock(return_value=[]),
+                close=AsyncMock(),
+            )
             try:
                 started = await manager.start_stream(request)
                 self.assertIsNotNone(started)

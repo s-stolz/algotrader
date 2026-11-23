@@ -468,6 +468,7 @@ async def read_aggregated_candles_by_symbol(
     end_ms: Optional[int] = Query(None, description="End timestamp in epoch ms (UTC)"),
     limit: Optional[int] = Query(None),
     from_start: bool = Query(False),
+    raw: bool = Query(False, description="Bucket raw M1 rows for bounded historical reads"),
     db: AsyncSession = Depends(get_db),
 ):
     await market_cache.ensure_market_cache(db)
@@ -496,6 +497,13 @@ async def read_aggregated_candles_by_symbol(
         if start_ms >= end_ms:
             raise HTTPException(status_code=422, detail="start_ms must precede end_ms")
         return await forward_candles(
+            db, symbol_id, timeframe_to_minutes(timeframe), start_ms, end_ms, limit
+        )
+
+    if raw is True and timeframe != "M1":
+        if not isinstance(start_ms, int) or not isinstance(end_ms, int) or start_ms >= end_ms:
+            raise HTTPException(status_code=422, detail="Raw buckets require bounded history")
+        return await crud.get_raw_buckets(
             db, symbol_id, timeframe_to_minutes(timeframe), start_ms, end_ms, limit
         )
 

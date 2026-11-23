@@ -97,3 +97,5 @@ changes; daily basket indicators rebuild their cumulative state after a change.
 
 For compatibility, recovery scope and upgrade order, read
 [live publication continuity](../docs/contracts/recovery.md#live-publication-continuity).
+
+Live workers capture a source cursor before warmup. They process both retained candles and expose a worker-scoped snapshot of the last two output points. See the [chart handoff contract](../docs/contracts/candles.md#joining-a-live-chart).

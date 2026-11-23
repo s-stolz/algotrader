@@ -134,11 +134,18 @@ describe('ChartArea sessions', () => {
     });
     expect(chartAreaMocks.wsOn).toHaveBeenCalledWith('candleUpdate', handler);
     expect(chartAreaMocks.wsOff).toHaveBeenCalledWith('candleUpdate', handler);
+    expect(fetchCandles).toHaveBeenCalledWith(
+      'EURUSD',
+      'M5',
+      {
+        marketId: 1,
+        limit: 500,
+        exchange: 'FX',
+      },
+      undefined,
+    );
     expect(fetchCandles).toHaveBeenCalledWith('EURUSD', 'M5', {
-      limit: 500,
-      exchange: 'FX',
-    });
-    expect(fetchCandles).toHaveBeenCalledWith('EURUSD', 'M5', {
+      marketId: 1,
       endMs: 300_000,
       limit: 500,
       exchange: 'FX',

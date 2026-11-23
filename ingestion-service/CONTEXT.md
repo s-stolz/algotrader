@@ -111,3 +111,5 @@ for notification (or their deleted job returns 404). Uncertain command receipts
 also request a global resnapshot, even when cancelling queued work leaves no
 active worker to emit its final revision. The browser reads after
 change hints and WebSocket reconnect; closing it never cancels work.
+
+The chart coverage endpoint verifies bounded closed M1 intervals through the existing historical writer and shares identical in-flight requests. See the [chart handoff contract](../docs/contracts/candles.md#joining-a-live-chart).

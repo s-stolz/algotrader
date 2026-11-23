@@ -49,7 +49,13 @@ class LiveHistoryNavigationTests(unittest.IsolatedAsyncioTestCase):
         async def read(*args, **kwargs):
             return await queue.get()
 
-        redis = Mock(xread=AsyncMock(side_effect=read), xadd=AsyncMock(), close=AsyncMock())
+        redis = Mock(
+            xrevrange=AsyncMock(return_value=[]),
+            hgetall=AsyncMock(return_value={}),
+            xread=AsyncMock(side_effect=read),
+            xadd=AsyncMock(),
+            close=AsyncMock(),
+        )
         manager = LiveIndicatorManager(cache, live_market_resolver("BTCUSD"))
         manager._redis = redis
         try:

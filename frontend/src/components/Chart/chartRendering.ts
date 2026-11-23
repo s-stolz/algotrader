@@ -146,7 +146,19 @@ export function createChartRendering({
         deferred.points.set(point.timestamp_ms, point);
         return;
       }
-      state.pendingIndicatorMessages.set(message.clientIndicatorId, message);
+      const key = JSON.stringify([
+        message.clientIndicatorId,
+        message.generation,
+        message.timestamp_ms,
+        message.replay,
+      ]);
+      const previous = state.pendingIndicatorMessages.get(key);
+      state.pendingIndicatorMessages.set(
+        key,
+        previous
+          ? { ...message, values: { ...previous.values, ...message.values } }
+          : message,
+      );
       scheduleIndicatorFlush();
     };
     wsService.on('indicatorUpdate', state.indicatorMessageHandler);
@@ -235,10 +247,8 @@ export function createChartRendering({
   function flushIndicatorUpdates(): void {
     if (state.pendingIndicatorMessages.size === 0) return;
 
-    for (const [
-      indicatorId,
-      message,
-    ] of state.pendingIndicatorMessages.entries()) {
+    for (const message of state.pendingIndicatorMessages.values()) {
+      const indicatorId = message.clientIndicatorId;
       const point = indicatorsStore.handleLiveUpdate(message);
       if (!point || !state.isReady) continue;
       infrastructure.indicatorManager.updateIndicatorSeriesPoint(

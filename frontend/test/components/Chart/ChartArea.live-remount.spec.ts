@@ -76,8 +76,11 @@ it('restores live Bollinger delivery when the chart remounts with retained store
           timestamp_ms: timestamp,
           values: { lower: 1.1, mid: 1.6, upper: 2.1 },
         });
-      for (const callback of frames.splice(0)) callback(0);
-      expect(renderer).toHaveBeenLastCalledWith(id, {
+    }
+    for (const callback of frames.splice(0)) callback(0);
+    expect(renderer).toHaveBeenCalledTimes(2);
+    for (const timestamp of [360_000, 420_000]) {
+      expect(renderer).toHaveBeenCalledWith(id, {
         timestamp_ms: timestamp,
         lower: 1.1,
         mid: 1.6,

@@ -81,6 +81,7 @@ export class IndicatorManager {
         outputKey,
         outputInfo.type,
         style,
+        indicator.coveredThrough,
       );
 
       const seriesOptions: ChartSeriesOptions = {
@@ -128,10 +129,16 @@ export class IndicatorManager {
     outputKey: string,
     outputType?: string,
     style?: JsonObject,
+    coveredThrough = Infinity,
   ): ChartValuePoint[] {
     const points: ChartValuePoint[] = [];
 
+    const limit = Math.min(
+      coveredThrough,
+      this.indicatorsStore.chartCoveredThrough ?? Infinity,
+    );
     for (const item of data) {
+      if (item.timestamp_ms > limit) continue;
       const time = Math.floor(Number(item.timestamp_ms) / 1000);
       const value = item[outputKey];
 
@@ -214,6 +221,7 @@ export class IndicatorManager {
         outputKey,
         info.outputs[outputKey]?.type,
         resolveIndicatorPlotStyle(indicator, outputKey),
+        indicator.coveredThrough,
       );
       this.chartManager.setSeriesData(seriesKey, transformed);
     }
@@ -224,7 +232,15 @@ export class IndicatorManager {
     point: IndicatorDataPoint | null,
   ): void {
     const indicator = this.indicatorsStore.getById(id);
-    if (!indicator || !point) {
+    if (
+      !indicator ||
+      !point ||
+      point.timestamp_ms >
+        Math.min(
+          this.indicatorsStore.chartCoveredThrough ?? Infinity,
+          indicator.coveredThrough ?? Infinity,
+        )
+    ) {
       return;
     }
 

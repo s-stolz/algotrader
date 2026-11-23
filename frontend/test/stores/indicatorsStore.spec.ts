@@ -118,6 +118,7 @@ describe('indicators store', () => {
         hasExpandedHistory: false,
       });
       expect(wsService.send).toHaveBeenCalledWith('subscribeIndicator', {
+        generation: expect.any(String),
         market_id: 1,
         symbol: 'EURUSD',
         timeframe: 'M5',
@@ -127,6 +128,7 @@ describe('indicators store', () => {
         clientIndicatorId: localId,
       });
       expect(store.liveSubscriptions.get(localId!)).toEqual({
+        generation: expect.any(String),
         market_id: 1,
         symbol: 'EURUSD',
         timeframe: 'M5',
@@ -470,6 +472,7 @@ describe('indicators store', () => {
     });
 
     expect(store.liveSubscriptions.get('client-1')).toEqual({
+      generation: expect.any(String),
       market_id: 1,
       symbol: 'EURUSD',
       timeframe: 'H1',
@@ -479,6 +482,7 @@ describe('indicators store', () => {
       clientIndicatorId: 'client-1',
     });
     expect(wsService.send).toHaveBeenCalledWith('subscribeIndicator', {
+      generation: expect.any(String),
       market_id: 1,
       symbol: 'EURUSD',
       timeframe: 'H1',
@@ -492,6 +496,7 @@ describe('indicators store', () => {
 
     expect(store.liveSubscriptions.has('client-1')).toBe(false);
     expect(wsService.send).toHaveBeenCalledWith('unsubscribeIndicator', {
+      generation: expect.any(String),
       market_id: 1,
       symbol: 'EURUSD',
       timeframe: 'H1',

@@ -131,6 +131,7 @@ class CandleCache:
         symbol: str,
         timeframe: str,
         bars: int,
+        before_ms: int | None = None,
     ) -> pd.DataFrame | None:
         self._evict_expired()
         key = self._cache_key(exchange=exchange, symbol=symbol, timeframe=timeframe)
@@ -147,6 +148,15 @@ class CandleCache:
             return None
 
         self._store.move_to_end(key)
+        if before_ms is not None:
+            df = df.loc[df.index < pd.Timestamp(before_ms, unit="ms", tz="UTC")]
+            # An older chart page cannot seed a join after intervening storage writes.
+            if (
+                df.empty
+                or before_ms - int(pd.Timestamp(df.index[-1]).value // 1_000_000)
+                > timeframe_to_minutes(timeframe) * 60_000
+            ):
+                return None
         return df.tail(bars).copy()
 
     def _evict_expired(self) -> None:

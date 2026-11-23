@@ -225,6 +225,7 @@ describe('Indicator configuration and request lifecycle', () => {
     expect(store.liveSubscriptions.size).toBe(0);
     expect(store.paneCount).toBe(1);
     expect(wsService.send).toHaveBeenCalledWith('unsubscribeIndicator', {
+      generation: expect.any(String),
       market_id: 1,
       symbol: 'EURUSD',
       timeframe: 'M1',

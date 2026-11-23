@@ -16,6 +16,15 @@ ProtoOASpotEvent = getattr(OpenApiMessages_pb2, "ProtoOASpotEvent")
 ProtoOATrendbar = getattr(OpenApiModelMessages_pb2, "ProtoOATrendbar")
 
 
+def publication_redis(side_effect=None):
+    writes = AsyncMock(side_effect=side_effect)
+
+    async def evaluate(script, count, key, tail, *args):
+        return await writes(key, dict(zip(args[6::2], args[7::2], strict=True)))
+
+    return Mock(eval=AsyncMock(side_effect=evaluate), xadd=writes)
+
+
 class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.clients = []
@@ -85,7 +94,7 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
                 await release.wait()
             delivered.append((key, fields))
 
-        redis = Mock(xadd=AsyncMock(side_effect=publish))
+        redis = publication_redis(publish)
         await self.registry(client, redis)
         await client._emit_trendbars(self.event(1))
         await entered.wait()
@@ -101,7 +110,7 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(sessions[1], sessions[2])
         self.assertEqual([fields["t"] for _, fields in delivered], ["60000", "120000", "180000"])
         restarted = self.client()
-        restarted_redis = Mock(xadd=AsyncMock())
+        restarted_redis = publication_redis()
         await self.registry(restarted, restarted_redis)
         await restarted._emit_trendbars(self.event(4))
         async with asyncio.timeout(1):
@@ -114,7 +123,7 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stale_event_waiting_for_handlers_is_discarded_after_disconnect(self):
         client = self.client()
-        redis = Mock(xadd=AsyncMock())
+        redis = publication_redis()
         await self.registry(client, redis)
         async with client._trendbar_lock:
             old = asyncio.create_task(client._emit_trendbars(self.event(1)))
@@ -134,7 +143,7 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
         common_messages = import_module("ctrader_open_api.messages.OpenApiCommonMessages_pb2")
         client = self.client()
         client._loop = asyncio.get_running_loop()
-        redis = Mock(xadd=AsyncMock())
+        redis = publication_redis()
         await self.registry(client, redis)
         await client._emit_trendbars(self.event(1))
         async with client._trendbar_lock:
@@ -200,7 +209,7 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
         client._subscribe_live_trendbar = AsyncMock(
             side_effect=[RuntimeError("temporary rejection"), None]
         )
-        redis = Mock(xadd=AsyncMock())
+        redis = publication_redis()
         publisher = RedisStreamsPublisher(redis, Settings())
         registry = TrendbarStreamRegistry(
             client.register_trendbar_handler,
@@ -229,7 +238,7 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
         client = self.client(real_subscriptions=True)
         client._loop = asyncio.get_running_loop()
         client._app_authenticated.set()
-        redis = Mock(xadd=AsyncMock())
+        redis = publication_redis()
         publisher = RedisStreamsPublisher(redis, Settings())
         registry = TrendbarStreamRegistry(
             client.register_trendbar_handler,
@@ -298,7 +307,7 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
                 subscribed = set()
                 failing = False
                 real_sleep = asyncio.sleep
-                redis = Mock(xadd=AsyncMock())
+                redis = publication_redis()
 
                 def wrap(message):
                     return getattr(common_messages, "ProtoMessage")(
@@ -379,7 +388,7 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
                     await registry.shutdown()
 
     async def test_direct_live_publication_without_identity_fails_closed(self):
-        redis = Mock(xadd=AsyncMock())
+        redis = publication_redis()
         publisher = RedisStreamsPublisher(redis, Settings())
         bar = Trendbar(*(Decimal("1") for _ in range(4)), v=1, t=60000)
         with self.assertRaises(ValueError):
@@ -397,7 +406,7 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
                 await release.wait()
             delivered.append(fields)
 
-        await self.registry(client, Mock(xadd=AsyncMock(side_effect=publish)), queue_size=1)
+        await self.registry(client, publication_redis(publish), queue_size=1)
         await client._emit_trendbars(self.event(1))
         await entered.wait()
         # Independent event tasks overflow twice while the first XADD is active.
@@ -431,7 +440,7 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
                 raise OSError("Redis unavailable")
             delivered.append(fields)
 
-        await self.registry(client, Mock(xadd=AsyncMock(side_effect=publish)))
+        await self.registry(client, publication_redis(publish))
         await client._emit_trendbars(self.event(1))
         async with asyncio.timeout(1):
             while not delivered:

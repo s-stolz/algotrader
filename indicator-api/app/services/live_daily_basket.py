@@ -11,12 +11,14 @@ import numpy as np
 import pandas as pd
 from algotrader_logger import get_logger
 from db_accessor_client import timeframe_to_minutes
+from db_accessor_client.live_candles import CandleFeed
 from indicator_engine import ParamGrid
 from indicator_engine.adapters.history import prepare_daily_inputs
 from indicator_engine.core.history import UTC_DAY_MS
 from indicator_engine.core.tensor import Tensor
 
 from app import BATCH_ENGINE, ENGINE_REGISTRY
+from app.services.indicator_publication import IndicatorPublication
 from app.services.live_daily_history import load_daily_snapshot
 
 if TYPE_CHECKING:
@@ -38,6 +40,8 @@ class LiveDailyBasket:
 
     def __init__(self, spec: LiveStreamSpec):
         self.spec = spec
+        self.publication = IndicatorPublication()
+        self.sources: dict[str, CandleFeed] = {}
         self.indicator = ENGINE_REGISTRY.get(spec.engine_id)
         self.assets = list(self.indicator.spec.required_assets or [spec.symbol])
         self.interval = timeframe_to_minutes(spec.timeframe) * 60_000
@@ -63,7 +67,23 @@ class LiveDailyBasket:
         self.published: dict[int, dict[str, float]] = {}
         self.has_baseline = False
 
-    async def initialize(self, redis: Redis) -> None:
+    async def initialize(self, redis: Redis, markets: list[dict] | None = None) -> None:
+        if markets:
+            for market in markets:
+                feed = CandleFeed(redis, market, self.spec.timeframe)
+                self.sources[feed.key] = feed
+                batch = await feed.snapshot()
+                self.cursors[feed.key] = batch.cursor
+                for bar in batch.candles:
+                    self.ingest(
+                        market["symbol"].upper(),
+                        {
+                            "t": bar["timestamp_ms"],
+                            "c": bar["close"],
+                            "continuity": batch.continuity,
+                        },
+                    )
+            return
         for stream, asset in self.streams.items():
             tail: Any = await redis.xrevrange(stream, count=1)
             self.cursors[stream] = tail[0][0] if tail else "0-0"
@@ -157,11 +177,9 @@ class LiveDailyBasket:
         self.needs_rebuild = True
         self.state = None
 
-    def _has_current_basket_and_predecessors(self, timestamp: int) -> bool:
+    def _has_predecessors(self, timestamp: int) -> bool:
         day = timestamp // UTC_DAY_MS * UTC_DAY_MS
         for asset, history in zip(self.assets, self.history, strict=True):
-            if timestamp not in self.live[asset]:
-                return False
             expected = self.predecessor_times.get(asset)
             times = history.index.to_numpy(dtype="int64")
             prior = times[times < day]
@@ -174,7 +192,21 @@ class LiveDailyBasket:
             return
         self.next_recovery = time.monotonic() + 5.0
         snapshot = await load_daily_snapshot(
-            self.spec, self.assets, self.day, self.target, self.interval
+            self.spec,
+            self.assets,
+            self.day,
+            self.target,
+            self.interval,
+            **(
+                {
+                    "bound_markets": {
+                        feed.market["symbol"].upper(): feed.market["symbol_id"]
+                        for feed in self.sources.values()
+                    }
+                }
+                if self.sources
+                else {}
+            ),
         )
         if snapshot is None:
             self.needs_history = True
@@ -215,7 +247,8 @@ class LiveDailyBasket:
     def calculate(self) -> list[tuple[int, dict[str, float], bool]]:
         if self.target is None or not self.history or self.awaiting_snapshot:
             return []
-        if not self._has_current_basket_and_predecessors(self.target):
+        current_ready = all(self.target in self.live[a] for a in self.assets)
+        if not self._has_predecessors(self.target) or (not current_ready and not self.sources):
             self.needs_history = True
             return []
         outputs: dict[int, dict[str, float]] = {}
@@ -235,13 +268,14 @@ class LiveDailyBasket:
                 values = tensor.data[index, 0, :, 0]
                 if valid and np.isfinite(values).all():
                     outputs[int(block.bars.time[index])] = self._values(values)
-            if not block.available[-1]:
+            if not current_ready or not block.available[-1]:
+                outputs.pop(self.target, None)
                 self.needs_history = True
                 return self._changed(outputs)
             self.state = self.indicator.init_state(block.bars, self.spec.parameters)
             self.needs_rebuild = False
             self._finish_recovery_if_closed(self.target)
-        if self.state is not None:
+        if current_ready and self.state is not None:
             row = np.array([[self.live[asset][self.target]] for asset in self.assets])
             self.state, values = self.indicator.update(
                 self.state,
@@ -262,9 +296,9 @@ class LiveDailyBasket:
         self, outputs: dict[int, dict[str, float]]
     ) -> list[tuple[int, dict[str, float], bool]]:
         changed = []
+        initial_times = set(sorted(outputs)[-2:]) if self.sources else {self.target}
         for timestamp, values in outputs.items():
-            # Initial history is already supplied through the chart HTTP path.
-            if not self.has_baseline and timestamp != self.target:
+            if not self.has_baseline and timestamp not in initial_times:
                 self.published[timestamp] = values
                 continue
             if self.published.get(timestamp) != values:
@@ -283,9 +317,7 @@ class LiveDailyBasket:
             }
             if replay:
                 payload["replay"] = "1"
-            await redis.xadd(
-                self.spec.indicator_stream_key, payload, maxlen=maxlen, approximate=True
-            )
+            await self.publication.publish(redis, self.spec.indicator_stream_key, payload, maxlen)
             self.published[timestamp] = values
 
     async def run(self, redis: Redis, *, maxlen: int, count: int) -> None:
@@ -298,6 +330,12 @@ class LiveDailyBasket:
                 )
                 for stream, messages in results:
                     for message_id, fields in messages:
+                        source = self.sources.get(stream)
+                        if source and not source.matches(fields):
+                            self.cursors[stream] = message_id
+                            continue
+                        if source and fields.get("after") != self.cursors[stream]:
+                            self.require_recovery()
                         self.ingest(self.streams[stream], fields)
                         self.cursors[stream] = message_id
                 if self.needs_history and time.monotonic() >= self.next_recovery:

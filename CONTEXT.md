@@ -51,6 +51,8 @@ For Market source identity and Historical Download lifecycle, read
 writes through `database-accessor-api` to TimescaleDB. `indicator-api` calculates
 historical and live series using `libs/indicator_engine`. `realtime-service` manages
 source subscriptions and fans Redis updates out to the frontend over WebSocket.
+Chart sessions join stored history to a source-bound snapshot containing the latest
+two distinct candles and their continuation cursor. See the [chart handoff](docs/contracts/candles.md#joining-a-live-chart).
 Ingestion also owns background Historical Downloads; the accessor supplies their
 durable job and insert-only page transactions. Broker source bindings gate all
 live acquisition, while Custom Markets retain historical analysis.

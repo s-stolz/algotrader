@@ -239,6 +239,7 @@ export class TradeHistory {
 export function createHistoryRecovery(
   options: { recovery: ChartRecoveryAdapter; tradeHistory?: TradeHistory },
   getKey: () => ChartSessionKey | null,
+  refreshSnapshot?: (key: ChartSessionKey) => void,
 ): ChartRecovery {
   const recovery = new ChartRecovery(options.recovery);
   const history = options.tradeHistory;
@@ -248,6 +249,7 @@ export function createHistoryRecovery(
       if (!key || key.source_type === 'custom') return;
       recovery.start(key);
       recovery.catchUp(timestamp, live);
+      refreshSnapshot?.(key);
     };
   return recovery;
 }

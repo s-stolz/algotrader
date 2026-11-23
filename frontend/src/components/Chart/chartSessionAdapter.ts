@@ -1,3 +1,4 @@
+import { readChartCoverage } from '@/api/chartCoverage';
 import type { TradeHistory } from './trade-navigation/tradeHistory';
 import { recoverIndicatorHistory } from '@/stores/indicators/recovery';
 import { toChartCandle } from '@/types/contracts';
@@ -55,7 +56,21 @@ export function createChartSessionAdapter({
 
   return {
     tradeHistory,
+    hasCandle: (time) =>
+      candlesticksStore.data.some((bar) => bar.timestamp_ms === time),
+    preparePreview: () => {
+      candlesticksStore.replace([]);
+      renderCandlesticks([]);
+    },
     recovery: {
+      coverage: {
+        read: readChartCoverage,
+        limitIndicators: (timestamp) => {
+          if (indicatorsStore.chartCoveredThrough === timestamp) return;
+          indicatorsStore.chartCoveredThrough = timestamp;
+          for (const indicator of indicatorsStore.all) indicator.dataVersion++;
+        },
+      },
       on: (event, handler) => wsService.on(event, handler),
       off: (event, handler) => wsService.off(event, handler),
       lastTimestamp: () => candlesticksStore.data.at(-1)?.timestamp_ms ?? null,
@@ -80,9 +95,10 @@ export function createChartSessionAdapter({
       recoverIndicators: (query, isCurrent, signal) =>
         recoverIndicatorHistory(indicatorsStore, query, isCurrent, signal),
     },
-    subscribeCandles: (key) =>
+    subscribeCandles: (key, generation) =>
       key.source_type === 'broker' && key.market_id
         ? wsService.send('subscribeCandles', {
+            ...(generation ? { generation } : {}),
             market_id: key.market_id,
             symbol: key.symbol,
             timeframe: key.timeframe,
@@ -102,11 +118,14 @@ export function createChartSessionAdapter({
     offCandleUpdate: (handler) => {
       wsService.off('candleUpdate', handler);
     },
-    fetchCandles: (key) =>
-      fetchHistoricalCandles(key.symbol, key.timeframe, {
+    fetchCandles: (key, signal) => {
+      const options = {
+        marketId: key.market_id,
         limit: candlesFetchLimit,
         exchange: key.exchange,
-      }),
+      };
+      return fetchHistoricalCandles(key.symbol, key.timeframe, options, signal);
+    },
     renderCandles: (key, candles) => {
       candlesticksStore.replace(candles);
       onCandlesLoaded?.(key);
@@ -130,6 +149,7 @@ export function createChartSessionAdapter({
     fetchOlderCandles: (key, endMs) =>
       fetchHistoricalCandles(key.symbol, key.timeframe, {
         endMs,
+        marketId: key.market_id,
         limit: candlesFetchLimit,
         exchange: key.exchange,
       }),

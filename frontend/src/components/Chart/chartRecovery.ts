@@ -1,9 +1,11 @@
+import { ChartCoverage, type ChartCoverageAdapter } from './chartCoverage';
 import type { ChartRecoveryQuery } from '@/types/chartRecovery';
 import type { CandleUpdateMessage, ChartCandle } from '@/types/contracts';
 import type { ChartSessionKey } from './chartSession';
 
 type ConnectionEvent = 'ready' | 'disconnected';
 export interface ChartRecoveryAdapter {
+  coverage?: ChartCoverageAdapter;
   on(event: ConnectionEvent, handler: () => void): void;
   off(event: ConnectionEvent, handler: () => void): void;
   lastTimestamp(): number | null;
@@ -21,6 +23,7 @@ export interface ChartRecoveryAdapter {
 
 // Each session owns its listeners and unresolved inclusive recovery anchor.
 export class ChartRecovery {
+  private joined?: ChartCoverage;
   private controller: AbortController | null = null;
   private key: ChartSessionKey | null = null;
   private anchor: number | null = null;
@@ -35,11 +38,17 @@ export class ChartRecovery {
   start(key: ChartSessionKey): void {
     this.stop();
     this.key = key;
+    if (this.adapter.coverage && key.market_id) {
+      this.joined = new ChartCoverage(key, this.adapter, this.adapter.coverage);
+      return;
+    }
     this.adapter.on('disconnected', this.disconnect);
     this.adapter.on('ready', this.ready);
   }
 
   stop(): void {
+    this.joined?.stop();
+    this.joined = undefined;
     this.adapter.off('disconnected', this.disconnect);
     this.adapter.off('ready', this.ready);
     this.controller?.abort();
@@ -53,6 +62,10 @@ export class ChartRecovery {
   }
 
   historyLoaded(lastTimestamp: number | null): void {
+    if (this.joined) {
+      this.joined.history(lastTimestamp);
+      return;
+    }
     this.loaded = true;
     if (this.disconnectedAt !== null && this.anchor === null) {
       this.anchor = lastTimestamp ?? this.disconnectedAt;
@@ -64,6 +77,12 @@ export class ChartRecovery {
     lastTimestamp: number | null,
     live: readonly CandleUpdateMessage[],
   ): void {
+    if (this.joined) {
+      this.joined.history(lastTimestamp);
+      for (const message of live) this.joined.record(message);
+      this.adapter.merge([], live);
+      return;
+    }
     this.disconnectedAt = Date.now();
     this.anchor = lastTimestamp ?? this.disconnectedAt;
     this.historyLoaded(lastTimestamp);
@@ -73,6 +92,7 @@ export class ChartRecovery {
   }
 
   record(message: CandleUpdateMessage): void {
+    this.joined?.record(message);
     this.live?.set(message.timestamp_ms, { ...message });
   }
 

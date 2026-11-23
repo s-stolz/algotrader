@@ -52,6 +52,7 @@ class ServiceContainer:
         self.redis_publisher = RedisStreamsPublisher(
             self.redis,
             settings,
+            environment=credentials.host_type,
         )
         self.stream_registry = StreamRegistry(
             subscribe_fn=self.broker_client.register_tick_handler,
@@ -63,6 +64,7 @@ class ServiceContainer:
             subscribe_fn=self.broker_client.register_trendbar_handler,
             unsubscribe_fn=self.broker_client.unregister_trendbar_handler,
             publisher=self.redis_publisher.publish_candle,
+            reset_snapshot=self.redis_publisher.reset_candle_snapshot,
             settings=settings,
         )
 

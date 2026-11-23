@@ -45,7 +45,8 @@ reference counts include that ID. Reusing an indicator session still verifies al
 of its source identities. Custom Markets remain historical-only,
 even when their symbol matches a connected broker instrument.
 
-Source streams are reference counted; upstream streams are shared across clients.
+Native higher-timeframe source streams are reference counted. Ingestion owns M1.
+Weekly and fixed-month chart buckets use the M1 source.
 Indicator dependencies come from indicator-api's `GET /indicators/{id}` metadata:
 use `inputs` when present, otherwise the chart Market. Resolve every dependency
 to one Broker Market in the same exchange/account/environment before acquiring
@@ -110,8 +111,8 @@ the root backend gate includes this suite.
 **Public Candle:** expanded OHLCV plus `timestamp_ms` delivered to WebSocket
 subscribers. Broker continuity is transport metadata, excluded from this shape.
 
-**Publication continuity:** backend session identity on Redis Candles. Chart fanout
-accepts both legacy and enriched rows; it does not trigger historical refresh.
+**Publication continuity:** backend session identity on Redis Candles. Generation-tagged subscribers use
+`app/chart_fanout.py` and the [chart handoff](../docs/contracts/candles.md#joining-a-live-chart).
 
 For the producer/consumer contract and protected upgrade sequence, read
 [live publication continuity](../docs/contracts/recovery.md#live-publication-continuity).

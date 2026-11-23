@@ -160,6 +160,15 @@ class WebSocketServer:
         elif self.history_download_events is not None:
             self.history_download_events.unsubscribe(websocket, market_id)
 
+    @staticmethod
+    def _handoff(message: dict) -> dict:
+        if "generation" not in message:
+            return {}
+        generation = message["generation"]
+        if not isinstance(generation, str) or not 0 < len(generation) <= 128:
+            raise ValueError("Invalid chart generation")
+        return {"generation": generation}
+
     async def _handle_subscribe_candles_message(
         self,
         websocket: ServerConnection,
@@ -173,7 +182,9 @@ class WebSocketServer:
         if not isinstance(timeframe, str):
             raise ValueError("Missing timeframe")
 
-        await self.subscription_manager.subscribe_candles(client_id, market_id, timeframe)
+        await self.subscription_manager.subscribe_candles(
+            client_id, market_id, timeframe, **self._handoff(message)
+        )
         await websocket.send(
             json.dumps({"type": "subscribed", "market_id": market_id, "timeframe": timeframe})
         )
@@ -215,6 +226,7 @@ class WebSocketServer:
             indicator_id=int(indicator_id),
             parameters=parameters,
             client_indicator_id=str(client_indicator_id),
+            **self._handoff(message),
         )
         await websocket.send(
             json.dumps(
@@ -251,6 +263,7 @@ class WebSocketServer:
             timeframe=timeframe,
             indicator_id=int(indicator_id),
             parameters=parameters,
+            **({"client_indicator_id": client_indicator_id} if self._handoff(message) else {}),
         )
 
         await websocket.send(

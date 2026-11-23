@@ -7,14 +7,16 @@ import json
 import math
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
 import redis.asyncio as aioredis
 from algotrader_logger import get_logger
-from db_accessor_client import normalize_timeframe_code
+from db_accessor_client import normalize_timeframe_code, timeframe_to_minutes
+from db_accessor_client.chart_coverage import confirmed_candles
+from db_accessor_client.live_candles import CandleFeed
 from db_accessor_client.market_sources import BrokerMarketResolver
 from indicator_engine import HistoryPolicy, ParamGrid, UpdateEngine, get_update_engine
 from indicator_engine.adapters import bars_from_dataframe
@@ -30,6 +32,7 @@ from app.schemas_live import (
     LiveIndicatorWarmupInfo,
 )
 from app.services.candle_cache import CandleCache
+from app.services.indicator_publication import IndicatorPublication
 from app.services.live_daily_basket import LiveDailyBasket
 from app.utils import resolve_indicator_parameters
 
@@ -116,7 +119,10 @@ class LiveSession:
     task: asyncio.Task | None
     update_engine: Any
     running: bool
+    last_input: int | None = None
     daily_basket: LiveDailyBasket | None = None
+    feed: CandleFeed | None = None
+    publication: IndicatorPublication = field(default_factory=IndicatorPublication)
 
 
 class LiveIndicatorManager:
@@ -145,7 +151,7 @@ class LiveIndicatorManager:
     ) -> LiveIndicatorStartResponse:
         spec = LiveStreamSpec.from_request(request)
         self._validate_live_indicator(spec)
-        request = await self._resolve_market_request(request)
+        request, market, dependencies = await self._resolve_market_request(request)
         spec = LiveStreamSpec.from_request(request)
 
         async with self._lock:
@@ -161,6 +167,10 @@ class LiveIndicatorManager:
                 )
 
             redis = await self._ensure_redis()
+            publication = IndicatorPublication()
+            await publication.initialize(redis, spec.indicator_stream_key)
+            feed = None
+            initial = []
             daily_basket = None
             update_engine = None
             history = ENGINE_REGISTRY.get(spec.engine_id).spec.resolve_input_history(
@@ -168,10 +178,15 @@ class LiveIndicatorManager:
             )
             if history.anchor == "utc_day":
                 daily_basket = LiveDailyBasket(spec)
-                await daily_basket.initialize(redis)
+                daily_basket.publication = publication
+                await daily_basket.initialize(redis, dependencies)
                 seeded_bars, source = 0, "none"
             else:
-                update_engine, seeded_bars, source = await self._start_rolling(spec)
+                feed = CandleFeed(redis, market, spec.timeframe)
+                initial = (await feed.snapshot()).candles
+                update_engine, seeded_bars, source = await self._start_rolling(
+                    spec, initial[0]["timestamp_ms"] if initial else None
+                )
 
             session = LiveSession(
                 spec=spec,
@@ -180,7 +195,11 @@ class LiveIndicatorManager:
                 update_engine=update_engine,
                 running=True,
                 daily_basket=daily_basket,
+                feed=feed,
+                publication=publication,
             )
+            for candle in initial:
+                await self._publish_bar(session, redis, candle)
             session.task = asyncio.create_task(self._run_session(session))
             session.task.add_done_callback(
                 lambda task, stream_id=spec.stream_id: self._on_session_done(stream_id, task)
@@ -197,18 +216,20 @@ class LiveIndicatorManager:
 
     async def _resolve_market_request(
         self, request: LiveIndicatorStreamRequest
-    ) -> LiveIndicatorStreamRequest:
+    ) -> tuple[LiveIndicatorStreamRequest, dict, list[dict]]:
         if request.account_id != self.market_resolver.account_id:
             raise ValueError("Live indicator account must match the connected broker account")
         market = await self.market_resolver.resolve(request.market_id)
         required = ENGINE_REGISTRY.get(get_engine_id(request.indicator_id)).spec.required_assets
-        await self.market_resolver.dependencies(market, required or [])
+        dependencies = await self.market_resolver.dependencies(market, required or [])
         if request.symbol.upper() != market["symbol"].upper():
             raise ValueError("Live indicator symbol does not match market_id")
         if request.exchange is not None and request.exchange != market["exchange"]:
             raise ValueError("Live indicator exchange does not match market_id")
-        return request.model_copy(
-            update={"symbol": market["symbol"], "exchange": market["exchange"]}
+        return (
+            request.model_copy(update={"symbol": market["symbol"], "exchange": market["exchange"]}),
+            market,
+            dependencies,
         )
 
     async def stop_stream(
@@ -253,6 +274,11 @@ class LiveIndicatorManager:
                 pass
 
         return LiveIndicatorStopResponse(stream_id=spec.stream_id, stopped=True)
+
+    def get_snapshot(self, stream_id):
+        key = self._key_by_stream_id.get(stream_id)
+        session = self._sessions_by_key.get(key) if key else None
+        return session.publication.snapshot() if session and session.running else None
 
     async def get_status(self, stream_id: str) -> LiveIndicatorStatusResponse | None:
         async with self._lock:
@@ -333,7 +359,9 @@ class LiveIndicatorManager:
             source=source,  # type: ignore[arg-type]
         )
 
-    async def _start_rolling(self, spec: LiveStreamSpec) -> tuple[UpdateEngine, int, str]:
+    async def _start_rolling(
+        self, spec: LiveStreamSpec, before_ms: int | None = None
+    ) -> tuple[UpdateEngine, int, str]:
         indicator = ENGINE_REGISTRY.get(spec.engine_id)
         parameters = resolve_indicator_parameters(indicator.spec.parameters, spec.parameters)
         grid = ParamGrid(parameters)
@@ -350,11 +378,18 @@ class LiveIndicatorManager:
         ready = indicator.spec.warmup(parameters)
         state = None
         candles = pd.DataFrame()
+        if handoff is not None and before_ms is not None:
+            timestamp = handoff.state.get("timestamp")
+            if (
+                timestamp is None
+                or not 0 <= before_ms - timestamp <= timeframe_to_minutes(spec.timeframe) * 60000
+            ):
+                handoff = None
         if handoff is not None:
             state = handoff.state
             seeded, source = handoff.seeded_bars, "cache"
         else:
-            candles, source = await self._load_warmup(spec)
+            candles, source = await self._load_warmup(spec, before_ms)
             seeded = len(candles)
             # With only the readiness window, registration already initializes
             # from those same rows. Bulk capture avoids replay of longer history.
@@ -387,7 +422,9 @@ class LiveIndicatorManager:
                 engine.on_bar(spec.timeframe, _to_timestamp_ms(timestamp), row[np.newaxis, :])
         return engine, seeded, source
 
-    async def _load_warmup(self, spec: LiveStreamSpec) -> tuple[pd.DataFrame, str]:
+    async def _load_warmup(
+        self, spec: LiveStreamSpec, before_ms: int | None = None
+    ) -> tuple[pd.DataFrame, str]:
         indicator = ENGINE_REGISTRY.get(spec.engine_id)
         plan = indicator.spec.plan_history(start_ms=0, params=spec.parameters)
         warmup = plan.predecessor_bars + 1
@@ -397,6 +434,7 @@ class LiveIndicatorManager:
             symbol=spec.symbol,
             timeframe=spec.timeframe,
             bars=warmup,
+            before_ms=before_ms,
         )
         source = "cache"
 
@@ -406,17 +444,29 @@ class LiveIndicatorManager:
                 symbol=spec.symbol,
                 timeframe=spec.timeframe,
                 start_ms=None,
-                end_ms=None,
+                end_ms=before_ms,
                 limit=warmup,
+                market_id=spec.market_id,
                 exchange=spec.exchange,
             )
+            if before_ms is not None and not warmup_df.empty:
+                step = timeframe_to_minutes(spec.timeframe) * 60000
+                start = _to_timestamp_ms(warmup_df.index[-1]) + step
+                if start < before_ms:
+                    missing = await confirmed_candles(
+                        spec.symbol, spec.timeframe, spec.exchange, spec.market_id, start, before_ms
+                    )
+                    if missing:
+                        extra = pd.DataFrame(missing)
+                        extra.index = pd.to_datetime(extra.pop("timestamp_ms"), unit="ms", utc=True)
+                        warmup_df = pd.concat([warmup_df, extra]).tail(warmup)
             source = "database"
             self.candle_cache.put_current(
                 exchange=spec.exchange,
                 symbol=spec.symbol,
                 timeframe=spec.timeframe,
                 candles=warmup_df,
-                end_ms=None,
+                end_ms=before_ms,
                 read_started_at=read_started_at,
             )
 
@@ -435,73 +485,59 @@ class LiveIndicatorManager:
                 redis, maxlen=self.stream_maxlen, count=self.redis_batch_size
             )
             return
-        last_id = "$"
-        spec = session.spec
-
+        feed = session.feed
+        assert feed is not None
+        retry = False
         while session.running:
-            results = await self._read_session_results(
-                redis=redis,
-                stream_key=spec.candle_stream_key,
-                last_id=last_id,
-                stream_id=spec.stream_id,
-            )
-            if not results:
-                continue
+            try:
+                if retry:
+                    snap = await feed.snapshot()
+                    if snap.candles:
+                        await self._reseed(session, redis, snap.candles)
+                async for batch in feed.changes(
+                    count=self.redis_batch_size, block=self.redis_block_ms
+                ):
+                    if batch.snapshot:
+                        await self._reseed(session, redis, batch.candles)
+                    else:
+                        for candle in batch.candles:
+                            await self._publish_bar(session, redis, candle)
+            except Exception:
+                retry = True
+                log.exception("Refreshing interrupted indicator %s", session.spec.stream_id)
+                await asyncio.sleep(1)
 
-            for _, messages in results:
-                for message_id, fields in messages:
-                    last_id = message_id
-                    try:
-                        await self._process_session_message(
-                            session=session,
-                            redis=redis,
-                            fields=fields,
-                        )
-                    except Exception as exc:
-                        log.error(
-                            "Live stream processing error for %s (stream=%s): %s",
-                            spec.symbol,
-                            spec.stream_id,
-                            exc,
-                        )
+    async def _reseed(self, session, redis, candles):
+        session.publication.points.clear()
+        session.last_input = None
+        session.update_engine, _, _ = await self._start_rolling(
+            session.spec, candles[0]["timestamp_ms"] if candles else None
+        )
+        for candle in candles:
+            await self._publish_bar(session, redis, candle)
 
-    async def _read_session_results(
-        self,
-        *,
-        redis: aioredis.Redis,
-        stream_key: str,
-        last_id: str,
-        stream_id: str,
-    ) -> Any:
-        try:
-            return await redis.xread(
-                {stream_key: last_id},
-                count=self.redis_batch_size,
-                block=self.redis_block_ms,
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            log.error(f"Live stream read error for {stream_id}: {exc}")
-            await asyncio.sleep(1)
-            return None
+    async def _publish_bar(self, session, redis, candle):
+        if session.last_input is not None:
+            step = timeframe_to_minutes(session.spec.timeframe) * 60000
+            if candle["timestamp_ms"] > session.last_input + step:
+                for closed in await confirmed_candles(
+                    session.spec.symbol,
+                    session.spec.timeframe,
+                    session.spec.exchange,
+                    session.spec.market_id,
+                    session.last_input,
+                    candle["timestamp_ms"],
+                ):
+                    await self._calculate_bar(session, redis, closed)
+        await self._calculate_bar(session, redis, candle)
 
-    async def _process_session_message(
-        self,
-        *,
-        session: LiveSession,
-        redis: aioredis.Redis,
-        fields: dict[str, Any],
-    ) -> None:
-        candle = _parse_candle_fields(fields)
-        if candle is None:
-            return
-
+    async def _calculate_bar(self, session, redis, candle):
         updated = session.update_engine.on_bar(
             timeframe=session.spec.timeframe,
             timestamp_ms=candle["timestamp_ms"],
             new_row=_candle_row(candle),
         )
+        session.last_input = candle["timestamp_ms"]
         tensor = updated.get(session.spec.engine_id)
         if tensor is None:
             return
@@ -516,11 +552,8 @@ class LiveIndicatorManager:
             "i": str(session.spec.indicator_id),
             "d": json.dumps(output_values, separators=(",", ":")),
         }
-        await redis.xadd(
-            session.spec.indicator_stream_key,
-            payload,
-            maxlen=self.stream_maxlen,
-            approximate=True,
+        await session.publication.publish(
+            redis, session.spec.indicator_stream_key, payload, self.stream_maxlen
         )
 
     def _on_session_done(self, stream_id: str, task: asyncio.Task) -> None:
@@ -533,20 +566,6 @@ class LiveIndicatorManager:
             return
         if exc is not None:
             log.error("Live stream task crashed for %s: %s", stream_id, exc)
-
-
-def _parse_candle_fields(fields: dict[str, Any]) -> dict[str, float | int] | None:
-    try:
-        return {
-            "timestamp_ms": int(fields["t"]),
-            "open": float(fields["o"]),
-            "high": float(fields["h"]),
-            "low": float(fields["l"]),
-            "close": float(fields["c"]),
-            "volume": float(fields["v"]),
-        }
-    except (KeyError, TypeError, ValueError):
-        return None
 
 
 def _candle_row(candle: dict[str, float | int]) -> np.ndarray:

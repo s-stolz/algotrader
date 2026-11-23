@@ -8,10 +8,11 @@ import type {
 import { wsService } from '@/utils/websocketService';
 import { extractParameterValues } from './configuration';
 import { mergeRecoveredIndicatorData, mergeLivePoint } from './historyData';
-import type { StoreIndicator } from './types';
+import type { IndicatorLiveSubscription, StoreIndicator } from './types';
 
 interface RecoveryStore {
   all: StoreIndicator[];
+  liveSubscriptions?: Map<string, IndicatorLiveSubscription>;
   getById(id: string): StoreIndicator | undefined;
   updateIndicatorData(id: string, data: IndicatorDataPoint[]): void;
 }
@@ -33,7 +34,19 @@ export async function recoverIndicatorHistory(
     const target = targets.find(
       (item) => item.indicator._id === message.clientIndicatorId,
     );
-    if (!target) return;
+    if (
+      !target ||
+      (message.timeframe && message.timeframe !== query.timeframe) ||
+      (message.symbol && message.symbol !== query.symbol)
+    )
+      return;
+    const sub = store.liveSubscriptions?.get(message.clientIndicatorId);
+    if (
+      message.generation &&
+      (message.generation !== sub?.generation ||
+        message.market_id !== sub.market_id)
+    )
+      return;
     const point = mergeLivePoint(
       target.live.get(message.timestamp_ms) ?? null,
       message,
@@ -54,9 +67,14 @@ export async function recoverIndicatorHistory(
           indicator.historyGeneration !== generation
         )
           return;
-        const response = await requestIndicator(indicator.indicatorId, query, {
-          parameters,
-        });
+        const response = await requestIndicator(
+          indicator.indicatorId,
+          query,
+          {
+            parameters,
+          },
+          signal,
+        );
         if (
           !isCurrent() ||
           store.getById(indicator._id) !== indicator ||

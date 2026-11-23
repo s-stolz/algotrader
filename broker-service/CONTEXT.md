@@ -87,3 +87,5 @@ Source-bound history and live acquisitions require `expected_symbol_id` from the
 stored Market binding. Fresh catalogue resolution must match before any provider
 history/subscription request; cleanup verifies the original subscription handle
 instead of re-resolving a possibly renamed instrument. See [history contracts](HISTORY.md#bound-broker-instruments).
+
+`candle_publication.py` updates the Redis Stream and its source-bound two-candle snapshot in one Redis script. See the [chart handoff contract](../docs/contracts/candles.md#joining-a-live-chart).

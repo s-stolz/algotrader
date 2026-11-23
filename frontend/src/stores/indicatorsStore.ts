@@ -1,8 +1,5 @@
+import { createIndicatorSubscriptions } from './indicators/subscriptions';
 import { trackIndicatorRequests } from './indicators/pendingRequests';
-import {
-  findLiveMarket,
-  matchesCurrentBrokerMarket,
-} from './indicators/marketSource';
 import { defineStore } from 'pinia';
 import { computed, reactive, ref } from 'vue';
 
@@ -11,9 +8,7 @@ import type {
   IndicatorDataPoint,
   IndicatorInfo,
   IndicatorRequestBody,
-  IndicatorUpdateMessage,
 } from '@/types/contracts';
-import { wsService } from '@/utils/websocketService';
 
 import {
   applyParameterUpdates,
@@ -22,7 +17,7 @@ import {
 } from './indicators/configuration';
 import { createIndicatorPersistence } from './indicators/persistence';
 import { createIndicator } from './indicators/creation';
-import { applyIndicatorUpdate } from './indicators/liveUpdates';
+
 import {
   mergeIndicatorData,
   replaceIndicatorData,
@@ -37,12 +32,10 @@ import {
   resetIndicatorHistoryState,
   runCoverageBackfill,
 } from './indicators/historyCoverage';
-import { toClientQuery, toSubscriptionPayload } from './indicators/requests';
+import { toClientQuery } from './indicators/requests';
 import type {
   IndicatorCoverageOptions,
   IndicatorInfoMessage,
-  IndicatorLiveSubscription,
-  IndicatorLiveSubscriptionInput,
   IndicatorLoadedCandleRange,
   IndicatorParameterMap,
   IndicatorParameterUpdate,
@@ -64,14 +57,25 @@ export type {
 
 export const useIndicatorsStore = defineStore('indicators', () => {
   const historicalMode = ref(false);
+  const chartCoveredThrough = ref<number | null>(null);
   const requestIndicator = trackIndicatorRequests(loadIndicator, getById);
   const indicators = reactive(new Map<string, StoreIndicator>());
   const paneCount = ref(1);
-  const liveSubscriptions = reactive(
-    new Map<string, IndicatorLiveSubscription>(),
-  );
   const all = computed(() => Array.from(indicators.values()));
   const defaultCoverageOptions = ref<IndicatorCoverageOptions | null>(null);
+
+  const {
+    liveSubscriptions,
+    handleLiveUpdate,
+    subscribeIndicatorLive,
+    unsubscribeIndicatorLive,
+    unsubscribeAllLive,
+    resubscribeAllLive,
+  } = createIndicatorSubscriptions(
+    indicators,
+    historicalMode,
+    defaultCoverageOptions,
+  );
 
   const restorePersistedIndicators = createIndicatorPersistence(
     indicators,
@@ -88,7 +92,9 @@ export const useIndicatorsStore = defineStore('indicators', () => {
     return indicators.has(_id);
   }
 
+  let chartRevision = 0;
   function resetHistoryFlags(): void {
+    chartRevision++;
     for (const indicator of all.value) {
       resetIndicatorHistoryState(indicator, true);
     }
@@ -197,6 +203,7 @@ export const useIndicatorsStore = defineStore('indicators', () => {
     const clientQuery = toClientQuery(buildLatestQuery(query, coverageOptions));
     if (!clientQuery) return null;
 
+    const revision = chartRevision;
     const existingIndicator = _id ? indicators.get(_id) : undefined;
     const generation = existingIndicator
       ? existingIndicator.historyGeneration + 1
@@ -215,6 +222,7 @@ export const useIndicatorsStore = defineStore('indicators', () => {
         clientQuery,
         body,
       );
+      if (revision !== chartRevision) return null;
       if (
         _id &&
         generation !== null &&
@@ -237,6 +245,7 @@ export const useIndicatorsStore = defineStore('indicators', () => {
         trimIndicatorToRange(activeId, loadedRange);
 
         await subscribeIndicatorLive(activeId, {
+          historyEndMs: clientQuery.endMs,
           symbol: clientQuery.symbol,
           timeframe: clientQuery.timeframe,
           exchange: clientQuery.exchange || null,
@@ -383,105 +392,6 @@ export const useIndicatorsStore = defineStore('indicators', () => {
     replaceIndicatorData(indicator, newData);
   }
 
-  function handleLiveUpdate(
-    message: IndicatorUpdateMessage | null | undefined,
-  ): IndicatorDataPoint | null {
-    if (!message || message.type !== 'indicatorUpdate') return null;
-    if (historicalMode.value) return null;
-    if (!matchesCurrentBrokerMarket(message.market_id)) return null;
-    const subscription = liveSubscriptions.get(message.clientIndicatorId);
-    if (!subscription || subscription.market_id !== message.market_id)
-      return null;
-
-    const indicator = indicators.get(message.clientIndicatorId);
-    if (!indicator) return null;
-    const coverage = defaultCoverageOptions.value;
-    return applyIndicatorUpdate(indicator, message, coverage);
-  }
-
-  async function subscribeIndicatorLive(
-    _id: string,
-    {
-      symbol,
-      timeframe,
-      exchange = null,
-      indicatorId,
-      parameters = {},
-    }: IndicatorLiveSubscriptionInput,
-  ): Promise<void> {
-    if (
-      !_id ||
-      !symbol ||
-      !timeframe ||
-      indicatorId == null ||
-      indicators.get(_id)?.info.supports_live === false
-    )
-      return;
-
-    const market = findLiveMarket(symbol, exchange);
-    if (!market || historicalMode.value) return;
-    const payload: IndicatorLiveSubscription = {
-      market_id: market.symbol_id,
-      symbol,
-      timeframe,
-      exchange,
-      indicatorId,
-      parameters,
-      clientIndicatorId: _id,
-    };
-
-    liveSubscriptions.set(_id, payload);
-    try {
-      await wsService.send(
-        'subscribeIndicator',
-        toSubscriptionPayload(payload),
-      );
-    } catch (error) {
-      console.error('Failed to subscribe indicator stream:', error);
-    }
-  }
-
-  async function unsubscribeIndicatorLive(_id: string): Promise<void> {
-    const payload = liveSubscriptions.get(_id);
-    if (!payload) return;
-
-    try {
-      await wsService.send(
-        'unsubscribeIndicator',
-        toSubscriptionPayload(payload),
-      );
-    } catch (error) {
-      console.error('Failed to unsubscribe indicator stream:', error);
-    } finally {
-      if (liveSubscriptions.get(_id) === payload) liveSubscriptions.delete(_id);
-    }
-  }
-
-  async function unsubscribeAllLive(): Promise<void> {
-    await Promise.all(
-      [...liveSubscriptions.keys()].map(unsubscribeIndicatorLive),
-    );
-  }
-
-  async function resubscribeAllLive(
-    symbol: string | null | undefined,
-    timeframe: string | null | undefined,
-    exchange: string | null = null,
-  ): Promise<void> {
-    if (!symbol || !timeframe) return;
-
-    await unsubscribeAllLive();
-    for (const indicator of all.value) {
-      await subscribeIndicatorLive(indicator._id, {
-        symbol,
-        timeframe,
-        exchange,
-        indicatorId: indicator.indicatorId,
-        parameters: extractParameterValues(indicator.parameters),
-      });
-    }
-  }
-
   function updateIndicatorParameters(
     _id: string,
     newParameters: IndicatorParameterUpdate,
@@ -536,6 +446,7 @@ export const useIndicatorsStore = defineStore('indicators', () => {
 
   return {
     historicalMode,
+    chartCoveredThrough,
     indicators,
     restorePersistedIndicators,
     paneCount,

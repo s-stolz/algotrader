@@ -50,3 +50,11 @@ async def get_live_indicator_stream_status(
     if status is None:
         raise HTTPException(status_code=404, detail="Stream not found")
     return status
+
+
+@router.get("/{stream_id}/snapshot")
+async def get_live_snapshot(request: Request, stream_id: str):
+    snapshot = request.app.state.live_indicator_manager.get_snapshot(stream_id)
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail="Stream not found")
+    return snapshot

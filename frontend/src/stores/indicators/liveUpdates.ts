@@ -14,6 +14,25 @@ export function applyIndicatorUpdate(
   message: IndicatorUpdateMessage,
   coverage: IndicatorCoverageOptions | null,
 ) {
+  const last = indicator.data.at(-1);
+  if (
+    message.snapshot &&
+    !message.replay &&
+    last &&
+    message.timestamp_ms < last.timestamp_ms
+  ) {
+    const point = mergeLivePoint(null, message);
+    if (
+      point &&
+      !indicator.data.some((item) => item.timestamp_ms === point.timestamp_ms)
+    ) {
+      replaceIndicatorData(
+        indicator,
+        mergeIndicatorData(indicator.data, [point], null),
+      );
+    }
+    return null;
+  }
   if (!message.replay) {
     const point = mergeLivePoint(indicator.lastLivePoint, message);
     return retainLivePoint(indicator, point);

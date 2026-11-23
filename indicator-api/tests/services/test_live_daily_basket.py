@@ -65,6 +65,48 @@ class DailyBasketTests(unittest.IsolatedAsyncioTestCase):
     def output(self):
         return json.loads(self.redis.xadd.call_args.args[1]["d"])
 
+    async def test_cold_source_snapshots_publish_complete_basket_before_partial_next_minute(self):
+        markets = [
+            dict(
+                symbol=asset,
+                broker_account_id=123,
+                broker_environment="demo",
+                broker_symbol_id=i,
+                exchange="FX",
+                symbol_id=i,
+            )
+            for i, asset in enumerate(self.basket.assets, 1)
+        ]
+
+        async def tail(key):
+            market = next(m for m in markets if f":{m['symbol']}:" in key)
+            latest = 120000 if market == markets[-1] else 180000
+
+            def encode(t):
+                return json.dumps(dict(t=t, o=1.03, h=1.03, l=1.03, c=1.03, v=1))
+
+            return dict(
+                cursor="1-0",
+                continuity="a",
+                instrument=str(market["broker_symbol_id"]),
+                environment="demo",
+                previous=encode(latest - 60000),
+                current=encode(latest),
+            )
+
+        self.redis.xrevrange.return_value = [("1-0", {})]
+        self.redis.hgetall = AsyncMock(side_effect=tail)
+        self.redis.xadd.side_effect = ["2-0", "3-0"]
+        await self.basket.initialize(self.redis, markets)
+        await self.basket.recover()
+        await self.basket.publish(self.redis, 100)
+        self.assertEqual(
+            [p["timestamp_ms"] for p in self.basket.publication.snapshot()["points"]],
+            [60000, 120000],
+        )
+        self.storage.get_market.assert_not_awaited()
+        self.assertEqual(len(self.basket.cursors), 7)
+
     async def test_midday_seed_and_intrabar_revision_match_historical_calculation(self):
         await self.start()
         first = self.output()

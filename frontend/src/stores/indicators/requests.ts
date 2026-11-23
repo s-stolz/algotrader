@@ -34,6 +34,7 @@ export function toSubscriptionPayload(
   subscription: IndicatorLiveSubscription,
 ): WebSocketSendPayload {
   return {
+    ...(subscription.generation ? { generation: subscription.generation } : {}),
     market_id: subscription.market_id,
     symbol: subscription.symbol,
     timeframe: subscription.timeframe,

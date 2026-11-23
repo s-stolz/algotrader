@@ -35,18 +35,29 @@ def _overlaps(protection: list[Any], start: int, end: int) -> bool:
 
 
 async def load_daily_snapshot(
-    spec: LiveStreamSpec, assets: list[str], day: int, target: int, interval: int
+    spec: LiveStreamSpec,
+    assets: list[str],
+    day: int,
+    target: int,
+    interval: int,
+    bound_markets: dict[str, int] | None = None,
 ) -> list[pd.DataFrame] | None:
     async with AsyncDatabaseAccessorClient() as client:
-        markets = await asyncio.gather(
-            *[client.get_market(asset, exchange=spec.exchange) for asset in assets]
-        )
-        market_ids = [int(market["symbol_id"]) for market in markets]
+        if bound_markets is None:
+            markets = await asyncio.gather(
+                *[client.get_market(asset, exchange=spec.exchange) for asset in assets]
+            )
+            bound_markets = {
+                asset: int(market["symbol_id"])
+                for asset, market in zip(assets, markets, strict=True)
+            }
+        market_ids = [bound_markets[asset] for asset in assets]
         before = await _protection(client, market_ids, spec.account_id)
         # Capture progress first: snapshots must include the writes proving that
         # their final minute is closed, not race ahead of that evidence.
         latest = await _fetch_sources(
             assets=assets,
+            market_ids=bound_markets,
             fields=["close"],
             timeframe="M1",
             exchange=spec.exchange,
@@ -58,6 +69,7 @@ async def load_daily_snapshot(
         frames, predecessors = await asyncio.gather(
             _fetch_sources(
                 assets=assets,
+                market_ids=bound_markets,
                 fields=["close"],
                 timeframe="M1",
                 exchange=spec.exchange,
@@ -67,6 +79,7 @@ async def load_daily_snapshot(
             ),
             _fetch_sources(
                 assets=assets,
+                market_ids=bound_markets,
                 fields=["close"],
                 timeframe="M1",
                 exchange=spec.exchange,
