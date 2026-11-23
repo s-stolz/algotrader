@@ -1,5 +1,4 @@
 import { latestCandleHistory } from './latestCandleHistory';
-import { timeframeToMinutes } from '@/utils/timeframes';
 import { ChartOlderHistory } from './chartOlderHistory';
 import {
   createHistoryRecovery,
@@ -106,7 +105,7 @@ export class ChartSession {
   private revision = 0;
   private generation?: string;
   private historyRequest?: AbortController;
-  private closedHistoryThrough = -Infinity;
+  private storedM1Times = new Set<number>();
   private lastLiveCandle: {
     key: ChartSessionKey;
     candle: CandleUpdateMessage;
@@ -185,7 +184,7 @@ export class ChartSession {
     this.listener = (message) => {
       this.handleCandleUpdate(message);
     };
-    this.closedHistoryThrough = -Infinity;
+    this.storedM1Times.clear();
     this.generation =
       nextKey.source_type === 'broker' && this.adapter.preparePreview
         ? crypto.randomUUID()
@@ -301,7 +300,7 @@ export class ChartSession {
         message,
       );
       if (
-        message.timestamp_ms <= this.closedHistoryThrough &&
+        this.storedM1Times.has(message.timestamp_ms) &&
         this.adapter.hasCandle?.(message.timestamp_ms)
       )
         return;
@@ -419,7 +418,6 @@ export class ChartSession {
   ): Promise<void> {
     const sessionKey = cloneSessionKey(key);
     const retainedCandle = this.lastLiveCandle?.candle;
-    const readStartedAt = Date.now();
     const inFlight: InFlightCandleFetch = {
       key: sessionKey,
       revision,
@@ -429,7 +427,6 @@ export class ChartSession {
     };
     this.inFlightCandleFetch = inFlight;
     if (this.generation && retainedCandle) {
-      inFlight.snapshotTail?.set(retainedCandle.timestamp_ms, retainedCandle);
       this.recovery.record(retainedCandle);
       this.liveCandleReceiver?.(retainedCandle, sessionKey);
     }
@@ -470,15 +467,13 @@ export class ChartSession {
     if (this.generation) {
       this.recovery.historyLoaded(candles.at(-1)?.timestamp_ms ?? null);
       const merged = new Map(candles.map((bar) => [bar.timestamp_ms, bar]));
-      this.closedHistoryThrough = Math.min(
-        candles.at(-1)?.timestamp_ms ?? -Infinity,
-        readStartedAt - timeframeToMinutes(key.timeframe) * 60000,
-      );
+      // Ingestion persists closed M1 rows. A stored aggregate can still lack
+      // its final minute even after the next bucket opens.
+      this.storedM1Times = new Set(key.timeframe === 'M1' ? merged.keys() : []);
+      if (retainedCandle && !merged.has(retainedCandle.timestamp_ms))
+        merged.set(retainedCandle.timestamp_ms, toChartCandle(retainedCandle));
       for (const bar of inFlight.snapshotTail?.values() ?? []) {
-        if (
-          !merged.has(bar.timestamp_ms) ||
-          bar.timestamp_ms > this.closedHistoryThrough
-        )
+        if (!this.storedM1Times.has(bar.timestamp_ms))
           merged.set(bar.timestamp_ms, toChartCandle(bar));
       }
       candles = [...merged.values()].sort(

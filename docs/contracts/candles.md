@@ -131,7 +131,9 @@ Clients that omit the generation retain their existing update protocol.
 
 Candle history and the live subscription start together. The browser merges
 observations by timestamp and checks the join on entry, reconnect and return
-from historical navigation. Native cold higher timeframes use stored M1 and the
+from historical navigation. Stored M1 rows represent closed candles. At an overlapping
+higher-timeframe timestamp the fresh source snapshot takes precedence over an
+unverified stored aggregate, which can still lack closed M1 inputs. Native cold higher timeframes use stored M1 and the
 source-bound M1 tail. W1 and fixed 30-day MN1 use storage-aligned M1 buckets.
 A historical Indicator request precedes its subscription. The worker initializes
 from inputs preceding its first retained candle and processes both distinct
