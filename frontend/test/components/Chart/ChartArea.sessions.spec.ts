@@ -109,7 +109,7 @@ describe('ChartArea sessions', () => {
     const adapter = latestChartSessionAdapter();
     const handler = vi.fn();
 
-    await adapter.subscribeCandles(eurUsdM5Key);
+    await adapter.subscribeCandles(eurUsdM5Key, 'chart-session');
     await adapter.unsubscribeCandles(eurUsdM5Key);
     adapter.onCandleUpdate(handler);
     adapter.offCandleUpdate(handler);
@@ -123,6 +123,7 @@ describe('ChartArea sessions', () => {
     adapter.resetIndicatorHistory?.();
 
     expect(chartAreaMocks.wsSend).toHaveBeenCalledWith('subscribeCandles', {
+      generation: 'chart-session',
       market_id: 1,
       symbol: 'EURUSD',
       timeframe: 'M5',

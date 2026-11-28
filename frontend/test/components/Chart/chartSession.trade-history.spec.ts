@@ -7,12 +7,13 @@ import {
 } from '@/components/Chart/trade-navigation/tradeHistory';
 import {
   createFakeAdapter,
+  brokerKey,
   chartCandle,
   candleUpdate,
   deferred,
 } from './chartSession.fixtures';
 
-const key = { symbol: 'EURUSD', timeframe: 'M5', exchange: 'FX' };
+const key = brokerKey;
 function fixture() {
   const base = createFakeAdapter();
   const done = deferred<void>();
@@ -79,7 +80,7 @@ describe('chart session trade history ownership', () => {
     await flushPromises();
     f.done.resolve();
     await jump;
-    expect(f.adapter.recovery.fetch).not.toHaveBeenCalled();
+    expect(f.adapter.recovery.coverage.read).not.toHaveBeenCalled();
     expect(f.adapter.recovery.on).not.toHaveBeenCalled();
   });
 });

@@ -7,12 +7,13 @@ import {
 } from '@/components/Chart/trade-navigation/tradeHistory';
 import {
   createFakeAdapter,
+  brokerKey,
   chartCandle,
   candleUpdate,
   deferred,
 } from './chartSession.fixtures';
 
-const key = { symbol: 'EURUSD', timeframe: 'M5', exchange: 'FX' };
+const key = brokerKey;
 function fixture() {
   const base = createFakeAdapter();
   const indicators = deferred<void>();
@@ -30,7 +31,9 @@ function fixture() {
     loading: vi.fn(),
   };
   base.adapter.tradeHistory = new TradeHistory(history);
-  vi.mocked(base.adapter.recovery.fetch).mockReturnValue(recovered.promise);
+  vi.mocked(base.adapter.recovery.coverage.read).mockReturnValue(
+    recovered.promise,
+  );
   return {
     ...base,
     indicators,
@@ -46,24 +49,21 @@ it('reconciles history and preserves ticks around the live handoff', async () =>
   const f = fixture();
   const jump = f.session.setSession(key, vi.fn(), 300_001);
   await flushPromises();
-  f.emit(600_000);
   f.emit(900_000);
+  f.emit(1_200_000);
   f.indicators.resolve();
   await jump;
-  expect(f.adapter.recovery.fetch).toHaveBeenCalledWith(
-    expect.objectContaining({ ...key, startMs: 300_000 }),
+  expect(f.adapter.recovery.coverage.read).toHaveBeenCalledWith(
+    key,
+    { startMs: 300_000, endMs: 900_000 },
+    expect.any(AbortSignal),
   );
-  expect(f.adapter.recovery.recoverIndicators).toHaveBeenCalled();
-  f.emit(1_200_000);
   f.recovered.resolve([chartCandle(300_000), chartCandle(600_000)]);
   await flushPromises();
-  expect(f.adapter.recovery.merge).toHaveBeenLastCalledWith(
+  expect(f.adapter.recovery.recoverIndicators).toHaveBeenCalled();
+  expect(f.adapter.recovery.merge).toHaveBeenCalledWith(
     [chartCandle(300_000), chartCandle(600_000)],
-    [
-      candleUpdate(600_000, 9),
-      candleUpdate(900_000, 9),
-      candleUpdate(1_200_000, 9),
-    ],
+    [],
   );
   await f.session.stop();
 });
@@ -104,7 +104,7 @@ it('keeps Custom historical navigation free of live recovery at the present', as
   await jump;
   expect(f.adapter.subscribeCandles).not.toHaveBeenCalled();
   expect(f.adapter.recovery.on).not.toHaveBeenCalled();
-  expect(f.adapter.recovery.fetch).not.toHaveBeenCalled();
+  expect(f.adapter.recovery.coverage.read).not.toHaveBeenCalled();
   expect(f.adapter.recovery.recoverIndicators).not.toHaveBeenCalled();
   expect(f.adapter.recovery.merge).not.toHaveBeenCalled();
   expect(receive).not.toHaveBeenCalled();

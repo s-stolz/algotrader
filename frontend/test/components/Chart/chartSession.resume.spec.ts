@@ -1,12 +1,13 @@
 import { expect, it, vi } from 'vitest';
 import { createChartSession } from '@/components/Chart/chartSession';
 import {
+  brokerKey,
   chartCandle,
   candleUpdate,
   createFakeAdapter,
 } from './chartSession.fixtures';
 
-const key = { symbol: 'EURUSD', exchange: 'FX', timeframe: 'M5' };
+const key = brokerKey;
 
 async function liveSession() {
   const f = createFakeAdapter();

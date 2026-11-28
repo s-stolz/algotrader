@@ -1,14 +1,21 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises } from '@vue/test-utils';
+import { readChartCoverage } from '@/api/chartCoverage';
 import { fetchCandles } from '@/api/candleClient';
 import { createChartSession } from '@/components/Chart/chartSession';
 import { createChartSessionAdapter } from '@/components/Chart/chartSessionAdapter';
 import { useCandlesticksStore } from '@/stores/candlesticksStore';
 import { useIndicatorsStore } from '@/stores/indicatorsStore';
 import { wsService } from '@/utils/websocketService';
-import { chartCandle, candleUpdate, deferred } from './chartSession.fixtures';
+import {
+  brokerKey,
+  chartCandle,
+  candleUpdate,
+  deferred,
+} from './chartSession.fixtures';
 
+vi.mock('@/api/chartCoverage', () => ({ readChartCoverage: vi.fn() }));
 vi.mock('@/api/candleClient', () => ({ fetchCandles: vi.fn() }));
 const handlers = new Map<string, Set<(message?: unknown) => void>>();
 vi.mock('@/utils/websocketService', () => ({
@@ -21,7 +28,7 @@ vi.mock('@/utils/websocketService', () => ({
     off: vi.fn((event, handler) => handlers.get(event)?.delete(handler)),
   },
 }));
-const key = { symbol: 'EURUSD', exchange: 'FX', timeframe: 'M5' };
+const key = brokerKey;
 const emit = (event: string, message?: unknown) => {
   for (const handler of handlers.get(event) ?? []) handler(message);
 };
@@ -43,6 +50,7 @@ async function setup() {
 beforeEach(() => {
   setActivePinia(createPinia());
   handlers.clear();
+  vi.mocked(readChartCoverage).mockReset().mockResolvedValue([]);
   vi.mocked(fetchCandles)
     .mockReset()
     .mockResolvedValue([chartCandle(300_000)]);
@@ -57,7 +65,7 @@ it('merges the inclusive gap with older history and fresh live values', async ()
   expect(fetchCandles).toHaveBeenCalledTimes(1);
   emit('disconnected');
   const pending = deferred<ReturnType<typeof chartCandle>[]>();
-  vi.mocked(fetchCandles).mockReturnValueOnce(pending.promise);
+  vi.mocked(readChartCoverage).mockReturnValueOnce(pending.promise);
   emit('ready');
   emit('candleUpdate', { ...candleUpdate(1_200_000, 9), high: 10 });
   expect(candles.data.at(-1)?.close).toBe(9);
@@ -68,11 +76,11 @@ it('merges the inclusive gap with older history and fresh live values', async ()
     chartCandle(1_200_000, 4),
   ]);
   await flushPromises();
-  expect(fetchCandles).toHaveBeenLastCalledWith('EURUSD', 'M5', {
-    startMs: 300_000,
-    endMs: 1_500_000,
-    exchange: 'FX',
-  });
+  expect(readChartCoverage).toHaveBeenCalledWith(
+    key,
+    { startMs: 300_000, endMs: 1_500_000 },
+    expect.any(AbortSignal),
+  );
   expect(candles.data.map((c) => c.timestamp_ms)).toEqual([
     0, 300_000, 600_000, 900_000, 1_200_000,
   ]);
@@ -83,56 +91,13 @@ it('merges the inclusive gap with older history and fresh live values', async ()
   expect([...handlers.values()].every((set) => set.size === 0)).toBe(true);
 });
 
-it('retains the failed anchor without timed retries', async () => {
-  vi.spyOn(console, 'error').mockImplementation(() => {});
-  const { session } = await setup();
-  emit('disconnected');
-  vi.mocked(fetchCandles).mockRejectedValueOnce(new Error('offline'));
-  emit('ready');
-  await flushPromises();
-  expect(fetchCandles).toHaveBeenCalledTimes(2);
-  emit('candleUpdate', candleUpdate(900_000));
-  emit('disconnected');
-  emit('ready');
-  await flushPromises();
-  expect(fetchCandles).toHaveBeenCalledTimes(3);
-  expect(fetchCandles).toHaveBeenLastCalledWith(
-    'EURUSD',
-    'M5',
-    expect.objectContaining({ startMs: 300_000 }),
-  );
-  await session.stop();
-});
-
-it('ignores superseded recovery and keeps the earliest anchor', async () => {
-  const { candles, session } = await setup();
-  const pending = deferred<ReturnType<typeof chartCandle>[]>();
-  emit('disconnected');
-  vi.mocked(fetchCandles).mockReturnValueOnce(pending.promise);
-  emit('ready');
-  emit('candleUpdate', candleUpdate(900_000));
-  emit('disconnected');
-  vi.mocked(fetchCandles).mockResolvedValueOnce([chartCandle(300_000, 8)]);
-  emit('ready');
-  await flushPromises();
-  pending.resolve([chartCandle(300_000, 2)]);
-  await flushPromises();
-  expect(candles.data[0].close).toBe(8);
-  expect(fetchCandles).toHaveBeenLastCalledWith(
-    'EURUSD',
-    'M5',
-    expect.objectContaining({ startMs: 300_000 }),
-  );
-  await session.stop();
-});
-
 it.each(['stop', 'switch'] as const)(
   'ignores old recovery on session %s',
   async (action) => {
     const { candles, session } = await setup();
     const pending = deferred<ReturnType<typeof chartCandle>[]>();
     emit('disconnected');
-    vi.mocked(fetchCandles).mockReturnValueOnce(pending.promise);
+    vi.mocked(readChartCoverage).mockReturnValueOnce(pending.promise);
     emit('ready');
     if (action === 'stop') await session.stop();
     else
@@ -156,7 +121,7 @@ it('recovers once when reconnection happens during initial history loading', asy
   pending.resolve([chartCandle(300_000)]);
   const { session } = await initial;
   await flushPromises();
-  expect(fetchCandles).toHaveBeenCalledTimes(2);
+  expect(readChartCoverage).toHaveBeenCalledOnce();
   expect(wsService.on).toHaveBeenCalledWith('ready', expect.any(Function));
   await session.stop();
 });

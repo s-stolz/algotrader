@@ -6,6 +6,14 @@ import {
 } from '@/components/Chart/chartSession';
 import type { CandleUpdateMessage, ChartCandle } from '@/types/contracts';
 
+export const brokerKey = {
+  source_type: 'broker' as const,
+  market_id: 1,
+  symbol: 'EURUSD',
+  exchange: 'FX',
+  timeframe: 'M5',
+};
+
 function keyLabel(key: ChartSessionKey): string {
   return `${key.symbol}:${key.exchange ?? ''}:${key.timeframe}`;
 }
@@ -60,10 +68,6 @@ type FakeChartSessionAdapter = ChartSessionSubscriptionsAdapter & {
   requestIndicators(key: ChartSessionKey): Promise<void> | void;
   unsubscribeIndicators(): Promise<void> | void;
   resetIndicatorHistory(): void;
-  reportLiveTailBufferOverflow(
-    key: ChartSessionKey,
-    candle: CandleUpdateMessage,
-  ): void;
   getOldestCandleTimestampMs(): number | null;
   fetchOlderCandles(
     key: ChartSessionKey,
@@ -89,7 +93,7 @@ export function createFakeAdapter() {
       on: vi.fn(),
       off: vi.fn(),
       lastTimestamp: () => 300_000,
-      fetch: vi.fn(async () => []),
+      coverage: { read: vi.fn(async () => []), limitIndicators: vi.fn() },
       merge: vi.fn(),
       recoverIndicators: vi.fn(async () => {}),
     },
@@ -122,9 +126,6 @@ export function createFakeAdapter() {
     }),
     resetIndicatorHistory: vi.fn(() => {
       events.push('reset-indicator-history');
-    }),
-    reportLiveTailBufferOverflow: vi.fn((key, candle) => {
-      events.push(`overflow:${keyLabel(key)}:${candle.timestamp_ms}`);
     }),
     getOldestCandleTimestampMs: vi.fn(() => 300_000),
     fetchOlderCandles: vi.fn((key: ChartSessionKey, endMs: number) => {

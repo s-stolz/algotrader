@@ -74,12 +74,6 @@ export function createChartSessionAdapter({
       on: (event, handler) => wsService.on(event, handler),
       off: (event, handler) => wsService.off(event, handler),
       lastTimestamp: () => candlesticksStore.data.at(-1)?.timestamp_ms ?? null,
-      fetch: (query) =>
-        fetchHistoricalCandles(query.symbol, query.timeframe, {
-          startMs: query.startMs,
-          endMs: query.endMs,
-          exchange: query.exchange,
-        }),
       merge: (candles, live) => {
         const merged = new Map(
           candlesticksStore.data.map((candle) => [candle.timestamp_ms, candle]),
@@ -98,7 +92,7 @@ export function createChartSessionAdapter({
     subscribeCandles: (key, generation) =>
       key.source_type === 'broker' && key.market_id
         ? wsService.send('subscribeCandles', {
-            ...(generation ? { generation } : {}),
+            generation,
             market_id: key.market_id,
             symbol: key.symbol,
             timeframe: key.timeframe,
@@ -187,15 +181,6 @@ export function createChartSessionAdapter({
     },
     reportOlderIndicatorFetchError: (_key, error) => {
       console.error('Failed to fetch older indicator data:', error);
-    },
-    reportLiveTailBufferOverflow: (key, candle) => {
-      console.error(
-        'Live candle tail buffer overflow; refetching chart session.',
-        {
-          candle,
-          key,
-        },
-      );
     },
     reportSubscriptionError: (operation, _key, error) => {
       console.error(`Failed to ${operation} candle subscription:`, error);

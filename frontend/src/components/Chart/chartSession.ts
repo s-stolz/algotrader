@@ -33,8 +33,6 @@ export type ChartSessionLiveCandleReceiver = (
 
 export type ChartSessionSubscriptionOperation = 'subscribe' | 'unsubscribe';
 
-const LIVE_TAIL_BUFFER_CAP = 3;
-
 export type { ChartSessionOlderHistorySignal } from './trade-navigation/tradeHistory';
 
 export interface ChartSessionSubscriptionsAdapter {
@@ -44,7 +42,7 @@ export interface ChartSessionSubscriptionsAdapter {
   hasCandle?(timestamp: number): boolean;
   subscribeCandles(
     key: ChartSessionKey,
-    generation?: string,
+    generation: string,
   ): Promise<void> | void;
   unsubscribeCandles(key: ChartSessionKey): Promise<void> | void;
   onCandleUpdate(handler: ChartSessionCandleHandler): void;
@@ -78,10 +76,6 @@ export interface ChartSessionSubscriptionsAdapter {
     key: ChartSessionKey,
     error: unknown,
   ) => void;
-  reportLiveTailBufferOverflow?: (
-    key: ChartSessionKey,
-    candle: CandleUpdateMessage,
-  ) => void;
   reportSubscriptionError?: (
     operation: ChartSessionSubscriptionOperation,
     key: ChartSessionKey,
@@ -89,19 +83,11 @@ export interface ChartSessionSubscriptionsAdapter {
   ) => void;
 }
 
-interface InFlightCandleFetch {
-  key: ChartSessionKey;
-  revision: number;
-  indicatorCleanup: Promise<void>;
-  liveTail: CandleUpdateMessage[];
-  snapshotTail?: Map<number, CandleUpdateMessage>;
-}
-
 export class ChartSession {
   private activeKey: ChartSessionKey | null = null;
   private listener: ChartSessionCandleHandler | null = null;
   private liveCandleReceiver: ChartSessionLiveCandleReceiver | null = null;
-  private inFlightCandleFetch: InFlightCandleFetch | null = null;
+  private liveDuringHistory: Map<number, CandleUpdateMessage> | null = null;
   private revision = 0;
   private generation?: string;
   private historyRequest?: AbortController;
@@ -157,7 +143,7 @@ export class ChartSession {
     this.activeKey = null;
     this.listener = null;
     this.liveCandleReceiver = null;
-    this.inFlightCandleFetch = null;
+    this.liveDuringHistory = null;
     this.olderHistory.cancel();
 
     if (previousListener) {
@@ -178,54 +164,35 @@ export class ChartSession {
 
     this.adapter.resetIndicatorHistory?.();
     this.activeKey = cloneSessionKey(nextKey);
-    if (tradeTimestampMs === undefined && nextKey.source_type !== 'custom')
-      this.recovery.start(this.activeKey);
     this.liveCandleReceiver = receiveLiveCandle;
-    this.listener = (message) => {
-      this.handleCandleUpdate(message);
-    };
     this.storedM1Times.clear();
-    this.generation =
-      nextKey.source_type === 'broker' ? crypto.randomUUID() : undefined;
-    this.adapter.onCandleUpdate(this.listener);
-
-    if (this.generation && tradeTimestampMs !== undefined) {
+    this.generation = undefined;
+    if (nextKey.source_type === 'broker') {
+      this.generation = crypto.randomUUID();
+      if (tradeTimestampMs === undefined) {
+        this.recovery.start(this.activeKey);
+        this.adapter.preparePreview?.();
+      }
+      this.listener = (message) => this.handleCandleUpdate(message);
+      this.adapter.onCandleUpdate(this.listener);
+    }
+    if (tradeTimestampMs !== undefined) {
+      if (!this.generation) {
+        await indicatorCleanup;
+        if (this.isCurrentSession(nextKey, revision))
+          await this.jumpToTrade(tradeTimestampMs);
+        return;
+      }
       const history = this.jumpToTrade(tradeTimestampMs);
       await Promise.all([history, this.subscribe(nextKey), indicatorCleanup]);
       return;
     }
-    if (this.generation) {
-      this.adapter.preparePreview?.();
-      const history = this.fetchCandlesForSession(
-        nextKey,
-        revision,
-        indicatorCleanup,
-      );
-      await Promise.all([history, this.subscribe(nextKey)]);
-      return;
-    }
-    await this.subscribe(nextKey);
-
-    if (revision !== this.revision) {
-      await indicatorCleanup;
-      if (!sessionKeysEqual(this.activeKey, nextKey)) {
-        await this.unsubscribe(nextKey);
-      }
-      return;
-    }
-
-    if (!sessionKeysEqual(this.activeKey, nextKey)) {
-      await indicatorCleanup;
-      await this.unsubscribe(nextKey);
-      return;
-    }
-
-    if (tradeTimestampMs !== undefined) {
-      await indicatorCleanup;
-      if (revision === this.revision) await this.jumpToTrade(tradeTimestampMs);
-    } else {
-      await this.fetchCandlesForSession(nextKey, revision, indicatorCleanup);
-    }
+    const history = this.fetchCandlesForSession(
+      nextKey,
+      revision,
+      indicatorCleanup,
+    );
+    await Promise.all([history, this.subscribe(nextKey)]);
   }
 
   async stop(): Promise<void> {
@@ -239,7 +206,7 @@ export class ChartSession {
     this.activeKey = null;
     this.listener = null;
     this.liveCandleReceiver = null;
-    this.inFlightCandleFetch = null;
+    this.liveDuringHistory = null;
     this.olderHistory.cancel();
 
     if (previousListener) {
@@ -262,7 +229,7 @@ export class ChartSession {
     this.olderHistory.cancel();
     this.historyRequest?.abort();
     this.recovery.stop();
-    this.inFlightCandleFetch = null;
+    this.liveDuringHistory = null;
     await this.adapter.tradeHistory.load(key, timestampMs);
   }
 
@@ -292,91 +259,27 @@ export class ChartSession {
     }
     if (this.adapter.tradeHistory?.receive(message)) return;
     this.recovery.record(message);
-    if (this.generation) {
-      this.inFlightCandleFetch?.snapshotTail?.set(
-        message.timestamp_ms,
-        message,
-      );
-      if (
-        this.storedM1Times.has(message.timestamp_ms) &&
-        this.adapter.hasCandle?.(message.timestamp_ms)
-      )
-        return;
-      const last = this.adapter.recovery.lastTimestamp();
-      if (last !== null && message.timestamp_ms < last) {
-        if (message.snapshot) this.adapter.recovery.merge([], [message]);
-        return;
-      }
-      this.liveCandleReceiver(message, this.activeKey);
+    this.liveDuringHistory?.set(message.timestamp_ms, message);
+    if (
+      this.storedM1Times.has(message.timestamp_ms) &&
+      this.adapter.hasCandle?.(message.timestamp_ms)
+    )
+      return;
+    const last = this.adapter.recovery.lastTimestamp();
+    if (last !== null && message.timestamp_ms < last) {
+      if (message.snapshot) this.adapter.recovery.merge([], [message]);
       return;
     }
-    if (this.bufferLiveCandleIfFetchInFlight(message, this.activeKey)) {
-      return;
-    }
-
     this.liveCandleReceiver(message, cloneSessionKey(this.activeKey));
   }
 
-  private bufferLiveCandleIfFetchInFlight(
-    message: CandleUpdateMessage,
-    key: ChartSessionKey,
-  ): boolean {
-    const inFlight = this.inFlightCandleFetch;
-    if (!inFlight || !this.isCurrentFetch(inFlight)) {
-      return false;
-    }
-    if (!sessionKeysEqual(inFlight.key, key)) {
-      return false;
-    }
-
-    const last = inFlight.liveTail[inFlight.liveTail.length - 1];
-    const liveCandle = { ...message };
-    if (!last) {
-      inFlight.liveTail.push(liveCandle);
-      return true;
-    }
-
-    if (liveCandle.timestamp_ms < last.timestamp_ms) {
-      return true;
-    }
-
-    if (liveCandle.timestamp_ms === last.timestamp_ms) {
-      inFlight.liveTail[inFlight.liveTail.length - 1] = liveCandle;
-      return true;
-    }
-
-    if (inFlight.liveTail.length < LIVE_TAIL_BUFFER_CAP) {
-      inFlight.liveTail.push(liveCandle);
-    } else {
-      this.handleLiveTailBufferOverflow(inFlight, liveCandle);
-    }
-    return true;
-  }
-
-  private handleLiveTailBufferOverflow(
-    inFlight: InFlightCandleFetch,
-    candle: CandleUpdateMessage,
-  ): void {
-    if (!this.isCurrentFetch(inFlight)) return;
-
-    const sessionKey = cloneSessionKey(inFlight.key);
-    this.adapter.reportLiveTailBufferOverflow?.(sessionKey, { ...candle });
-    void this.fetchCandlesForSession(
-      sessionKey,
-      inFlight.revision,
-      inFlight.indicatorCleanup,
-    );
-  }
-
   private async subscribe(key: ChartSessionKey): Promise<void> {
-    if (key.source_type === 'custom') return;
+    if (!this.generation) return;
     try {
-      if (this.generation)
-        await this.adapter.subscribeCandles(
-          cloneSessionKey(key),
-          this.generation,
-        );
-      else await this.adapter.subscribeCandles(cloneSessionKey(key));
+      await this.adapter.subscribeCandles(
+        cloneSessionKey(key),
+        this.generation,
+      );
     } catch (error) {
       this.adapter.reportSubscriptionError?.(
         'subscribe',
@@ -387,7 +290,7 @@ export class ChartSession {
   }
 
   private async unsubscribe(key: ChartSessionKey): Promise<void> {
-    if (key.source_type === 'custom') return;
+    if (key.source_type !== 'broker') return;
     try {
       await this.adapter.unsubscribeCandles(cloneSessionKey(key));
     } catch (error) {
@@ -416,14 +319,7 @@ export class ChartSession {
   ): Promise<void> {
     const sessionKey = cloneSessionKey(key);
     const retainedCandle = this.lastLiveCandle?.candle;
-    const inFlight: InFlightCandleFetch = {
-      key: sessionKey,
-      revision,
-      indicatorCleanup,
-      liveTail: [],
-      snapshotTail: this.generation ? new Map() : undefined,
-    };
-    this.inFlightCandleFetch = inFlight;
+    this.liveDuringHistory = this.generation ? new Map() : null;
     if (this.generation && retainedCandle) {
       this.recovery.record(retainedCandle);
       this.liveCandleReceiver?.(retainedCandle, sessionKey);
@@ -442,11 +338,8 @@ export class ChartSession {
         candles = await this.adapter.fetchCandles(sessionKey);
       }
     } catch (error) {
-      const shouldReport = this.isCurrentFetch(inFlight);
-      if (this.inFlightCandleFetch === inFlight) {
-        this.inFlightCandleFetch = null;
-      }
-      if (shouldReport) {
+      if (this.isCurrentSession(sessionKey, revision)) {
+        this.liveDuringHistory = null;
         this.adapter.reportCandleFetchError?.(
           cloneSessionKey(sessionKey),
           error,
@@ -455,12 +348,7 @@ export class ChartSession {
       return;
     }
 
-    if (!this.isCurrentFetch(inFlight)) {
-      if (this.inFlightCandleFetch === inFlight) {
-        this.inFlightCandleFetch = null;
-      }
-      return;
-    }
+    if (!this.isCurrentSession(sessionKey, revision)) return;
 
     if (this.generation) {
       this.recovery.historyLoaded(candles.at(-1)?.timestamp_ms ?? null);
@@ -470,65 +358,27 @@ export class ChartSession {
       this.storedM1Times = new Set(key.timeframe === 'M1' ? merged.keys() : []);
       if (retainedCandle && !merged.has(retainedCandle.timestamp_ms))
         merged.set(retainedCandle.timestamp_ms, toChartCandle(retainedCandle));
-      for (const bar of inFlight.snapshotTail?.values() ?? []) {
+      for (const bar of this.liveDuringHistory?.values() ?? []) {
         if (!this.storedM1Times.has(bar.timestamp_ms))
           merged.set(bar.timestamp_ms, toChartCandle(bar));
       }
       candles = [...merged.values()].sort(
         (a, b) => a.timestamp_ms - b.timestamp_ms,
       );
-      this.inFlightCandleFetch = null;
-      await this.adapter.renderCandles(sessionKey, candles);
-      await indicatorCleanup;
-      if (this.isCurrentSession(sessionKey, revision))
-        await this.adapter.requestIndicators(sessionKey);
-      return;
     }
-    // History can omit the open candle when resuming a cached chart.
-    // Closed history stays authoritative once it reaches that timestamp.
-    if (
-      retainedCandle &&
-      retainedCandle.timestamp_ms > (candles.at(-1)?.timestamp_ms ?? -Infinity)
-    ) {
-      candles = [...candles, toChartCandle(retainedCandle)];
-    }
-    await this.adapter.renderCandles(cloneSessionKey(sessionKey), candles);
-
-    if (!this.isCurrentFetch(inFlight)) {
-      if (this.inFlightCandleFetch === inFlight) {
-        this.inFlightCandleFetch = null;
-      }
-      return;
-    }
-
-    if (this.inFlightCandleFetch === inFlight) {
-      this.inFlightCandleFetch = null;
-    }
-    for (const liveCandle of inFlight.liveTail) {
-      this.liveCandleReceiver?.(liveCandle, cloneSessionKey(sessionKey));
-    }
-
+    this.liveDuringHistory = null;
+    await this.adapter.renderCandles(sessionKey, candles);
     await indicatorCleanup;
 
     if (!this.isCurrentSession(sessionKey, revision)) {
       return;
     }
 
-    await this.adapter.requestIndicators(cloneSessionKey(sessionKey));
-    if (this.isCurrentSession(sessionKey, revision)) {
-      this.recovery.historyLoaded(candles.at(-1)?.timestamp_ms ?? null);
-    }
+    await this.adapter.requestIndicators(sessionKey);
   }
 
   private isCurrentSession(key: ChartSessionKey, revision: number): boolean {
     return revision === this.revision && sessionKeysEqual(this.activeKey, key);
-  }
-
-  private isCurrentFetch(inFlight: InFlightCandleFetch): boolean {
-    return (
-      this.inFlightCandleFetch === inFlight &&
-      this.isCurrentSession(inFlight.key, inFlight.revision)
-    );
   }
 }
 

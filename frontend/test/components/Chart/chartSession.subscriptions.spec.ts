@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createChartSession } from '@/components/Chart/chartSession';
-import { createFakeAdapter } from './chartSession.fixtures';
+import { brokerKey, createFakeAdapter } from './chartSession.fixtures';
 
 describe('chart session subscription ownership', () => {
   it('unsubscribes the previous market key and subscribes the new market key', async () => {
@@ -8,41 +8,16 @@ describe('chart session subscription ownership', () => {
     const session = createChartSession(adapter);
     const receiveLiveCandle = vi.fn();
 
+    await session.setSession(brokerKey, receiveLiveCandle);
     await session.setSession(
-      {
-        symbol: 'EURUSD',
-        exchange: 'FX',
-        timeframe: 'M5',
-      },
-      receiveLiveCandle,
-    );
-    await session.setSession(
-      {
-        symbol: 'GBPUSD',
-        exchange: 'FX',
-        timeframe: 'M5',
-      },
+      { ...brokerKey, symbol: 'GBPUSD', market_id: 2 },
       receiveLiveCandle,
     );
 
-    expect(unsubscribes).toEqual([
-      {
-        symbol: 'EURUSD',
-        exchange: 'FX',
-        timeframe: 'M5',
-      },
-    ]);
+    expect(unsubscribes).toEqual([brokerKey]);
     expect(subscribes).toEqual([
-      {
-        symbol: 'EURUSD',
-        exchange: 'FX',
-        timeframe: 'M5',
-      },
-      {
-        symbol: 'GBPUSD',
-        exchange: 'FX',
-        timeframe: 'M5',
-      },
+      brokerKey,
+      { ...brokerKey, symbol: 'GBPUSD', market_id: 2 },
     ]);
   });
 
@@ -52,40 +27,18 @@ describe('chart session subscription ownership', () => {
     const receiveLiveCandle = vi.fn();
 
     await session.setSession(
-      {
-        symbol: 'EURUSD',
-        exchange: 'FX',
-        timeframe: 'M1',
-      },
+      { ...brokerKey, timeframe: 'M1' },
       receiveLiveCandle,
     );
     await session.setSession(
-      {
-        symbol: 'EURUSD',
-        exchange: 'FX',
-        timeframe: 'H1',
-      },
+      { ...brokerKey, timeframe: 'H1' },
       receiveLiveCandle,
     );
 
-    expect(unsubscribes).toEqual([
-      {
-        symbol: 'EURUSD',
-        exchange: 'FX',
-        timeframe: 'M1',
-      },
-    ]);
+    expect(unsubscribes).toEqual([{ ...brokerKey, timeframe: 'M1' }]);
     expect(subscribes).toEqual([
-      {
-        symbol: 'EURUSD',
-        exchange: 'FX',
-        timeframe: 'M1',
-      },
-      {
-        symbol: 'EURUSD',
-        exchange: 'FX',
-        timeframe: 'H1',
-      },
+      { ...brokerKey, timeframe: 'M1' },
+      { ...brokerKey, timeframe: 'H1' },
     ]);
   });
 
@@ -111,16 +64,8 @@ describe('chart session subscription ownership', () => {
       });
       const session = createChartSession(adapter);
       const receiveLiveCandle = vi.fn();
-      const marketA = {
-        symbol: 'EURUSD',
-        exchange: 'FX',
-        timeframe: 'M5',
-      };
-      const marketB = {
-        symbol: 'GBPUSD',
-        exchange: 'FX',
-        timeframe: 'M5',
-      };
+      const marketA = brokerKey;
+      const marketB = { ...brokerKey, symbol: 'GBPUSD', market_id: 2 };
 
       const firstSession = session.setSession(marketA, receiveLiveCandle);
       await session.setSession(marketB, receiveLiveCandle);
@@ -161,14 +106,7 @@ describe('chart session subscription ownership', () => {
     const session = createChartSession(adapter);
     const receiveLiveCandle = vi.fn();
 
-    await session.setSession(
-      {
-        symbol: 'EURUSD',
-        exchange: 'FX',
-        timeframe: 'M5',
-      },
-      receiveLiveCandle,
-    );
+    await session.setSession(brokerKey, receiveLiveCandle);
 
     for (const handler of handlers) {
       handler({
@@ -204,11 +142,7 @@ describe('chart session subscription ownership', () => {
         timeframe: 'M5',
         timestamp_ms: 300_000,
       }),
-      {
-        symbol: 'EURUSD',
-        exchange: 'FX',
-        timeframe: 'M5',
-      },
+      brokerKey,
     );
   });
 });
