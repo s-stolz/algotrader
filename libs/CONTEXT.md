@@ -21,6 +21,12 @@ and shared Python Timeframe helpers. Centralize reusable Timeframe behavior here
   404/409 errors, ordered execution logs, and conditional-operation `updated` flags.
 - Candle shape changes affect the accessor, indicator-api, and backtester.
 
+[CandleFeed](db_accessor_client/db_accessor_client/live_candles.py) owns the
+Redis candle snapshot and cursor used by realtime-service and indicator-api.
+It detects interruption and trimming, builds cold higher-timeframe buckets from
+stored closed M1 candles and the live M1 tail, and gives native bars precedence.
+Ingestion owns durable repair. See the [chart handoff](../docs/contracts/candles.md#joining-a-live-chart).
+
 ## Indicator Engine
 
 `indicator_engine` owns NumPy batch/streaming computation and a separate application

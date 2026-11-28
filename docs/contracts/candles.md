@@ -150,7 +150,7 @@ returns the currently running worker's points and output cursor.
 Chart loading and reconnect read available storage. Sparse intervals can represent
 market closures or ingestion lag. A cold native timeframe can display a provisional
 bucket from stored M1 and the retained M1 tail before the first native update.
-A sparse provisional bucket is reread when overlapping ingestion recovery clears,
+A provisional bucket is reread when overlapping ingestion recovery clears,
 including during market silence. Gap reads use the read-only
 `GET /chart-coverage/{market_id}` status and retry while the interval is under
 recovery. Only ingestion owns durable recovery. Opening a chart never starts a backfill.
