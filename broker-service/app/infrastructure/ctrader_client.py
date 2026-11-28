@@ -3,10 +3,9 @@ import logging
 import threading
 import time
 import uuid
-from dataclasses import replace
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Mapping, Tuple, cast
 
-from app.application.interfaces import BrokerPort, MarketDataPort
+from app.application.interfaces import BrokerPort, MarketDataPort, TrendbarHandler
 from app.domain.instrument_binding import BrokerInstrumentMismatchError, verify_instrument_binding
 from app.domain.models import Account, Deal, Order, Position, Symbol, Tick, Trendbar
 from app.domain.value_objects import (
@@ -77,7 +76,6 @@ from twisted.internet.defer import Deferred
 logger = logging.getLogger(__name__)
 
 TickHandler = Callable[[Tick], Awaitable[None]]
-TrendbarHandler = Callable[[Trendbar], Awaitable[None]]
 
 TRENDBAR_FETCH_CONCURRENCY = 2
 TRENDBAR_RATE_LIMIT_RETRIES = 3
@@ -130,8 +128,8 @@ class CtraderClient(BrokerPort, MarketDataPort):
         self._authorized_accounts: set[int] = set()
 
         # Shutdown state
-        self._continuity = "v1:" + uuid.uuid4().hex
-        self._account_continuity: dict[int, str] = {}
+        self._connection_session = "v1:" + uuid.uuid4().hex
+        self._account_sessions: dict[int, str] = {}
         self._restore_again = False
         self._shutting_down = False
         self._subscription_restore_task: asyncio.Task[None] | None = None
@@ -654,8 +652,8 @@ class CtraderClient(BrokerPort, MarketDataPort):
     def _on_disconnected(self, client: Client, reason: str) -> None:
         # Twisted serializes transport callbacks. Capture identity there, before
         # dispatching event coroutines, so queued old events cannot inherit it.
-        self._continuity = "v1:" + uuid.uuid4().hex
-        self._account_continuity.clear()
+        self._connection_session = "v1:" + uuid.uuid4().hex
+        self._account_sessions.clear()
         if self._shutting_down:
             logger.info("Disconnected from cTrader (graceful shutdown)")
         else:
@@ -738,8 +736,8 @@ class CtraderClient(BrokerPort, MarketDataPort):
             await asyncio.sleep(delay)
             delay = min(30, delay * 2)
 
-    def _session_continuity(self, account_id: int) -> str:
-        return self._account_continuity.get(account_id, self._continuity)
+    def _transport_session(self, account_id: int) -> str:
+        return self._account_sessions.get(account_id, self._connection_session)
 
     def _invalidate_account_subscriptions(self, accounts: set[int]) -> None:
         self._authorized_accounts.difference_update(accounts)
@@ -768,27 +766,29 @@ class CtraderClient(BrokerPort, MarketDataPort):
             else:
                 accounts = {cast(ProtoOAAccountDisconnectEvent, proto).ctidTraderAccountId}
             for account in accounts:
-                self._account_continuity[account] = "v1:" + uuid.uuid4().hex
+                self._account_sessions[account] = "v1:" + uuid.uuid4().hex
             self._loop.call_soon_threadsafe(self._invalidate_account_subscriptions, accounts)
             return
 
         if payload_type == ProtoOASpotEvent().payloadType:
             event = cast(ProtoOASpotEvent, Protobuf.extract(message))
-            continuity = self._session_continuity(event.ctidTraderAccountId)
-            asyncio.run_coroutine_threadsafe(self._emit_tick(event, continuity), self._loop)
+            transport_session = self._transport_session(event.ctidTraderAccountId)
+            asyncio.run_coroutine_threadsafe(self._emit_tick(event, transport_session), self._loop)
 
             if event.trendbar:
                 asyncio.run_coroutine_threadsafe(
-                    self._emit_trendbars(event, continuity), self._loop
+                    self._emit_trendbars(event, transport_session), self._loop
                 )
             return
 
-    async def _emit_tick(self, event: ProtoOASpotEvent, continuity: str | None = None) -> None:
+    async def _emit_tick(
+        self, event: ProtoOASpotEvent, transport_session: str | None = None
+    ) -> None:
         """Emit tick events to registered handlers."""
         key = (event.ctidTraderAccountId, event.symbolId)
-        continuity = continuity or self._session_continuity(key[0])
+        transport_session = transport_session or self._transport_session(key[0])
         async with self._tick_lock:
-            if continuity != self._session_continuity(key[0]):
+            if transport_session != self._transport_session(key[0]):
                 return
             handlers = list(self._tick_handlers.get(key, {}).values())
         if not handlers:
@@ -809,10 +809,12 @@ class CtraderClient(BrokerPort, MarketDataPort):
 
         await asyncio.gather(*(handler(tick) for handler in handlers), return_exceptions=True)
 
-    async def _emit_trendbars(self, event: ProtoOASpotEvent, continuity: str | None = None) -> None:
+    async def _emit_trendbars(
+        self, event: ProtoOASpotEvent, transport_session: str | None = None
+    ) -> None:
         """Emit live trendbars from a spot event to registered handlers."""
-        continuity = continuity or self._session_continuity(event.ctidTraderAccountId)
-        if continuity != self._session_continuity(event.ctidTraderAccountId):
+        transport_session = transport_session or self._transport_session(event.ctidTraderAccountId)
+        if transport_session != self._transport_session(event.ctidTraderAccountId):
             return
         info = self._symbol_cache_for(event.ctidTraderAccountId).get_full_by_id(event.symbolId)
         if not info:
@@ -833,16 +835,15 @@ class CtraderClient(BrokerPort, MarketDataPort):
             async with self._trendbar_lock:
                 handlers = list(self._trendbar_handlers.get(key, {}).values())
 
-            if continuity != self._session_continuity(event.ctidTraderAccountId):
+            if transport_session != self._transport_session(event.ctidTraderAccountId):
                 return
             if not handlers:
                 continue
 
             trendbar = map_trendbar(proto_bar, bid_price=bid_price, digits=info.digits)
-            trendbar = replace(trendbar, continuity=continuity)
             if len(handlers) == 1:
                 try:
-                    await handlers[0](trendbar)
+                    await handlers[0](trendbar, transport_session)
                 except Exception:
                     logger.exception(
                         "Trendbar handler failed for account=%s symbol_id=%s timeframe=%s",
@@ -853,7 +854,7 @@ class CtraderClient(BrokerPort, MarketDataPort):
                 continue
 
             await asyncio.gather(
-                *(handler(trendbar) for handler in handlers),
+                *(handler(trendbar, transport_session) for handler in handlers),
                 return_exceptions=True,
             )
 
@@ -907,9 +908,9 @@ class CtraderClient(BrokerPort, MarketDataPort):
         await self._send_account_session_request(account_id, req)
 
     async def _send_account_session_request(self, account_id: int, request: Message) -> Message:
-        continuity = self._session_continuity(account_id)
+        transport_session = self._transport_session(account_id)
         response = await self._send_request(request)
-        if continuity != self._session_continuity(account_id):
+        if transport_session != self._transport_session(account_id):
             raise RuntimeError("cTrader account session changed during request")
         return response
 
@@ -920,10 +921,10 @@ class CtraderClient(BrokerPort, MarketDataPort):
         if timeout_seconds <= 0:
             timeout_seconds = 1
 
-        continuity = self._continuity
+        transport_session = self._connection_session
         deferred = self._client.send(message, responseTimeoutInSeconds=timeout_seconds)
         response = await self._await_deferred(deferred)
-        if continuity != self._continuity:
+        if transport_session != self._connection_session:
             raise RuntimeError("cTrader connection changed during request")
 
         return cast(Message, Protobuf.extract(response))

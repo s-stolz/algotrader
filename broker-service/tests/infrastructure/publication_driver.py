@@ -55,8 +55,8 @@ async def main():  # noqa: C901
                 *(Decimal("1") for _ in range(4)),
                 v=1,
                 t=timestamp,
-                continuity="unchanged-broker-connection",
-            )
+            ),
+            "unchanged-broker-connection",
         )
 
     async def drain(count):

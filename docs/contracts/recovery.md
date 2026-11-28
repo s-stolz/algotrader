@@ -123,7 +123,7 @@ loop. A server-side account disconnect or token invalidation changes the identit
 for each affected account, even when the underlying application socket stays open.
 The broker uses the current access token to authorize and restore its desired
 spot and trendbar subscriptions. Live event dispatch captures the session identity. A dispatch delayed across the
-change is discarded; subsequent history recovers it. The stream registry stamps each Candle's transport session before queueing it.
+change is discarded; subsequent history recovers it. The stream registry queues each Candle alongside its captured transport session.
 The single FIFO writer assigns a random publication identity for that queued
 session and the stream's current loss revision. Already queued old transport
 sessions stay ordered before newer ones, rather than borrowing the latest

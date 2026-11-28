@@ -42,12 +42,16 @@ class ChartPublicationTests(unittest.IsolatedAsyncioTestCase):
                     *(Decimal(20) for _ in range(4)),
                     v=1,
                     t=60000,
-                    continuity="one",
                 )
 
-                async def publish(ts, instrument=10, **kw):
+                async def publish(ts, instrument=10, session="one", **kw):
                     await publisher.publish_candle(
-                        AccountId(123), "BTCUSD", Timeframe.M1, instrument, replace(bar, t=ts, **kw)
+                        AccountId(123),
+                        "BTCUSD",
+                        Timeframe.M1,
+                        instrument,
+                        session,
+                        replace(bar, t=ts, **kw),
                     )
 
                 await publish(60000)
@@ -66,7 +70,7 @@ class ChartPublicationTests(unittest.IsolatedAsyncioTestCase):
                 assert following and following[0]
                 assert isinstance(following[0][1], dict)
                 self.assertEqual(set(following[0][1]), set("ohlcvt"))
-                await publish(180000, continuity="two", instrument=15)
+                await publish(180000, session="two", instrument=15)
                 state = await redis.hgetall("chart-tail:" + key)
                 last_id = following[0][0]
                 assert isinstance(last_id, str)
@@ -74,20 +78,20 @@ class ChartPublicationTests(unittest.IsolatedAsyncioTestCase):
                 assert following
                 self.assertEqual(following[0], (state["boundary"], {"event": "interrupted"}))
                 self.assertEqual((state["previous"], state["instrument"]), ("", "15"))
-                await publish(240000, continuity="two", instrument=15)
-                await publish(180000, continuity="two", instrument=15, v=99)
+                await publish(240000, session="two", instrument=15)
+                await publish(180000, session="two", instrument=15, v=99)
                 state = await redis.hgetall("chart-tail:" + key)
                 self.assertEqual(json.loads(state["previous"])["v"], "99")
                 self.assertEqual(json.loads(state["current"])["t"], "240000")
                 for t in (300000, 60000, 240000, 180000):
-                    await publish(t, continuity="late")
+                    await publish(t, session="late")
                     state = await redis.hgetall("chart-tail:" + key)
                     self.assertEqual(json.loads(state["current"])["t"], "300000")
                     if t != 300000:
                         expected = "60000" if t == 60000 else "240000"
                         self.assertEqual(json.loads(state["previous"])["t"], expected)
                 await redis.delete(key)
-                await publish(360000, continuity="late")
+                await publish(360000, session="late")
                 recreated = await redis.xrange(key)
                 assert recreated
                 self.assertEqual(recreated[0][1], {"event": "interrupted"})
@@ -95,7 +99,7 @@ class ChartPublicationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(state["previous"], "")
                 self.assertEqual(state["boundary"], recreated[0][0])
                 await redis.xtrim(key, maxlen=0, approximate=False)
-                await publish(420000, continuity="late")
+                await publish(420000, session="late")
                 resumed = await redis.xrange(key)
                 assert resumed
                 self.assertEqual(len(resumed), 1)

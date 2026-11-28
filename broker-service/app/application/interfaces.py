@@ -1,5 +1,5 @@
 from abc import abstractmethod
-from typing import Any, AsyncIterator, Mapping, Protocol
+from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, Protocol
 
 from app.domain.models import Account, Deal, Order, Position, Symbol, Tick, Trendbar
 from app.domain.value_objects import (
@@ -12,6 +12,9 @@ from app.domain.value_objects import (
     Timeframe,
     TrendbarStreamStatus,
 )
+
+
+TrendbarHandler = Callable[[Trendbar, str], Awaitable[None]]
 
 
 class BrokerPort(Protocol):
@@ -94,6 +97,7 @@ class RedisPublisherPort(Protocol):
         symbol: str,
         timeframe: Timeframe,
         instrument_id: int,
+        publication_session: str,
         candle: Trendbar,
     ) -> None: ...
 

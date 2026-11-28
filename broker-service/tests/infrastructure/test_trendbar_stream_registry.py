@@ -15,7 +15,7 @@ from app.settings import Settings
 class TrendbarStreamRegistryTests(unittest.IsolatedAsyncioTestCase):
     async def test_publishes_every_live_update(self) -> None:
         published: list[Trendbar] = []
-        handler: Callable[[Trendbar], Awaitable[None]] | None = None
+        handler: Callable[[Trendbar, str], Awaitable[None]] | None = None
 
         async def subscribe_fn(account_id, symbol, timeframe, callback, expected_symbol_id=None):
             nonlocal handler
@@ -31,7 +31,7 @@ class TrendbarStreamRegistryTests(unittest.IsolatedAsyncioTestCase):
         async def unsubscribe_fn(_subscription):
             return None
 
-        async def publisher(_account_id, _symbol, _timeframe, _instrument_id, bar):
+        async def publisher(_account_id, _symbol, _timeframe, _instrument_id, _session, bar):
             published.append(bar)
 
         registry = TrendbarStreamRegistry(
@@ -52,7 +52,8 @@ class TrendbarStreamRegistryTests(unittest.IsolatedAsyncioTestCase):
                 c=Decimal("1.15"),
                 v=10,
                 t=1000,
-            )
+            ),
+            "connection",
         )
         await handler(
             Trendbar(
@@ -62,7 +63,8 @@ class TrendbarStreamRegistryTests(unittest.IsolatedAsyncioTestCase):
                 c=Decimal("1.18"),
                 v=12,
                 t=1000,
-            )
+            ),
+            "connection",
         )
         await handler(
             Trendbar(
@@ -72,7 +74,8 @@ class TrendbarStreamRegistryTests(unittest.IsolatedAsyncioTestCase):
                 c=Decimal("1.26"),
                 v=11,
                 t=1060,
-            )
+            ),
+            "connection",
         )
 
         await asyncio.wait_for(self._wait_for_publish_count(published, 3), timeout=1.0)
@@ -82,8 +85,8 @@ class TrendbarStreamRegistryTests(unittest.IsolatedAsyncioTestCase):
         await registry.stop_trendbar_stream(AccountId(1), "EURUSD", Timeframe.M1)
         await registry.start_trendbar_stream(AccountId(1), "EURUSD", Timeframe.M1)
         try:
-            await old_handler(published[0])
-            await handler(published[-1])
+            await old_handler(published[0], "connection")
+            await handler(published[-1], "connection")
             await asyncio.wait_for(self._wait_for_publish_count(published, 4), timeout=1.0)
             self.assertEqual([bar.t for bar in published[3:]], [1060])
         finally:

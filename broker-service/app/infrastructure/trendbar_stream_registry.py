@@ -5,9 +5,10 @@ import contextlib
 import logging
 import time
 import uuid
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass
 from typing import Awaitable, Callable, Dict, Tuple
 
+from app.application.interfaces import TrendbarHandler
 from app.domain.instrument_binding import verify_instrument_binding
 from app.domain.models import Trendbar
 from app.domain.value_objects import (
@@ -20,8 +21,7 @@ from app.settings import Settings
 
 logger = logging.getLogger(__name__)
 
-TrendbarHandler = Callable[[Trendbar], Awaitable[None]]
-TrendbarPublisher = Callable[[AccountId, str, Timeframe, int, Trendbar], Awaitable[None]]
+TrendbarPublisher = Callable[[AccountId, str, Timeframe, int, str, Trendbar], Awaitable[None]]
 
 TrendbarSubscribeFn = Callable[
     [int, str, Timeframe, TrendbarHandler, int | None],
@@ -33,7 +33,7 @@ TrendbarUnsubscribeFn = Callable[[TrendbarSubscription], Awaitable[None]]
 @dataclass(slots=True)
 class TrendbarStreamEntry:
     subscription: TrendbarSubscription
-    queue: asyncio.Queue[Trendbar]
+    queue: asyncio.Queue[tuple[Trendbar, str]]
     writer_task: asyncio.Task[None]
     account_id: AccountId
     symbol: str
@@ -42,8 +42,6 @@ class TrendbarStreamEntry:
     last_bar_at: float | None = None
     error: str | None = None
     loss_revision: int = 0
-    source_continuity: str | None = None
-    continuity: str = field(default_factory=lambda: "v1:" + uuid.uuid4().hex)
 
 
 class TrendbarStreamRegistry:
@@ -83,7 +81,9 @@ class TrendbarStreamRegistry:
             if len(self._streams) >= self._settings.broker_max_trendbar_streams:
                 raise RuntimeError("Reached maximum number of concurrent trendbar streams")
 
-            queue: asyncio.Queue[Trendbar] = asyncio.Queue(maxsize=self._settings.tick_queue_size)
+            queue: asyncio.Queue[tuple[Trendbar, str]] = asyncio.Queue(
+                maxsize=self._settings.tick_queue_size
+            )
 
             # Placeholder entry to make handler registration re-entrant safe.
             placeholder_subscription = TrendbarSubscription(
@@ -105,16 +105,11 @@ class TrendbarStreamRegistry:
             )
             self._streams[key] = entry
 
-            async def enqueue_bar(bar: Trendbar) -> None:
+            async def enqueue_bar(bar: Trendbar, transport_session: str) -> None:
                 if self._streams.get(key) is not entry:
                     return
-                if bar.continuity != entry.source_continuity:
-                    entry.source_continuity = bar.continuity
-                    entry.continuity = "v1:" + uuid.uuid4().hex
-                # Capture the source session before independent writer tasks run.
-                bar = replace(bar, continuity=entry.continuity)
                 try:
-                    entry.queue.put_nowait(bar)
+                    entry.queue.put_nowait((bar, transport_session))
                 except asyncio.QueueFull:
                     # Keep loss outside the lossy queue. The FIFO writer observes
                     # it before starting its next publication, including old bars.
@@ -127,7 +122,7 @@ class TrendbarStreamRegistry:
                         entry.loss_revision,
                     )
                     _ = entry.queue.get_nowait()
-                    entry.queue.put_nowait(bar)
+                    entry.queue.put_nowait((bar, transport_session))
 
             try:
                 if self._reset_snapshot:
@@ -206,23 +201,24 @@ class TrendbarStreamRegistry:
                 )
 
     async def _writer(self, entry: TrendbarStreamEntry) -> None:
-        publication_source: tuple[str | None, int] | None = None
-        publication_continuity = ""
+        publication_source: tuple[str, int] | None = None
+        publication_session = ""
         while True:
-            bar = await entry.queue.get()
+            bar, transport_session = await entry.queue.get()
             backoff = 1
             while True:
-                source = (bar.continuity, entry.loss_revision)
+                source = (transport_session, entry.loss_revision)
                 if source != publication_source:
                     publication_source = source
-                    publication_continuity = "v1:" + uuid.uuid4().hex
+                    publication_session = "v1:" + uuid.uuid4().hex
                 try:
                     await self._publish_candle(
                         entry.account_id,
                         entry.symbol,
                         entry.timeframe,
                         entry.subscription.symbol_id,
-                        replace(bar, continuity=publication_continuity),
+                        publication_session,
+                        bar,
                     )
                     entry.last_bar_at = time.time()
                     entry.error = None

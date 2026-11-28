@@ -22,10 +22,9 @@ def publication_redis(side_effect=None):
 
     async def evaluate(keys, args):
         fields = json.loads(args[3])
-        assert set(fields) == set("ohlcvt")
         return await writes(keys[0], {**fields, "publication_session": args[0]})
 
-    return Mock(register_script=Mock(return_value=evaluate), xadd=writes)
+    return Mock(register_script=Mock(return_value=evaluate), publication_calls=writes)
 
 
 class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
@@ -117,9 +116,9 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
         await self.registry(restarted, restarted_redis)
         await restarted._emit_trendbars(self.event(4))
         async with asyncio.timeout(1):
-            while not restarted_redis.xadd.await_count:
+            while not restarted_redis.publication_calls.await_count:
                 await asyncio.sleep(0)
-        key, fields = restarted_redis.xadd.call_args.args
+        key, fields = restarted_redis.publication_calls.call_args.args
         self.assertEqual(key, "candles:123:EURUSD:M1")
         self.assertTrue(all(key == old_key for old_key, _ in delivered))
         self.assertNotIn(fields["publication_session"], sessions)
@@ -135,10 +134,10 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
         await old
         await client._emit_trendbars(self.event(2))
         async with asyncio.timeout(1):
-            while not redis.xadd.await_count:
+            while not redis.publication_calls.await_count:
                 await asyncio.sleep(0)
-        self.assertEqual(redis.xadd.await_count, 1)
-        self.assertEqual(redis.xadd.call_args.args[1]["t"], "120000")
+        self.assertEqual(redis.publication_calls.await_count, 1)
+        self.assertEqual(redis.publication_calls.call_args.args[1]["t"], "120000")
 
     async def test_account_invalidation_changes_published_session_and_discards_stale_bar(self):
         from importlib import import_module
@@ -164,9 +163,9 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
         await stale
         await client._emit_trendbars(self.event(3))
         async with asyncio.timeout(1):
-            while redis.xadd.await_count < 2:
+            while redis.publication_calls.await_count < 2:
                 await asyncio.sleep(0)
-        rows = [call.args[1] for call in redis.xadd.await_args_list]
+        rows = [call.args[1] for call in redis.publication_calls.await_args_list]
         self.assertEqual([row["t"] for row in rows], ["60000", "180000"])
         self.assertNotEqual(rows[0]["publication_session"], rows[1]["publication_session"])
 
@@ -227,10 +226,10 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(status.running)
         await client._emit_trendbars(self.event(1))
         async with asyncio.timeout(1):
-            while not redis.xadd.await_count:
+            while not redis.publication_calls.await_count:
                 await asyncio.sleep(0)
         await asyncio.sleep(0)
-        self.assertEqual(redis.xadd.await_count, 1)
+        self.assertEqual(redis.publication_calls.await_count, 1)
 
     async def test_old_subscription_receipt_cannot_mark_new_connection_active(self):
         from importlib import import_module
@@ -281,11 +280,11 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
             await registry.start_trendbar_stream(AccountId(123), "EURUSD", Timeframe.M1)
             await client._emit_trendbars(self.event(1))
             async with asyncio.timeout(1):
-                while not redis.xadd.await_count:
+                while not redis.publication_calls.await_count:
                     await asyncio.sleep(0)
             self.assertEqual(requests.count("ProtoOASubscribeSpotsReq"), 2)
             self.assertEqual(requests.count("ProtoOASubscribeLiveTrendbarReq"), 1)
-            self.assertEqual(redis.xadd.await_count, 1)
+            self.assertEqual(redis.publication_calls.await_count, 1)
             await registry.shutdown()
 
     async def test_healthy_market_publishes_through_another_markets_subscription_retries(self):
@@ -346,7 +345,7 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
                     event.symbolId = 2
                     client._on_message(client._client, wrap(event))
                     async with asyncio.timeout(1):
-                        while redis.xadd.await_count < len(delays):
+                        while redis.publication_calls.await_count < len(delays):
                             await real_sleep(0)
                     if len(delays) == 7:
                         failing = False
@@ -381,7 +380,7 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
                         else "ProtoOASubscribeSpotsReq"
                     )
                     self.assertEqual(requests.count((other_request, 1)), 1)
-                    published = [call.args for call in redis.xadd.call_args_list]
+                    published = [call.args for call in redis.publication_calls.call_args_list]
                     self.assertEqual([key for key, _ in published], ["candles:123:GBPUSD:M1"] * 7)
                     self.assertEqual(
                         [fields["t"] for _, fields in published],
@@ -392,13 +391,13 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
                     )
                     await registry.shutdown()
 
-    async def test_direct_live_publication_without_identity_fails_closed(self):
+    async def test_empty_publication_session_is_rejected(self):
         redis = publication_redis()
         publisher = RedisStreamsPublisher(redis, Settings())
         bar = Trendbar(*(Decimal("1") for _ in range(4)), v=1, t=60000)
         with self.assertRaises(ValueError):
-            await publisher.publish_candle(AccountId(1), "EURUSD", Timeframe.M1, 1, bar)
-        redis.xadd.assert_not_awaited()
+            await publisher.publish_candle(AccountId(1), "EURUSD", Timeframe.M1, 1, "", bar)
+        redis.publication_calls.assert_not_awaited()
 
     async def test_overflow_is_observed_before_next_publication_without_disconnect(self):
         client = self.client()

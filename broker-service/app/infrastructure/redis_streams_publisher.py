@@ -38,11 +38,12 @@ class RedisStreamsPublisher(RedisPublisherPort):
         symbol: str,
         timeframe: Timeframe,
         instrument_id: int,
+        publication_session: str,
         candle: Trendbar,
     ) -> None:
         key = f"candles:{account_id}:{symbol}:{timeframe.value}"
-        if not candle.continuity:
-            raise ValueError("Live Candle publication requires continuity")
+        if not publication_session:
+            raise ValueError("Live Candle publication requires a publication session")
         d = candle.digits
         fields = {
             "o": f"{candle.o:.{d}f}",
@@ -56,7 +57,7 @@ class RedisStreamsPublisher(RedisPublisherPort):
         await self._append_candle(
             keys=[key, f"chart-tail:{key}"],
             args=[
-                candle.continuity,
+                publication_session,
                 str(instrument_id),
                 self._environment,
                 payload,
