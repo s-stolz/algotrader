@@ -28,7 +28,7 @@ local current = encoded
 if same and tonumber(timestamp) > tonumber(old[5]) then
     previous = old[6]
 elseif same and tonumber(timestamp) < tonumber(old[5]) then
-    if previous ~= '' and tonumber(cjson.decode(previous).t) == tonumber(timestamp) then
+    if previous == '' or tonumber(cjson.decode(previous).t) <= tonumber(timestamp) then
         previous = encoded
     end
     current = old[6]

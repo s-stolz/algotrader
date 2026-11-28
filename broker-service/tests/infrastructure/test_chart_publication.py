@@ -79,6 +79,13 @@ class ChartPublicationTests(unittest.IsolatedAsyncioTestCase):
                 state = await redis.hgetall("chart-tail:" + key)
                 self.assertEqual(json.loads(state["previous"])["v"], "99")
                 self.assertEqual(json.loads(state["current"])["t"], "240000")
+                for t in (300000, 60000, 240000, 180000):
+                    await publish(t, continuity="late")
+                    state = await redis.hgetall("chart-tail:" + key)
+                    self.assertEqual(json.loads(state["current"])["t"], "300000")
+                    if t != 300000:
+                        expected = "60000" if t == 60000 else "240000"
+                        self.assertEqual(json.loads(state["previous"])["t"], expected)
             finally:
                 await redis.aclose()
                 process.terminate()
