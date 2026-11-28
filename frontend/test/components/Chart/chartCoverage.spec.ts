@@ -100,3 +100,36 @@ it('rereads a quiet market on reconnect before a new live candle arrives', async
     recovery.stop();
   }
 });
+
+it('keeps a fresh M30 snapshot when reconnect storage returns later', async () => {
+  const { adapter } = createFakeAdapter();
+  const key = {
+    market_id: 1,
+    symbol: 'EURUSD',
+    timeframe: 'M30',
+    exchange: 'FX',
+  };
+  const reply = deferred<ReturnType<typeof chartCandle>[]>();
+  const coverage = {
+    read: vi.fn(() => reply.promise),
+    limitIndicators: vi.fn(),
+  };
+  const join = new ChartCoverage(key, adapter.recovery, coverage);
+  const start = 1800000;
+  join.history(start);
+  join.reconnect(start, start * 2);
+  const native = {
+    ...candleUpdate(start, 99),
+    snapshot: true,
+    snapshotStart: true,
+  };
+  join.record(native);
+  join.record(candleUpdate(start * 2));
+  reply.resolve([chartCandle(start, 3)]);
+  await flushPromises();
+  expect(adapter.recovery.merge).toHaveBeenCalledWith(
+    [chartCandle(start, 3)],
+    [native],
+  );
+  join.stop();
+});

@@ -23,7 +23,11 @@ export interface ChartCoverageAdapter {
 export class ChartCoverage {
   private latest: number | null = null;
   private firstLive: number | null = null;
-  private gaps: CoverageInterval[] = [];
+  private gaps: {
+    interval: CoverageInterval;
+    live: Map<number, CandleUpdateMessage>;
+  }[] = [];
+  private lastObservation?: CandleUpdateMessage;
   private running = false;
   private loaded = false;
   private readonly retry = new CoverageRetry();
@@ -47,6 +51,7 @@ export class ChartCoverage {
   }
 
   reconnect(startMs: number, now: number) {
+    this.lastObservation = undefined;
     const endMs = startMs + Math.floor((now - startMs) / this.step) * this.step;
     this.check(startMs, endMs, true);
   }
@@ -56,14 +61,24 @@ export class ChartCoverage {
     const resuming = Boolean(message.snapshotStart && this.firstLive !== null);
     this.firstLive ??= time;
     if (this.latest !== null) this.check(this.latest, time, resuming);
+    if (this.step > 60_000) {
+      this.lastObservation = message;
+      for (const { interval, live } of this.gaps) {
+        if (interval.startMs <= time && time < interval.endMs)
+          live.set(time, message);
+      }
+    }
     this.latest = Math.max(this.latest ?? time, time);
   }
 
   private check(previous: number, next: number, resuming = false) {
     if (next <= previous || (!resuming && next <= previous + this.step)) return;
-    this.gaps.push({ startMs: previous, endMs: next });
+    const live = new Map<number, CandleUpdateMessage>();
+    if (this.lastObservation?.timestamp_ms === previous && !resuming)
+      live.set(previous, this.lastObservation);
+    this.gaps.push({ interval: { startMs: previous, endMs: next }, live });
     this.coverage.limitIndicators(
-      Math.min(...this.gaps.map((gap) => gap.startMs)),
+      Math.min(...this.gaps.map((gap) => gap.interval.startMs)),
     );
     void this.repair();
   }
@@ -80,10 +95,10 @@ export class ChartCoverage {
     const { signal } = this.controller;
     try {
       while (this.gaps.length) {
-        const gap = this.gaps[0];
+        const { interval: gap, live } = this.gaps[0];
         const candles = await this.coverage.read(this.key, gap, signal);
         signal.throwIfAborted();
-        this.adapter.merge(candles, []);
+        this.adapter.merge(candles, [...live.values()]);
         await this.adapter.recoverIndicators(
           { ...this.key, ...gap },
           () => !signal.aborted,
@@ -94,7 +109,7 @@ export class ChartCoverage {
         this.retry.reset();
         this.coverage.limitIndicators(
           this.gaps.length
-            ? Math.min(...this.gaps.map((item) => item.startMs))
+            ? Math.min(...this.gaps.map((item) => item.interval.startMs))
             : null,
         );
       }
