@@ -13,7 +13,6 @@ from app.domain.value_objects import (
     TrendbarStreamStatus,
 )
 
-
 TrendbarHandler = Callable[[Trendbar, str], Awaitable[None]]
 
 

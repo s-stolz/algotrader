@@ -1,7 +1,7 @@
 import asyncio
 import json
 import unittest
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -17,12 +17,19 @@ ProtoOASpotEvent = getattr(OpenApiMessages_pb2, "ProtoOASpotEvent")
 ProtoOATrendbar = getattr(OpenApiModelMessages_pb2, "ProtoOATrendbar")
 
 
+@dataclass(frozen=True)
+class Publication:
+    stream: str
+    timestamp: str
+    session: str
+
+
 def publication_redis(side_effect=None):
     writes = AsyncMock(side_effect=side_effect)
 
     async def evaluate(keys, args):
         fields = json.loads(args[3])
-        return await writes(keys[0], {**fields, "publication_session": args[0]})
+        return await writes(Publication(keys[0], fields["t"], args[0]))
 
     return Mock(register_script=Mock(return_value=evaluate), publication_calls=writes)
 
@@ -90,11 +97,11 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
         delivered = []
         entered, release = asyncio.Event(), asyncio.Event()
 
-        async def publish(key, fields, **kwargs):
+        async def publish(publication):
             if not delivered:
                 entered.set()
                 await release.wait()
-            delivered.append((key, fields))
+            delivered.append(publication)
 
         redis = publication_redis(publish)
         await self.registry(client, redis)
@@ -107,10 +114,10 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(1):
             while len(delivered) < 3:
                 await asyncio.sleep(0)
-        sessions = [fields["publication_session"] for _, fields in delivered]
+        sessions = [p.session for p in delivered]
         self.assertEqual(sessions[0], sessions[1])
         self.assertNotEqual(sessions[1], sessions[2])
-        self.assertEqual([fields["t"] for _, fields in delivered], ["60000", "120000", "180000"])
+        self.assertEqual([p.timestamp for p in delivered], ["60000", "120000", "180000"])
         restarted = self.client()
         restarted_redis = publication_redis()
         await self.registry(restarted, restarted_redis)
@@ -118,10 +125,10 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(1):
             while not restarted_redis.publication_calls.await_count:
                 await asyncio.sleep(0)
-        key, fields = restarted_redis.publication_calls.call_args.args
-        self.assertEqual(key, "candles:123:EURUSD:M1")
-        self.assertTrue(all(key == old_key for old_key, _ in delivered))
-        self.assertNotIn(fields["publication_session"], sessions)
+        publication = restarted_redis.publication_calls.call_args.args[0]
+        self.assertEqual(publication.stream, "candles:123:EURUSD:M1")
+        self.assertTrue(all(publication.stream == p.stream for p in delivered))
+        self.assertNotIn(publication.session, sessions)
 
     async def test_stale_event_waiting_for_handlers_is_discarded_after_disconnect(self):
         client = self.client()
@@ -137,7 +144,7 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
             while not redis.publication_calls.await_count:
                 await asyncio.sleep(0)
         self.assertEqual(redis.publication_calls.await_count, 1)
-        self.assertEqual(redis.publication_calls.call_args.args[1]["t"], "120000")
+        self.assertEqual(redis.publication_calls.call_args.args[0].timestamp, "120000")
 
     async def test_account_invalidation_changes_published_session_and_discards_stale_bar(self):
         from importlib import import_module
@@ -165,9 +172,9 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(1):
             while redis.publication_calls.await_count < 2:
                 await asyncio.sleep(0)
-        rows = [call.args[1] for call in redis.publication_calls.await_args_list]
-        self.assertEqual([row["t"] for row in rows], ["60000", "180000"])
-        self.assertNotEqual(rows[0]["publication_session"], rows[1]["publication_session"])
+        rows = [call.args[0] for call in redis.publication_calls.await_args_list]
+        self.assertEqual([row.timestamp for row in rows], ["60000", "180000"])
+        self.assertNotEqual(rows[0].session, rows[1].session)
 
     async def test_tick_start_interrupted_by_account_loss_leaves_no_handler_to_restore(self):
         from importlib import import_module
@@ -380,15 +387,13 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
                         else "ProtoOASubscribeSpotsReq"
                     )
                     self.assertEqual(requests.count((other_request, 1)), 1)
-                    published = [call.args for call in redis.publication_calls.call_args_list]
-                    self.assertEqual([key for key, _ in published], ["candles:123:GBPUSD:M1"] * 7)
+                    published = [call.args[0] for call in redis.publication_calls.call_args_list]
+                    self.assertEqual([p.stream for p in published], ["candles:123:GBPUSD:M1"] * 7)
                     self.assertEqual(
-                        [fields["t"] for _, fields in published],
+                        [p.timestamp for p in published],
                         ["60000", "120000", "180000", "240000", "300000", "360000", "420000"],
                     )
-                    self.assertEqual(
-                        len({fields["publication_session"] for _, fields in published}), 1
-                    )
+                    self.assertEqual(len({p.session for p in published}), 1)
                     await registry.shutdown()
 
     async def test_empty_publication_session_is_rejected(self):
@@ -404,11 +409,11 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
         delivered = []
         entered, release = asyncio.Event(), asyncio.Event()
 
-        async def publish(key, fields, **kwargs):
+        async def publish(publication):
             if not delivered:
                 entered.set()
                 await release.wait()
-            delivered.append(fields)
+            delivered.append(publication)
 
         await self.registry(client, publication_redis(publish), queue_size=1)
         await client._emit_trendbars(self.event(1))
@@ -423,11 +428,9 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(1):
             while len(delivered) < 3:
                 await asyncio.sleep(0)
-        self.assertEqual([d["t"] for d in delivered], ["60000", "240000", "300000"])
-        self.assertNotEqual(
-            delivered[0]["publication_session"], delivered[1]["publication_session"]
-        )
-        self.assertEqual(delivered[1]["publication_session"], delivered[2]["publication_session"])
+        self.assertEqual([p.timestamp for p in delivered], ["60000", "240000", "300000"])
+        self.assertNotEqual(delivered[0].session, delivered[1].session)
+        self.assertEqual(delivered[1].session, delivered[2].session)
 
     async def test_failed_publications_retry_and_protect_old_queued_bars(self):
         client = self.client()
@@ -440,11 +443,11 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
             await release.wait()
             await real_sleep(0)
 
-        async def publish(key, fields, **kwargs):
-            attempts.append(fields)
+        async def publish(publication):
+            attempts.append(publication)
             if len(attempts) in (2, 3):
                 raise OSError("Redis unavailable")
-            delivered.append(fields)
+            delivered.append(publication)
 
         await self.registry(client, publication_redis(publish))
         await client._emit_trendbars(self.event(1))
@@ -459,9 +462,7 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
             async with asyncio.timeout(1):
                 while len(delivered) < 3:
                     await real_sleep(0)
-        self.assertEqual([d["t"] for d in delivered], ["60000", "120000", "180000"])
-        self.assertNotEqual(
-            delivered[0]["publication_session"], delivered[1]["publication_session"]
-        )
-        self.assertEqual(delivered[1]["publication_session"], delivered[2]["publication_session"])
-        self.assertNotEqual(attempts[2]["publication_session"], delivered[1]["publication_session"])
+        self.assertEqual([p.timestamp for p in delivered], ["60000", "120000", "180000"])
+        self.assertNotEqual(delivered[0].session, delivered[1].session)
+        self.assertEqual(delivered[1].session, delivered[2].session)
+        self.assertNotEqual(attempts[2].session, delivered[1].session)
