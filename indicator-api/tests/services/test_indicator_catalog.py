@@ -87,6 +87,7 @@ class SingleRegistrationTests(unittest.IsolatedAsyncioTestCase):
             manager = LiveIndicatorManager(cache, live_market_resolver("TEST"))
             manager._redis = Mock(
                 xrevrange=AsyncMock(return_value=[]),
+                exists=AsyncMock(return_value=0),
                 hgetall=AsyncMock(return_value={}),
                 xread=AsyncMock(return_value=[]),
                 close=AsyncMock(),

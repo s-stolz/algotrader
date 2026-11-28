@@ -70,6 +70,18 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
         redis.hgetall.return_value["instrument"] = "11"
         self.assertFalse((await feed.snapshot()).points)
 
+    async def test_quiet_trimmed_stream_preserves_snapshot_until_key_is_deleted(self):
+        feed, redis = self.feed()
+        redis.xrevrange.return_value = []
+        redis.exists = AsyncMock(return_value=True)
+        redis.hgetall.return_value = self.snapshot("7-0", self.fields(60000), self.fields(120000))
+        snapshot = await feed.snapshot()
+        self.assertEqual([p["timestamp_ms"] for p in snapshot.points], [60000, 120000])
+        self.assertEqual(feed.cursor, "7-0")
+        redis.exists.return_value = False
+        self.assertEqual((await feed.snapshot()).points, [])
+        self.assertEqual(feed.cursor, "0-0")
+
     async def test_cold_bucket_uses_raw_minutes_and_replaces_revisions(self):
         for timeframe, step in (("M5", 5), ("M30", 30), ("H1", 60), ("W1", 10080), ("MN1", 43200)):
             with self.subTest(timeframe=timeframe):

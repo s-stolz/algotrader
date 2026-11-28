@@ -62,8 +62,11 @@ class CandleFeed:
         # A missing snapshot (empty stream / rolling upgrade) still needs a concrete cursor.
         tail = await self.redis.xrevrange(key, count=1)
         cursor = tail[0][0] if tail else "0-0"
+        # Trimming to zero preserves the stream key and its last generated ID.
+        if not tail and not await self.redis.exists(key):
+            return ChartPointBatch([], True, cursor)
         values = await self.redis.hgetall(f"chart-tail:{key}")
-        if not tail or not self.matches(values):
+        if not self.matches(values):
             return ChartPointBatch([], True, cursor)
         if tuple(map(int, values["cursor"].split("-"))) < tuple(map(int, cursor.split("-"))):
             return ChartPointBatch([], True, cursor)
