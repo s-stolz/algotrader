@@ -56,6 +56,26 @@ class IndicatorSourceTests(unittest.IsolatedAsyncioTestCase):
                 await self.manager.unsubscribe_candles(self.first, 1, chart)
                 self.assertFalse(self.manager.source_dependency_counts)
 
+    async def test_weekly_subscription_moves_between_native_and_snapshot_sources(self):
+        self.resolver.resolve.return_value["broker_account_id"] = 42
+        with patch("app.chart_fanout.ChartFanout.run", new_callable=AsyncMock):
+            await self.manager.subscribe_candles(self.first, 1, "W1")
+            await self.manager.subscribe_candles(self.second, 1, "W1")
+            await self.manager.subscribe_candles(self.first, 1, "W1", "snapshot")
+            self.assertEqual(
+                self.manager.source_dependency_counts,
+                {"source:10:EURUSD:W1": 1, "source:10:EURUSD:M1": 1},
+            )
+            await self.manager.unregister_client(self.second)
+            self.broker.stop_trendbar_stream.assert_awaited_once_with(
+                "EURUSD", "W1", expected_symbol_id=10
+            )
+            self.consumer.stop_stream.assert_called_once()
+            await self.manager.subscribe_candles(self.first, 1, "W1")
+            self.assertEqual(self.manager.source_dependency_counts, {"source:10:EURUSD:W1": 1})
+            await self.manager.unregister_client(self.first)
+            self.assertFalse(self.manager.source_dependency_counts)
+
     async def subscribe(self, client):
         return await self.manager.subscribe_indicator(
             client_id=client,

@@ -80,21 +80,33 @@ class SubscriptionManager:
         sub_key = self._make_candle_sub_key(market_id, timeframe)
         async with self._subscription_lock:
             client_subs = self._client_subscriptions(client_id)
-            if sub_key in client_subs:
-                if generation:
+            existing = sub_key in client_subs
+            had_snapshot = self._uses_snapshot(sub_key, client_id)
+            wants_snapshot = generation is not None
+            if existing and had_snapshot == wants_snapshot:
+                if wants_snapshot:
                     self._join_chart(sub_key, client_id, market, timeframe, generation)
                 return
-            source_tf = chart_source_timeframe(timeframe) if generation is not None else timeframe
+            source_tf = chart_source_timeframe(timeframe) if wants_snapshot else timeframe
             await self._increment_source_dependency(market, source_tf)
-            count = self.subscription_counts.get(sub_key, 0)
             try:
-                if generation:
+                if wants_snapshot:
                     self._join_chart(sub_key, client_id, market, timeframe, generation)
-                elif count == 0 or sub_key in self.chart_channels:
+                elif not self._has_candle_reader_subscriber(symbol, timeframe):
                     await self.redis_consumer.start_candle_stream(symbol, timeframe)
             except Exception:
                 await self._decrement_source_dependency(market, source_tf)
                 raise
+            if existing:
+                if had_snapshot:
+                    self._leave_chart(sub_key, client_id)
+                elif not self._has_candle_reader_subscriber(symbol, timeframe):
+                    self.redis_consumer.stop_stream(
+                        self.redis_consumer.get_candle_stream_key(symbol, timeframe)
+                    )
+                previous_tf = chart_source_timeframe(timeframe) if had_snapshot else timeframe
+                await self._decrement_source_dependency(market, previous_tf)
+                return
             self.candle_meta_by_sub_key[sub_key] = {
                 "market_id": market_id,
                 "broker_symbol_id": market["broker_symbol_id"],
@@ -102,7 +114,7 @@ class SubscriptionManager:
                 "timeframe": timeframe,
             }
             client_subs.add(sub_key)
-            self.subscription_counts[sub_key] = count + 1
+            self.subscription_counts[sub_key] = self.subscription_counts.get(sub_key, 0) + 1
 
     async def unsubscribe_candles(self, client_id: int, market_id: int, timeframe: str):
         timeframe = timeframe.upper()
@@ -111,11 +123,8 @@ class SubscriptionManager:
             client_subs = self.client_subscriptions.get(client_id, set())
             if sub_key not in client_subs:
                 return
-            source_tf = (
-                chart_source_timeframe(timeframe)
-                if self._uses_snapshot(sub_key, client_id)
-                else timeframe
-            )
+            had_snapshot = self._uses_snapshot(sub_key, client_id)
+            source_tf = chart_source_timeframe(timeframe) if had_snapshot else timeframe
             self._leave_chart(sub_key, client_id)
             client_subs.remove(sub_key)
             meta = self.candle_meta_by_sub_key[sub_key]
@@ -125,14 +134,23 @@ class SubscriptionManager:
             else:
                 self.subscription_counts.pop(sub_key)
                 self.candle_meta_by_sub_key.pop(sub_key)
-                if not any(
-                    other["symbol"] == meta["symbol"] and other["timeframe"] == meta["timeframe"]
-                    for other in self.candle_meta_by_sub_key.values()
-                ):
-                    self.redis_consumer.stop_stream(
-                        self.redis_consumer.get_candle_stream_key(meta["symbol"], meta["timeframe"])
-                    )
+            if not had_snapshot and not self._has_candle_reader_subscriber(
+                meta["symbol"], timeframe
+            ):
+                self.redis_consumer.stop_stream(
+                    self.redis_consumer.get_candle_stream_key(meta["symbol"], timeframe)
+                )
             await self._decrement_source_dependency(meta, source_tf)
+
+    def _has_candle_reader_subscriber(self, symbol: str, timeframe: str) -> bool:
+        for key, meta in self.candle_meta_by_sub_key.items():
+            if meta["symbol"] != symbol or meta["timeframe"] != timeframe:
+                continue
+            channel = self.chart_channels.get(key)
+            snapshot_clients = len(channel.subscribers) if channel else 0
+            if self.subscription_counts[key] > snapshot_clients:
+                return True
+        return False
 
     async def subscribe_indicator(
         self,
