@@ -86,6 +86,21 @@ class ChartPublicationTests(unittest.IsolatedAsyncioTestCase):
                     if t != 300000:
                         expected = "60000" if t == 60000 else "240000"
                         self.assertEqual(json.loads(state["previous"])["t"], expected)
+                await redis.delete(key)
+                await publish(360000, continuity="late")
+                recreated = await redis.xrange(key)
+                assert recreated
+                self.assertEqual(recreated[0][1], {"event": "interrupted"})
+                state = await redis.hgetall("chart-tail:" + key)
+                self.assertEqual(state["previous"], "")
+                self.assertEqual(state["boundary"], recreated[0][0])
+                await redis.xtrim(key, maxlen=0, approximate=False)
+                await publish(420000, continuity="late")
+                resumed = await redis.xrange(key)
+                assert resumed
+                self.assertEqual(len(resumed), 1)
+                state = await redis.hgetall("chart-tail:" + key)
+                self.assertEqual(json.loads(state["previous"])["t"], "360000")
             finally:
                 await redis.aclose()
                 process.terminate()

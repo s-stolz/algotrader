@@ -7,6 +7,7 @@ local timestamp = candle.t
 local old = redis.call('HMGET', KEYS[2], 'continuity', 'instrument', 'environment',
                        'boundary', 't', 'current', 'previous')
 local same = old[1] == session and old[2] == instrument and old[3] == environment
+             and redis.call('EXISTS', KEYS[1]) == 1
 local args = {'XADD', KEYS[1]}
 if tonumber(maxlen) > 0 then
     table.insert(args, 'MAXLEN')
