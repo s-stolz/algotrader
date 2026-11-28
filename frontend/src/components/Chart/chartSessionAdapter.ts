@@ -19,10 +19,13 @@ interface ChartSessionAdapterOptions {
   candlesticksStore: ReturnType<typeof useCandlesticksStore>;
   indicatorsStore: ReturnType<typeof useIndicatorsStore>;
   currentChartSessionKey: () => ChartSessionKeyInput;
-  renderCandlesticks: (
-    candles: readonly ChartCandle[],
-    options?: { scrollToRealtime?: boolean },
-  ) => void;
+  rendering: {
+    countdown?: ChartSessionSubscriptionsAdapter['countdown'];
+    renderCandlesticks: (
+      candles: readonly ChartCandle[],
+      options?: { scrollToRealtime?: boolean },
+    ) => void;
+  };
   shouldScrollToRealTime: () => boolean;
   onCandlesLoaded?: (key: ChartSessionKey) => void;
 }
@@ -32,7 +35,7 @@ export function createChartSessionAdapter({
   candlesticksStore,
   indicatorsStore,
   currentChartSessionKey,
-  renderCandlesticks,
+  rendering: { countdown, renderCandlesticks },
   shouldScrollToRealTime,
   onCandlesLoaded,
 }: ChartSessionAdapterOptions): ChartSessionSubscriptionsAdapter {
@@ -55,6 +58,7 @@ export function createChartSessionAdapter({
   });
 
   return {
+    countdown,
     tradeHistory,
     hasCandle: (time) =>
       candlesticksStore.data.some((bar) => bar.timestamp_ms === time),

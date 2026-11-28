@@ -255,7 +255,7 @@ export default defineComponent({
             }),
           ),
           currentChartSessionKey,
-          renderCandlesticks: rendering.renderCandlesticks,
+          rendering,
           shouldScrollToRealTime: () => rendering.state.shouldScrollToRealTime,
           onCandlesLoaded: (key) => {
             loadedSession.value = sessionIdentity(key);

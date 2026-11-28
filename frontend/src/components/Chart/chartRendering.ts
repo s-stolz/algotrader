@@ -1,3 +1,4 @@
+import { createCandleCountdown } from './candleCountdown';
 import {
   buildBacktestEntryLines,
   buildOpenPositionEntryLines,
@@ -503,6 +504,9 @@ export function createChartRendering({
   return {
     state,
     initializeChartComponent,
+    countdown: createCandleCountdown((title) => {
+      infrastructure.chartManager.updateSeriesOptions('ohlc', { title });
+    }),
     renderCandlesticks,
     updateCurrentCandle,
     refreshBacktestMarkers,

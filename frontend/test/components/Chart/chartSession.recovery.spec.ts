@@ -40,7 +40,7 @@ async function setup() {
       candlesticksStore: candles,
       indicatorsStore: useIndicatorsStore(),
       currentChartSessionKey: () => key,
-      renderCandlesticks: render,
+      rendering: { renderCandlesticks: render },
       shouldScrollToRealTime: () => false,
     }),
   );

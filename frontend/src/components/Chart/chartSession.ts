@@ -36,6 +36,9 @@ export type ChartSessionSubscriptionOperation = 'subscribe' | 'unsubscribe';
 export type { ChartSessionOlderHistorySignal } from './trade-navigation/tradeHistory';
 
 export interface ChartSessionSubscriptionsAdapter {
+  countdown?: ReturnType<
+    typeof import('./candleCountdown').createCandleCountdown
+  >;
   recovery: ChartRecoveryAdapter;
   tradeHistory?: TradeHistory;
   preparePreview?(): void;
@@ -140,6 +143,7 @@ export class ChartSession {
     this.adapter.tradeHistory?.cancel();
     this.historyRequest?.abort();
     this.recovery.stop();
+    this.adapter.countdown?.clear();
     this.activeKey = null;
     this.listener = null;
     this.liveCandleReceiver = null;
@@ -203,6 +207,7 @@ export class ChartSession {
     this.adapter.tradeHistory?.cancel();
     this.historyRequest?.abort();
     this.recovery.stop();
+    this.adapter.countdown?.clear();
     this.activeKey = null;
     this.listener = null;
     this.liveCandleReceiver = null;
@@ -252,6 +257,10 @@ export class ChartSession {
       !this.lastLiveCandle ||
       message.timestamp_ms >= this.lastLiveCandle.candle.timestamp_ms
     ) {
+      this.adapter.countdown?.observe(
+        message.timestamp_ms,
+        this.activeKey.timeframe,
+      );
       this.lastLiveCandle = {
         key: cloneSessionKey(this.activeKey),
         candle: { ...message },
@@ -321,6 +330,10 @@ export class ChartSession {
     const retainedCandle = this.lastLiveCandle?.candle;
     this.liveDuringHistory = this.generation ? new Map() : null;
     if (this.generation && retainedCandle) {
+      this.adapter.countdown?.observe(
+        retainedCandle.timestamp_ms,
+        key.timeframe,
+      );
       this.recovery.record(retainedCandle);
       this.liveCandleReceiver?.(retainedCandle, sessionKey);
     }

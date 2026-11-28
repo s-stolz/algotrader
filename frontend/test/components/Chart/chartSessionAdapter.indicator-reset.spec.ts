@@ -48,7 +48,7 @@ it('clears old indicator history and series while the next session loads', async
       exchange: 'FX',
       timeframe: 'M5',
     }),
-    renderCandlesticks: vi.fn(),
+    rendering: { renderCandlesticks: vi.fn() },
     shouldScrollToRealTime: () => false,
   });
   const stop = watch(
