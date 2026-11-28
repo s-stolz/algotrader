@@ -186,9 +186,7 @@ export class ChartSession {
     };
     this.storedM1Times.clear();
     this.generation =
-      nextKey.source_type === 'broker' && this.adapter.preparePreview
-        ? crypto.randomUUID()
-        : undefined;
+      nextKey.source_type === 'broker' ? crypto.randomUUID() : undefined;
     this.adapter.onCandleUpdate(this.listener);
 
     if (this.generation && tradeTimestampMs !== undefined) {

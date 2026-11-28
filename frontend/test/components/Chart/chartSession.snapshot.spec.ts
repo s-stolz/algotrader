@@ -22,7 +22,6 @@ it.each(['history first', 'snapshot first'])(
   async (order) => {
     const { adapter, handlers } = createFakeAdapter();
     const history = deferred<ReturnType<typeof chartCandle>[]>();
-    adapter.preparePreview = vi.fn();
     adapter.fetchCandles = vi.fn(() => history.promise);
     const coverage = { read: vi.fn(async () => []), limitIndicators: vi.fn() };
     adapter.recovery.coverage = coverage;
