@@ -99,14 +99,8 @@ class CandleFeed:
             return native
         bars = await self._cold_buckets(minutes, newest)
         if not self.derived:
-            # Native observations win for the same open bucket only if at least as fresh.
             indexed = {bar["timestamp_ms"]: bar for bar in bars}
-            for bar in native.points:
-                if bar["timestamp_ms"] not in indexed or (
-                    bar["timestamp_ms"] == newest
-                    and int(native.cursor.split("-")[0]) >= int(minutes.cursor.split("-")[0])
-                ):
-                    indexed[bar["timestamp_ms"]] = bar
+            indexed.update({bar["timestamp_ms"]: bar for bar in native.points})
             bars = [indexed[t] for t in sorted(indexed)[-2:]]
         return ChartPointBatch(bars, True, native.cursor, native.continuity)
 

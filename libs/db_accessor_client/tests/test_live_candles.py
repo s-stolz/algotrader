@@ -182,3 +182,17 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
         candle = corrected.points[-1]
         self.assertEqual((candle["high"], candle["close"], candle["volume"]), (99, 3, 39))
         self.assertEqual(read.await_count, 2)
+
+    async def test_first_native_m30_wins_over_later_m1_publication(self):
+        feed, redis = self.feed("M30")
+        start = bucket_start(1800000000000, 1800000)
+        minutes = self.snapshot("9-0", self.fields(start), self.fields(start + 60000))
+        native = self.snapshot("8-0", self.fields(start), self.fields(start, 99))
+        native["previous"] = ""
+        redis.hgetall.side_effect = lambda key: minutes if key.endswith(":M1") else native
+        with patch(
+            "db_accessor_client.live_candles.stored_candles", new=AsyncMock(return_value=[])
+        ):
+            snapshot = await feed.snapshot()
+        self.assertEqual(snapshot.points[-1]["high"], 99)
+        self.assertEqual(snapshot.cursor, "8-0")
