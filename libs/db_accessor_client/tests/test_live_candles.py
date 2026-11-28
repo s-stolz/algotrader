@@ -102,7 +102,7 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
                 ) as confirmed:
                     batch = await feed.snapshot()
                 confirmed.assert_awaited_once_with(
-                    "TEST", "M1", "FX", 7, start - step * 60000, start
+                    "TEST", "M1", "FX", 7, start - step * 60000, start + 60000
                 )
                 self.assertEqual(
                     [b["timestamp_ms"] for b in batch.points], [start - step * 60000, start]
@@ -150,3 +150,35 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((refreshed.points[0]["high"], refreshed.points[0]["volume"]), (100, 5))
         self.assertEqual(read.await_count, 2)
         self.assertEqual((batch.points[0]["high"], batch.points[0]["volume"]), (1, 4))
+
+    async def test_full_m30_bucket_rereads_corrected_closed_minute_while_quiet(self):
+        feed, redis = self.feed("M30")
+        start = bucket_start(1800000000000, 1800000)
+        minute = 60000
+        forming = start + 29 * minute
+        tail = self.snapshot("7-0", self.fields(forming - minute, 2), self.fields(forming, 3))
+        redis.hgetall.side_effect = lambda key: tail if key.endswith(":M1") else {}
+        closed = [
+            dict(timestamp_ms=t, open=1, high=2, low=1, close=1, volume=1)
+            for t in range(start - 1800000, forming, minute)
+        ]
+        with (
+            patch(
+                "db_accessor_client.live_candles.stored_candles", new=AsyncMock(return_value=closed)
+            ) as read,
+            patch(
+                "db_accessor_client.live_candles.recovery_overlaps",
+                new=AsyncMock(side_effect=[True, False]),
+            ),
+        ):
+            initial = await feed.snapshot()
+            self.assertEqual(initial.points[-1]["high"], 3)
+            feed.check_recovery_at = 0
+            self.assertIsNone(await feed.refresh_provisional())
+            closed[-1].update(high=99, volume=8)
+            feed.check_recovery_at = 0
+            corrected = await feed.refresh_provisional()
+        assert corrected
+        candle = corrected.points[-1]
+        self.assertEqual((candle["high"], candle["close"], candle["volume"]), (99, 3, 39))
+        self.assertEqual(read.await_count, 2)

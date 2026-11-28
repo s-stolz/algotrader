@@ -111,27 +111,22 @@ class CandleFeed:
         return ChartPointBatch(bars, True, native.cursor, native.continuity)
 
     async def _cold_buckets(self, minutes, newest):
-        cursor = newest - self.period
-        rows = {}
-        for bar in minutes.points:
-            timestamp = bar["timestamp_ms"]
-            if timestamp < cursor:
-                continue
-            if cursor < timestamp:
-                closed = await stored_candles(
-                    self.market["symbol"],
-                    "M1",
-                    self.market["exchange"],
-                    self.market["symbol_id"],
-                    cursor,
-                    timestamp,
-                )
-                if len(closed) * 60000 < timestamp - cursor:
-                    self.provisional = (newest - self.period, minutes.points[-1]["timestamp_ms"])
-                    self.check_recovery_at = time.monotonic() + 2
-                rows.update({int(row["timestamp_ms"]): row for row in closed})
-            rows[timestamp] = bar
-            cursor = timestamp + 60000
+        start = newest - self.period
+        forming = minutes.points[-1]["timestamp_ms"]
+        closed = await stored_candles(
+            self.market["symbol"],
+            "M1",
+            self.market["exchange"],
+            self.market["symbol_id"],
+            start,
+            forming,
+        )
+        rows = {bar["timestamp_ms"]: bar for bar in minutes.points if bar["timestamp_ms"] >= start}
+        # Closed storage supersedes a retained minute, including corrected OHLCV.
+        rows.update({int(bar["timestamp_ms"]): bar for bar in closed})
+        # Recovery can replace existing rows even when every minute is present.
+        self.provisional = (start, forming)
+        self.check_recovery_at = time.monotonic() + 2
         buckets = {}
         for ts in sorted(rows):
             bar = self._update_bucket(rows[ts])
