@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
 from typing import Any, AsyncGenerator
 
-from .chart_coverage import confirmed_candles
+from .chart_coverage import recovery_overlaps, stored_candles
 from .timeframes import chart_source_timeframe, timeframe_to_minutes
 
 OHLCV = dict(o="open", h="high", l="low", c="close", v="volume")
@@ -45,6 +46,8 @@ class CandleFeed:
         self.key = self.prefix + source
         self.closed_prefix: dict | None = None
         self.last_minute: dict | None = None
+        self.provisional: tuple[int, int] | None = None
+        self.check_recovery_at = 0.0
         self.latest_time = -1
         self.cursor = "0-0"
         self.continuity = ""
@@ -73,6 +76,7 @@ class CandleFeed:
         return batch
 
     async def _bootstrap(self) -> ChartPointBatch:
+        self.provisional = None
         self.closed_prefix = self.last_minute = None
         native = await self._tail(self.key)
         self.cursor, self.continuity = native.cursor, native.continuity
@@ -104,8 +108,6 @@ class CandleFeed:
         return ChartPointBatch(bars, True, native.cursor, native.continuity)
 
     async def _cold_buckets(self, minutes, newest):
-        # Each retained M1 revision covers its own minute. Confirm every closed
-        # interval between the bucket boundary and those observations.
         cursor = newest - self.period
         rows = {}
         for bar in minutes.points:
@@ -113,7 +115,7 @@ class CandleFeed:
             if timestamp < cursor:
                 continue
             if cursor < timestamp:
-                closed = await confirmed_candles(
+                closed = await stored_candles(
                     self.market["symbol"],
                     "M1",
                     self.market["exchange"],
@@ -121,6 +123,9 @@ class CandleFeed:
                     cursor,
                     timestamp,
                 )
+                if len(closed) * 60000 < timestamp - cursor:
+                    self.provisional = (newest - self.period, minutes.points[-1]["timestamp_ms"])
+                    self.check_recovery_at = time.monotonic() + 2
                 rows.update({int(row["timestamp_ms"]): row for row in closed})
             rows[timestamp] = bar
             cursor = timestamp + 60000
@@ -154,30 +159,62 @@ class CandleFeed:
             volume=prefix["volume"] + minute["volume"],
         )
 
+    async def refresh_provisional(self) -> ChartPointBatch | None:
+        if self.provisional is None or time.monotonic() < self.check_recovery_at:
+            return None
+        self.check_recovery_at = time.monotonic() + 2
+        if await recovery_overlaps(
+            self.market["symbol_id"], str(self.market["broker_account_id"]), *self.provisional
+        ):
+            return None
+        # Read once after recovery clears. Genuine gaps (weekends, for example)
+        # can remain sparse indefinitely and do not need further checks.
+        batch = await self.snapshot()
+        self.provisional = None
+        return batch
+
+    async def needs_snapshot(self, entries, cursor: str) -> bool:
+        if not self.continuity or any("event" in fields for _, fields in entries):
+            return True
+        # Check after XREAD: a trim between a preflight check and XREAD could
+        # otherwise silently skip the interruption marker. Later trims are safe
+        # because the batch has already been copied to this reader.
+        if cursor != "0-0" and not await self.redis.xrange(self.key, min=cursor, max=cursor):
+            return True
+        return any(
+            "instrument" in fields
+            and not self.matches(fields)
+            or "continuity" in fields
+            and fields["continuity"] != self.continuity
+            for _, fields in entries
+        )
+
+    async def consume(self, entries) -> AsyncGenerator[ChartPointBatch, None]:
+        refreshed = await self.refresh_provisional()
+        if refreshed is not None:
+            yield refreshed
+            return
+        if entries and await self.needs_snapshot(entries, self.cursor):
+            yield await self.snapshot()
+            return
+        for cursor, fields in entries:
+            self.cursor = cursor
+            bar = expand(fields)
+            previous_time = (
+                self.last_minute["timestamp_ms"]
+                if self.derived and self.last_minute
+                else self.latest_time
+            )
+            if bar["timestamp_ms"] < previous_time:
+                yield await self.snapshot()
+                return
+            if self.derived:
+                bar = self._update_bucket(bar)
+            self.latest_time = bar["timestamp_ms"]
+            yield ChartPointBatch([bar], False, cursor, self.continuity)
+
     async def changes(self, *, count: int, block: int) -> AsyncGenerator[ChartPointBatch, None]:
         while True:
             rows = await self.redis.xread({self.key: self.cursor}, count=count, block=block)
-            for _, entries in rows:
-                for cursor, fields in entries:
-                    if "instrument" in fields and not self.matches(fields):
-                        self.cursor = cursor
-                        continue
-                    if "after" in fields and (
-                        fields["after"] != self.cursor
-                        or fields.get("continuity") != self.continuity
-                    ):
-                        yield await self.snapshot()
-                        break
-                    self.cursor = cursor
-                    bar = expand(fields)
-                    if self.derived:
-                        if (
-                            self.last_minute
-                            and bar["timestamp_ms"] < self.last_minute["timestamp_ms"]
-                        ):
-                            continue
-                        bar = self._update_bucket(bar)
-                    if bar["timestamp_ms"] < self.latest_time:
-                        continue
-                    self.latest_time = bar["timestamp_ms"]
-                    yield ChartPointBatch([bar], False, cursor, self.continuity)
+            async for batch in self.consume(rows[0][1] if rows else []):
+                yield batch

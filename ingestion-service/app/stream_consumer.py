@@ -114,6 +114,14 @@ class StreamConsumer:
             return None
         return value if re.fullmatch(r"v1:[0-9a-f]{32}", value) else None
 
+    @classmethod
+    def _entry_kind(cls, fields: dict[bytes, bytes]) -> str | None:
+        if b"event" in fields:
+            return "interrupted" if fields == {b"event": b"interrupted"} else None
+        if b"continuity" in fields:
+            return cls._continuity(fields)
+        return "candle"
+
     @staticmethod
     def _id_after(candidate: str, cursor: str) -> bool:
         return tuple(map(int, candidate.split("-"))) > tuple(map(int, cursor.split("-")))
@@ -189,6 +197,7 @@ class StreamConsumer:
         self._running = True
         messages = None
         interruption = None
+        marker_id = None
         backoff = self.backoff_initial_seconds
 
         while self._running:
@@ -209,6 +218,18 @@ class StreamConsumer:
                         ),
                     )
 
+                    if messages and last_id != "0-0" and interruption_callback is not None:
+                        try:
+                            retained = await self.redis.xrange(stream_key, min=last_id, max=last_id)
+                        except Exception:
+                            messages = None
+                            raise
+                        if not retained:
+                            interruption = "stream-trimmed"
+                            self._pending_open_candles.pop(stream_key, None)
+                            marker_id = None
+                            continue
+
                 if not messages:
                     messages = None
                     backoff = self.backoff_initial_seconds
@@ -223,9 +244,28 @@ class StreamConsumer:
                     for entry in batch
                     if self._id_after(self._decode_bytes(entry[0]), last_id)
                 ]
-                groups = groupby(entries, key=lambda entry: self._continuity(entry[1]))
+                groups = groupby(entries, key=lambda entry: self._entry_kind(entry[1]))
                 for continuity, run in groups:
                     batch = list(run)
+                    if continuity == "interrupted":
+                        marker_id = self._decode_bytes(batch[-1][0])
+                        if continuity_callback is not None:
+                            await continuity_callback(symbol_id, marker_id)
+                        elif interruption_callback is not None:
+                            await interruption_callback(symbol_id, "continuity-change")
+                        self._pending_open_candles.pop(stream_key, None)
+                        self._last_ids[stream_key] = last_id = marker_id
+                        continue
+                    if continuity == "candle" and continuity_callback is not None:
+                        if marker_id is None:
+                            boundary = await self.redis.hget(f"chart-tail:{stream_key}", "boundary")
+                            if boundary and self._id_after(
+                                self._decode_bytes(batch[0][0]), self._decode_bytes(boundary)
+                            ):
+                                marker_id = self._decode_bytes(boundary)
+                        continuity = marker_id
+                    elif continuity != "candle":
+                        marker_id = None
                     if continuity_callback is not None:
                         await continuity_callback(symbol_id, continuity)
                         pending = self._pending_open_candles.get(stream_key)

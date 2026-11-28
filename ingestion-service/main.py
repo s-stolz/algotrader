@@ -26,11 +26,9 @@ class SymbolRuntimeState:
     exchange: str
     stream_key: str
     recovery_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    history_window_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     protection_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     live_ready: asyncio.Event = field(default_factory=asyncio.Event)
     recovery_requested: asyncio.Event = field(default_factory=asyncio.Event)
-    chart_checks: dict[tuple[int, int], asyncio.Task] = field(default_factory=dict)
     handoff_start_ms: int | None = None
     continuity: str | None = None
     live_boundary_ms: int | None = None
@@ -256,50 +254,6 @@ class IngestionService:
         if latest_candle is None:
             return state.live_start_ms
         return max(int(latest_candle["timestamp_ms"]), state.live_start_ms)
-
-    async def verify_chart_interval(self, market_id: int, start: int, end: int) -> None:
-        """Confirm a closed, half-open M1 interval using the ingestion-owned writer."""
-        state = self._state_by_id.get(market_id)
-        if state is None or not state.active:
-            raise ValueError("Chart verification requires an active broker market")
-        if (
-            start < 0
-            or start % 60000
-            or end % 60000
-            or not 0 < end - start <= self.HISTORY_WINDOW_MS
-            or end > self._utc_now_ms() // 60000 * 60000
-        ):
-            raise ValueError("Expected a closed M1 interval of at most one day")
-        # Honor collection activation. Earlier persisted history remains available.
-        start = max(start, state.live_start_ms)
-        if start >= end:
-            return
-        pending = []
-        cursor = start
-        for (left, right), task in sorted(state.chart_checks.items()):
-            if right <= cursor or left >= end:
-                continue
-            if cursor < left:
-                pending.append(self._check_chart_slice(state, cursor, left))
-            pending.append(task)
-            cursor = max(cursor, right)
-        if cursor < end:
-            pending.append(self._check_chart_slice(state, cursor, end))
-        await asyncio.gather(*(asyncio.shield(task) for task in pending))
-
-    def _check_chart_slice(self, state, start, end) -> asyncio.Task:
-        interval = (start, end)
-
-        async def verify():
-            try:
-                async with state.history_window_lock, self._history_semaphore:
-                    await self._backfill_symbol(state.symbol_id, state.symbol, start, end - 1)
-            finally:
-                state.chart_checks.pop(interval, None)
-
-        task = self._own_market_task(state, verify())
-        state.chart_checks[interval] = task
-        return task
 
     async def _backfill_symbol(
         self,
@@ -652,7 +606,7 @@ class IngestionService:
                     pending = None
                     try:
                         # Release scarce capacity before sleeping, including on persistence failure.
-                        async with state.history_window_lock, self._history_semaphore:
+                        async with self._history_semaphore:
                             pending = await self._db_call(
                                 self.db_client.get_pending_recovery,
                                 state.symbol_id,

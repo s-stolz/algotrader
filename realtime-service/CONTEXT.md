@@ -111,7 +111,7 @@ the root backend gate includes this suite.
 **Public Candle:** expanded OHLCV plus `timestamp_ms` delivered to WebSocket
 subscribers. Broker continuity is transport metadata, excluded from this shape.
 
-**Publication continuity:** backend session identity on Redis Candles. Generation-tagged subscribers use
+**Publication continuity:** an interruption marker in the Redis Candle stream. Generation-tagged subscribers use
 `app/chart_fanout.py`, including per-subscriber overflow and replay ranges, and the [chart handoff](../docs/contracts/candles.md#joining-a-live-chart).
 
 For the producer/consumer contract and protected upgrade sequence, read

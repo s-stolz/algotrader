@@ -40,7 +40,6 @@ export class ChartRecovery {
     this.key = key;
     if (this.adapter.coverage && key.market_id) {
       this.joined = new ChartCoverage(key, this.adapter, this.adapter.coverage);
-      return;
     }
     this.adapter.on('disconnected', this.disconnect);
     this.adapter.on('ready', this.ready);
@@ -62,10 +61,7 @@ export class ChartRecovery {
   }
 
   historyLoaded(lastTimestamp: number | null): void {
-    if (this.joined) {
-      this.joined.history(lastTimestamp);
-      return;
-    }
+    this.joined?.history(lastTimestamp);
     this.loaded = true;
     if (this.disconnectedAt !== null && this.anchor === null) {
       this.anchor = lastTimestamp ?? this.disconnectedAt;
@@ -116,6 +112,12 @@ export class ChartRecovery {
     this.pending = false;
     const startMs = this.anchor;
     if (startMs === null) return;
+    if (this.joined) {
+      this.joined.reconnect(startMs, Date.now());
+      this.disconnectedAt = null;
+      this.anchor = null;
+      return;
+    }
     this.controller?.abort();
     this.controller = new AbortController();
     const revision = ++this.revision;

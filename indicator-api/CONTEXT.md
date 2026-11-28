@@ -91,9 +91,9 @@ transport or live-stream behavior.
 **Live Indicator input:** the existing timestamp and OHLCV values of a Redis
 Candle. Publication continuity does not become an Indicator field or parameter.
 
-**Publication continuity:** backend delivery-session metadata. Legacy and enriched
-Candles remain valid inputs. Rolling single-symbol indicators ignore session
-changes; daily basket indicators rebuild their cumulative state after a change.
+**Publication continuity:** a same-stream interruption marker triggers a new
+source snapshot. Rolling indicators reseed from stored candles and the source
+tail. Daily baskets rebuild their cumulative state across the affected sources.
 
 For compatibility, recovery scope and upgrade order, read
 [live publication continuity](../docs/contracts/recovery.md#live-publication-continuity).

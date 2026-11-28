@@ -46,6 +46,11 @@ export class ChartCoverage {
     this.latest = Math.max(this.latest ?? last, last);
   }
 
+  reconnect(startMs: number, now: number) {
+    const endMs = startMs + Math.floor((now - startMs) / this.step) * this.step;
+    this.check(startMs, endMs, true);
+  }
+
   record(message: CandleUpdateMessage) {
     const time = message.timestamp_ms;
     const resuming = Boolean(message.snapshotStart && this.firstLive !== null);

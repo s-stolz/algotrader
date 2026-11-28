@@ -48,7 +48,7 @@ Source binding, history requests, and delivery recovery follow the
   `src/utils/chart/ChartManager.ts`.
 - Broker chart sessions start history and their generation-tagged live subscription
   together. `chartCoverage.ts` compares candle timestamps at the join and repairs
-  disjoint intervals through raw storage and ingestion. Indicators retain new
+  disjoint intervals through read-only storage queries. Indicators retain new
   values while their plotted lines stop at the unresolved boundary. Repairs
   preserve the viewport and retry until completion or session cancellation.
   Indicator recovery lives in `stores/indicators/recovery.ts`; it includes run-owned

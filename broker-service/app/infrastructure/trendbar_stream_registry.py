@@ -21,7 +21,7 @@ from app.settings import Settings
 logger = logging.getLogger(__name__)
 
 TrendbarHandler = Callable[[Trendbar], Awaitable[None]]
-TrendbarPublisher = Callable[[AccountId, str, Timeframe, Trendbar], Awaitable[None]]
+TrendbarPublisher = Callable[[AccountId, str, Timeframe, int, Trendbar], Awaitable[None]]
 
 TrendbarSubscribeFn = Callable[
     [int, str, Timeframe, TrendbarHandler, int | None],
@@ -106,29 +106,28 @@ class TrendbarStreamRegistry:
             self._streams[key] = entry
 
             async def enqueue_bar(bar: Trendbar) -> None:
-                stream_entry = self._streams.get(key)
-                if stream_entry is None:
+                if self._streams.get(key) is not entry:
                     return
-                if bar.continuity != stream_entry.source_continuity:
-                    stream_entry.source_continuity = bar.continuity
-                    stream_entry.continuity = "v1:" + uuid.uuid4().hex
+                if bar.continuity != entry.source_continuity:
+                    entry.source_continuity = bar.continuity
+                    entry.continuity = "v1:" + uuid.uuid4().hex
                 # Capture the source session before independent writer tasks run.
-                bar = replace(bar, continuity=stream_entry.continuity)
+                bar = replace(bar, continuity=entry.continuity)
                 try:
-                    stream_entry.queue.put_nowait(bar)
+                    entry.queue.put_nowait(bar)
                 except asyncio.QueueFull:
                     # Keep loss outside the lossy queue. The FIFO writer observes
                     # it before starting its next publication, including old bars.
-                    stream_entry.loss_revision += 1
+                    entry.loss_revision += 1
                     logger.warning(
                         "Candle queue overflow account=%s symbol=%s timeframe=%s revision=%s",
                         account_id,
                         normalized_symbol,
                         timeframe.value,
-                        stream_entry.loss_revision,
+                        entry.loss_revision,
                     )
-                    _ = stream_entry.queue.get_nowait()
-                    stream_entry.queue.put_nowait(bar)
+                    _ = entry.queue.get_nowait()
+                    entry.queue.put_nowait(bar)
 
             try:
                 if self._reset_snapshot:
@@ -222,11 +221,8 @@ class TrendbarStreamRegistry:
                         entry.account_id,
                         entry.symbol,
                         entry.timeframe,
-                        replace(
-                            bar,
-                            continuity=publication_continuity,
-                            broker_symbol_id=entry.subscription.symbol_id,
-                        ),
+                        entry.subscription.symbol_id,
+                        replace(bar, continuity=publication_continuity),
                     )
                     entry.last_bar_at = time.time()
                     entry.error = None

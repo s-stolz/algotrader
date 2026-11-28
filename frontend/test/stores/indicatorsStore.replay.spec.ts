@@ -1,6 +1,6 @@
 import { flushPromises } from '@vue/test-utils';
 import { requestIndicator } from '@/api/indicatorClient';
-import { readChartCoverage } from '@/api/chartCoverage';
+import { checkChartRecovery } from '@/api/chartCoverage';
 import { wsService } from '@/utils/websocketService';
 import { seedBrokerMarket } from '../fixtures/brokerMarket';
 import { createPinia, setActivePinia } from 'pinia';
@@ -9,7 +9,7 @@ import { useIndicatorsStore } from '@/stores/indicatorsStore';
 import type { IndicatorInfo } from '@/types/contracts';
 
 vi.mock('@/api/chartCoverage', () => ({
-  readChartCoverage: vi.fn(async () => []),
+  checkChartRecovery: vi.fn(async () => {}),
 }));
 vi.mock('@/api/indicatorClient', () => ({ requestIndicator: vi.fn() }));
 vi.mock('@/utils/websocketService', () => ({ wsService: { send: vi.fn() } }));
@@ -201,7 +201,7 @@ it('restores overlapping overflow corrections without losing newer replays', asy
   });
   await flushPromises();
   const checked = vi
-    .mocked(readChartCoverage)
+    .mocked(checkChartRecovery)
     .mock.calls.map(([market, interval]) => [
       market.market_id,
       market.symbol,

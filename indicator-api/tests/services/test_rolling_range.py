@@ -3,7 +3,7 @@
 import asyncio
 import json
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, patch
 
 import pandas as pd
 from app import get_indicator_metadata
@@ -12,7 +12,7 @@ from app.services.candle_cache import CandleCache
 from app.services.historical_indicator_service import run_historical_indicator
 from app.services.live_indicator_manager import LiveIndicatorManager
 
-from tests.live_market_fixtures import live_market_resolver
+from tests.live_market_fixtures import live_market_resolver, subscribed_candle_redis
 
 
 class RollingRangeIntegrationTests(unittest.IsolatedAsyncioTestCase):
@@ -56,13 +56,7 @@ class RollingRangeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         async def read(*args, **kwargs):
             return await queue.get()
 
-        redis = Mock(
-            xrevrange=AsyncMock(return_value=[]),
-            hgetall=AsyncMock(return_value={}),
-            xread=AsyncMock(side_effect=read),
-            xadd=AsyncMock(),
-            close=AsyncMock(),
-        )
+        redis = subscribed_candle_redis(read)
         manager = LiveIndicatorManager(cache, live_market_resolver("TEST"))
         manager._redis = redis
         try:

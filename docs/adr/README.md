@@ -18,6 +18,7 @@ normal implementation work. Keep each ADR small and focused on one decision.
 | [0009](0009-shared-indicator-registration-catalog.md) | Accepted | One shared application catalog owns built-in indicator registrations, presentation and live eligibility. |
 | [0010](0010-source-bound-market-data.md) | Accepted | Markets have immutable sources; ingestion owns one-time historical downloads separately from live recovery. |
 | [0011](0011-installation-strategy-source-archive.md) | Accepted | Release installations retain executable strategy revisions across local edits. |
+| [0012](0012-candle-stream-interruption-markers.md) | Accepted | The broker marks interrupted delivery in the candle stream and retains two distinct candles in Redis. |
 
 ## When To Add An ADR
 

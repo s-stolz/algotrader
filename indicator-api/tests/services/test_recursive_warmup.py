@@ -1,7 +1,7 @@
 import asyncio
 import json
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -12,7 +12,7 @@ from app.services.live_indicator_manager import LiveIndicatorManager
 from indicator_engine import run
 from indicator_engine.defaults import get_registry
 
-from tests.live_market_fixtures import live_market_resolver
+from tests.live_market_fixtures import live_market_resolver, subscribed_candle_redis
 
 CASES = (
     (6, "ema", {"window": 200}),
@@ -108,13 +108,7 @@ class RollingWarmupTests(unittest.IsolatedAsyncioTestCase):
         async def read(*args, **kwargs):
             return await queue.get()
 
-        redis = Mock(
-            xrevrange=AsyncMock(return_value=[]),
-            hgetall=AsyncMock(return_value={}),
-            xread=AsyncMock(side_effect=read),
-            xadd=AsyncMock(),
-            close=AsyncMock(),
-        )
+        redis = subscribed_candle_redis(read)
         manager = LiveIndicatorManager(cache, live_market_resolver("BTCUSD"))
         manager._redis = redis
         try:

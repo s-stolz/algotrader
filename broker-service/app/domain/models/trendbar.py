@@ -14,4 +14,3 @@ class Trendbar:
     t: int
     digits: int = 5
     continuity: str | None = None
-    broker_symbol_id: int | None = None

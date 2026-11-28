@@ -146,15 +146,15 @@ Do not induce failures in a production broker session for acceptance.
    Indicator consumers. Example:
    `docker compose --env-file config/.env.shared up -d --build database-accessor-api realtime-service indicator-api`.
    These consumers preserve the existing public Candle/WebSocket fields while
-   accepting the additional Redis metadata. Verify dependency responses; a health
+   handling compact candles and same-stream interruption markers. Verify dependency responses; a health
    endpoint alone does not exercise pending-recovery transactions.
 4. Build/restart the compatible broker:
    `docker compose --env-file config/.env.shared up -d --build broker-service`.
-   A new producer identity distinguishes process restart. Historical producer and
+   The first candle after a broker restart is preceded by an interruption marker. Historical producer and
    ingestion client must both support explicit completion. Keep stable stream
    names. Retain legacy Redis entries: startup snapshots the tail and retrieves
-   history from the database boundary through subscription setup. Legacy/invalid
-   rows after that tail request recovery and are discarded from live persistence;
+   history from the database boundary through subscription setup. Rows without a valid legacy token or an established marker boundary
+   request recovery and are discarded from live persistence;
    they cannot silently enter storage as protected modern data. No stream flush,
    history deletion, or Bitcoin repair is a rollout step.
 5. Resolve history configuration through `config/topology.yaml` plus local

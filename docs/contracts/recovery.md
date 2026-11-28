@@ -107,12 +107,15 @@ inside a historical retry.
 ## Live publication continuity
 
 A **publication session** identifies uninterrupted live Candle delivery on one
-stable `candles:{account_id}:{symbol}:{timeframe}` stream. Every newly published
-Candle has the six existing `o,h,l,c,v,t` fields plus `continuity`, an opaque ASCII
-`v1:` followed by 32 lowercase hexadecimal characters. Consumers must compare the
-whole value, never derive account or Market identity from it. No stream discovery,
-rotating keys, separate continuity stream, or continuity lookup is required.
-Historical responses and public Candle/WebSocket fields retain their existing shape.
+stable `candles:{account_id}:{symbol}:{timeframe}` stream. Ordinary entries carry only `o,h,l,c,v,t`. At the start of each
+publication session the broker appends a single `event=interrupted` entry before
+the first candle in the same atomic publication. The retained snapshot records
+the marker's Redis ID as `boundary`. Ingestion protects recovery before accepting
+candles across this boundary. It checks retention of its last consumed entry
+after copying a batch; a trimmed cursor requires recovery even if the marker
+itself has disappeared. On startup it can identify compact entries after the
+saved boundary. Older publishers with a valid per-row session token are supported
+during the transition. Install updated readers before enabling the marker publisher.
 
 Broker transport identity is randomly initialized on each process start and
 changed by the actual cTrader disconnect callback before dispatch to the asyncio
@@ -171,7 +174,7 @@ closed value. A failed protection save retains the unacknowledged batch, includi
 remaining session runs; no affected live write can precede the successful save.
 A retry does not rewind already acknowledged earlier runs within that batch.
 
-Missing, non-ASCII, unsupported-version or malformed continuity is **untrusted
+Compact entries without an established marker boundary and malformed legacy continuity are **untrusted
 live data**. Ingestion durably requests `invalid-continuity` recovery before
 acknowledging/discarding those rows, never writes them as live Candles, and clears
 any old open Candle. Historical retrieval recovers broker-available closed data.
@@ -278,7 +281,7 @@ For existing volumes:
    Use the configured database and preserve its migration ledger. For queued or
    running backtests, follow the [worker cutover](../operations/backtest-worker-recovery.md#upgrade-with-queued-or-running-work).
 3. Deploy the compatible accessor/shared client and the realtime-service/Indicator
-   consumers. Deploy/restart the continuity-producing broker while ingestion stays
+   consumers. Deploy/restart the marker-producing broker while ingestion stays
    stopped. Retained legacy Redis rows may remain: protected startup snapshots the
    tail and recovers from the database boundary through subscription establishment;
    any legacy rows arriving after that tail follow the untrusted-data policy above.

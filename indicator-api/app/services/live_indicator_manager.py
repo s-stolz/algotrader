@@ -15,7 +15,7 @@ import pandas as pd
 import redis.asyncio as aioredis
 from algotrader_logger import get_logger
 from db_accessor_client import normalize_timeframe_code, timeframe_to_minutes
-from db_accessor_client.chart_coverage import confirmed_candles
+from db_accessor_client.chart_coverage import stored_candles
 from db_accessor_client.live_candles import CandleFeed
 from db_accessor_client.market_sources import BrokerMarketResolver
 from indicator_engine import HistoryPolicy, ParamGrid, UpdateEngine, get_update_engine
@@ -453,7 +453,7 @@ class LiveIndicatorManager:
                 step = timeframe_to_minutes(spec.timeframe) * 60000
                 start = _to_timestamp_ms(warmup_df.index[-1]) + step
                 if start < before_ms:
-                    missing = await confirmed_candles(
+                    missing = await stored_candles(
                         spec.symbol, spec.timeframe, spec.exchange, spec.market_id, start, before_ms
                     )
                     if missing:
@@ -520,7 +520,7 @@ class LiveIndicatorManager:
         if session.last_input is not None:
             step = timeframe_to_minutes(session.spec.timeframe) * 60000
             if candle["timestamp_ms"] > session.last_input + step:
-                for closed in await confirmed_candles(
+                for closed in await stored_candles(
                     session.spec.symbol,
                     session.spec.timeframe,
                     session.spec.exchange,

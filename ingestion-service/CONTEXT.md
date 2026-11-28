@@ -65,10 +65,10 @@ compressed storage and partial-write replay, read
 [Candle persistence](../docs/contracts/candles.md). Broker delivery completion is
 owned by the [historical transport contract](../broker-service/HISTORY.md).
 
-**Publication continuity:** per-message identity of uninterrupted live delivery.
+**Publication continuity:** a publication session beginning at a Redis interruption marker.
 A changed identity requires durable recovery protection before live persistence.
 
-**Untrusted live data:** a Redis Candle with absent or invalid continuity. It can
+**Untrusted live data:** a Redis Candle outside a verified publication session. It can
 be recovered historically, but cannot be admitted as an unprotected live write.
 
 For mixed sessions, retained legacy rows and compatible consumer rollout, read
@@ -111,5 +111,3 @@ for notification (or their deleted job returns 404). Uncertain command receipts
 also request a global resnapshot, even when cancelling queued work leaves no
 active worker to emit its final revision. The browser reads after
 change hints and WebSocket reconnect; closing it never cancels work.
-
-The chart coverage endpoint verifies bounded closed M1 intervals through the existing historical writer and shares identical in-flight requests. See the [chart handoff contract](../docs/contracts/candles.md#joining-a-live-chart).

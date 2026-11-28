@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Annotated
 from uuid import UUID
 
 from db_accessor_client import DatabaseAccessorClientError
+from db_accessor_client.chart_coverage import recovery_overlaps
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
@@ -35,12 +36,12 @@ async def source_error(request: Request, exc: Exception) -> JSONResponse:
 
 
 def register_chart_coverage(app: FastAPI, service: IngestionService) -> None:
-    @app.post("/chart-coverage/{market_id}")
+    @app.get("/chart-coverage/{market_id}")
     async def chart_coverage(market_id: int, start_ms: int, end_ms: int):
-        if not service.ready.is_set():
-            raise HTTPException(503, "Ingestion is starting")
-        await service.verify_chart_interval(market_id, start_ms, end_ms)
-        return {"start_ms": start_ms, "end_ms": end_ms}
+        recovering = await recovery_overlaps(
+            market_id, service.config.broker_account_id, start_ms, end_ms
+        )
+        return {"recovering": recovering}
 
 
 def create_app(service: IngestionService) -> FastAPI:

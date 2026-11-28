@@ -45,7 +45,7 @@ class IndicatorSourceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_chart_acquires_and_releases_the_timeframe_its_reader_uses(self):
         self.resolver.resolve.return_value["broker_account_id"] = 42
-        for chart, source in [("W1", "M1"), ("MN1", "M1"), ("H1", "H1")]:
+        for chart, source in [("W1", "M1"), ("MN1", "M1"), ("H1", "H1"), ("M30", "M30")]:
             with self.subTest(chart=chart), patch("app.subscription_manager.ChartFanout") as fanout:
                 await self.manager.subscribe_candles(self.first, 1, chart, "join")
                 feed = fanout.call_args.args[0]

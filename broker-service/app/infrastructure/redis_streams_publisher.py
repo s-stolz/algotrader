@@ -14,6 +14,7 @@ from redis.asyncio import Redis
 class RedisStreamsPublisher(RedisPublisherPort):
     def __init__(self, redis: Redis, settings: Settings, *, environment: str = "") -> None:
         self._environment = environment
+        self._append_candle = redis.register_script(PUBLISH_CANDLE)
         self._redis = redis
         self._settings = settings
 
@@ -36,6 +37,7 @@ class RedisStreamsPublisher(RedisPublisherPort):
         account_id: AccountId,
         symbol: str,
         timeframe: Timeframe,
+        instrument_id: int,
         candle: Trendbar,
     ) -> None:
         key = f"candles:{account_id}:{symbol}:{timeframe.value}"
@@ -43,7 +45,6 @@ class RedisStreamsPublisher(RedisPublisherPort):
             raise ValueError("Live Candle publication requires continuity")
         d = candle.digits
         fields = {
-            "continuity": candle.continuity,
             "o": f"{candle.o:.{d}f}",
             "h": f"{candle.h:.{d}f}",
             "l": f"{candle.l:.{d}f}",
@@ -51,23 +52,16 @@ class RedisStreamsPublisher(RedisPublisherPort):
             "v": str(candle.v),
             "t": str(candle.t),
         }
-        instrument = str(candle.broker_symbol_id or "")
-        payload = json.dumps(
-            {k: v for k, v in fields.items() if k != "continuity"}, separators=(",", ":")
-        )
-        fields.update(instrument=instrument, environment=self._environment)
-        await self._redis.eval(
-            PUBLISH_CANDLE,
-            2,
-            key,
-            f"chart-tail:{key}",
-            candle.continuity,
-            instrument,
-            self._environment,
-            str(candle.t),
-            payload,
-            str(self._settings.candle_stream_maxlen or 0),
-            *(part for item in fields.items() for part in item),
+        payload = json.dumps(fields, separators=(",", ":"))
+        await self._append_candle(
+            keys=[key, f"chart-tail:{key}"],
+            args=[
+                candle.continuity,
+                str(instrument_id),
+                self._environment,
+                payload,
+                str(self._settings.candle_stream_maxlen or 0),
+            ],
         )
 
     async def publish_order_event(self, account_id: AccountId, event: dict) -> None:

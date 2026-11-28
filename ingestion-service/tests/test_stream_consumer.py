@@ -36,6 +36,9 @@ class ControlledRedis(Redis):
         self.batches = iter(batches)
         self.cursors = []
 
+    async def xrange(self, stream, min, max):
+        return [(min, {})]
+
     async def xread(self, streams, **kwargs):
         self.cursors.append(streams[STREAM])
         batch = next(self.batches, None)

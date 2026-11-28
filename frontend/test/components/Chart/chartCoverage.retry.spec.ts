@@ -6,7 +6,10 @@ import { IndicatorLiveCoverage } from '@/stores/indicators/liveCoverage';
 import { useIndicatorsStore } from '@/stores/indicatorsStore';
 import { createFakeAdapter, candleUpdate } from './chartSession.fixtures';
 
-vi.mock('@/api/chartCoverage', () => ({ readChartCoverage: vi.fn() }));
+vi.mock('@/api/chartCoverage', () => {
+  const read = vi.fn();
+  return { readChartCoverage: read, checkChartRecovery: read };
+});
 vi.mock('@/api/indicatorClient', () => ({
   requestIndicator: vi.fn(async () => ({ data: { indicator_data: [] } })),
 }));

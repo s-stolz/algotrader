@@ -22,36 +22,14 @@ const bar = (timestamp_ms: number): ChartCandle => ({
   volume: 1,
 });
 
-it('rereads raw storage after ingestion confirms a sparse interval', async () => {
-  const confirm = vi.fn(async () =>
-    Response.json({ start_ms: 60000, end_ms: 180000 }),
-  );
-  vi.stubGlobal('fetch', confirm);
-  vi.mocked(fetchCandles)
-    .mockResolvedValueOnce([])
-    .mockResolvedValueOnce([bar(120000)]);
+it('returns available storage for a sparse interval without starting a backfill', async () => {
+  const fetch = vi.fn(async () => Response.json({ recovering: false }));
+  vi.stubGlobal('fetch', fetch);
+  vi.mocked(fetchCandles).mockResolvedValueOnce([bar(120000)]);
   expect(await readChartCoverage(key, interval, signal)).toEqual([bar(120000)]);
-  expect(confirm).toHaveBeenCalledWith(
-    '/api/ingestion/chart-coverage/7?start_ms=60000&end_ms=180000',
-    { method: 'POST', signal },
-  );
-  expect(fetchCandles).toHaveBeenCalledTimes(2);
-});
-it('accepts contiguous M1 storage without a broker history request', async () => {
-  const confirm = vi.fn();
-  vi.stubGlobal('fetch', confirm);
-  vi.mocked(fetchCandles).mockResolvedValueOnce([bar(60000), bar(120000)]);
-  expect(await readChartCoverage(key, interval, signal)).toHaveLength(2);
-  expect(confirm).not.toHaveBeenCalled();
-});
-it('keeps incomplete source confirmation unresolved', async () => {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () => Response.json({ start_ms: 60000, end_ms: 120000 })),
-  );
-  vi.mocked(fetchCandles).mockResolvedValueOnce([]);
-  await expect(readChartCoverage(key, interval, signal)).rejects.toThrow(
-    'Incomplete',
-  );
   expect(fetchCandles).toHaveBeenCalledOnce();
+  expect(fetch).toHaveBeenCalledWith(
+    '/api/ingestion/chart-coverage/7?start_ms=60000&end_ms=180000',
+    { signal },
+  );
 });

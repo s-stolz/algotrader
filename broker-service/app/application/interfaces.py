@@ -93,6 +93,7 @@ class RedisPublisherPort(Protocol):
         account_id: AccountId,
         symbol: str,
         timeframe: Timeframe,
+        instrument_id: int,
         candle: Trendbar,
     ) -> None: ...
 

@@ -1,32 +1,41 @@
 """Append a revision and advance its source-bound two-bar snapshot atomically."""
 
 PUBLISH_CANDLE = """
-local session, instrument, environment, timestamp, encoded = unpack(ARGV, 1, 5)
+local session, instrument, environment, encoded, maxlen = unpack(ARGV)
+local candle = cjson.decode(encoded)
+local timestamp = candle.t
 local old = redis.call('HMGET', KEYS[2], 'continuity', 'instrument', 'environment',
-                       'cursor', 't', 'current', 'previous')
+                       'boundary', 't', 'current', 'previous')
 local same = old[1] == session and old[2] == instrument and old[3] == environment
 local args = {'XADD', KEYS[1]}
-if tonumber(ARGV[6]) > 0 then
+if tonumber(maxlen) > 0 then
     table.insert(args, 'MAXLEN')
     table.insert(args, '~')
-    table.insert(args, ARGV[6])
+    table.insert(args, maxlen)
+end
+local boundary = old[4]
+if not same or not boundary then
+    boundary = redis.call('XADD', KEYS[1], '*', 'event', 'interrupted')
 end
 table.insert(args, '*')
-for i = 7, #ARGV do table.insert(args, ARGV[i]) end
-table.insert(args, 'after')
-table.insert(args, old[4] or '0-0')
+for _, field in ipairs({'o','h','l','c','v','t'}) do
+    table.insert(args, field)
+    table.insert(args, candle[field])
+end
 local cursor = redis.call(unpack(args))
 local previous = same and old[7] or ''
 local current = encoded
 if same and tonumber(timestamp) > tonumber(old[5]) then
     previous = old[6]
 elseif same and tonumber(timestamp) < tonumber(old[5]) then
-    -- Ingestion also ignores older out-of-order revisions.
+    if previous ~= '' and tonumber(cjson.decode(previous).t) == tonumber(timestamp) then
+        previous = encoded
+    end
     current = old[6]
     timestamp = old[5]
 end
 redis.call('HSET', KEYS[2], 'continuity', session, 'instrument', instrument,
            'environment', environment, 'cursor', cursor, 't', timestamp,
-           'current', current, 'previous', previous)
+           'current', current, 'previous', previous, 'boundary', boundary)
 return cursor
 """

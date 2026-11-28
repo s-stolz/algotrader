@@ -1,4 +1,5 @@
 import asyncio
+import json
 import unittest
 from dataclasses import replace
 from decimal import Decimal
@@ -19,10 +20,12 @@ ProtoOATrendbar = getattr(OpenApiModelMessages_pb2, "ProtoOATrendbar")
 def publication_redis(side_effect=None):
     writes = AsyncMock(side_effect=side_effect)
 
-    async def evaluate(script, count, key, tail, *args):
-        return await writes(key, dict(zip(args[6::2], args[7::2], strict=True)))
+    async def evaluate(keys, args):
+        fields = json.loads(args[3])
+        assert set(fields) == set("ohlcvt")
+        return await writes(keys[0], {**fields, "publication_session": args[0]})
 
-    return Mock(eval=AsyncMock(side_effect=evaluate), xadd=writes)
+    return Mock(register_script=Mock(return_value=evaluate), xadd=writes)
 
 
 class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
@@ -105,7 +108,7 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(1):
             while len(delivered) < 3:
                 await asyncio.sleep(0)
-        sessions = [fields["continuity"] for _, fields in delivered]
+        sessions = [fields["publication_session"] for _, fields in delivered]
         self.assertEqual(sessions[0], sessions[1])
         self.assertNotEqual(sessions[1], sessions[2])
         self.assertEqual([fields["t"] for _, fields in delivered], ["60000", "120000", "180000"])
@@ -119,7 +122,7 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
         key, fields = restarted_redis.xadd.call_args.args
         self.assertEqual(key, "candles:123:EURUSD:M1")
         self.assertTrue(all(key == old_key for old_key, _ in delivered))
-        self.assertNotIn(fields["continuity"], sessions)
+        self.assertNotIn(fields["publication_session"], sessions)
 
     async def test_stale_event_waiting_for_handlers_is_discarded_after_disconnect(self):
         client = self.client()
@@ -165,7 +168,7 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0)
         rows = [call.args[1] for call in redis.xadd.await_args_list]
         self.assertEqual([row["t"] for row in rows], ["60000", "180000"])
-        self.assertNotEqual(rows[0]["continuity"], rows[1]["continuity"])
+        self.assertNotEqual(rows[0]["publication_session"], rows[1]["publication_session"])
 
     async def test_tick_start_interrupted_by_account_loss_leaves_no_handler_to_restore(self):
         from importlib import import_module
@@ -384,7 +387,9 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
                         [fields["t"] for _, fields in published],
                         ["60000", "120000", "180000", "240000", "300000", "360000", "420000"],
                     )
-                    self.assertEqual(len({fields["continuity"] for _, fields in published}), 1)
+                    self.assertEqual(
+                        len({fields["publication_session"] for _, fields in published}), 1
+                    )
                     await registry.shutdown()
 
     async def test_direct_live_publication_without_identity_fails_closed(self):
@@ -392,7 +397,7 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
         publisher = RedisStreamsPublisher(redis, Settings())
         bar = Trendbar(*(Decimal("1") for _ in range(4)), v=1, t=60000)
         with self.assertRaises(ValueError):
-            await publisher.publish_candle(AccountId(1), "EURUSD", Timeframe.M1, bar)
+            await publisher.publish_candle(AccountId(1), "EURUSD", Timeframe.M1, 1, bar)
         redis.xadd.assert_not_awaited()
 
     async def test_overflow_is_observed_before_next_publication_without_disconnect(self):
@@ -420,8 +425,10 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
             while len(delivered) < 3:
                 await asyncio.sleep(0)
         self.assertEqual([d["t"] for d in delivered], ["60000", "240000", "300000"])
-        self.assertNotEqual(delivered[0]["continuity"], delivered[1]["continuity"])
-        self.assertEqual(delivered[1]["continuity"], delivered[2]["continuity"])
+        self.assertNotEqual(
+            delivered[0]["publication_session"], delivered[1]["publication_session"]
+        )
+        self.assertEqual(delivered[1]["publication_session"], delivered[2]["publication_session"])
 
     async def test_failed_publications_retry_and_protect_old_queued_bars(self):
         client = self.client()
@@ -454,6 +461,8 @@ class LiveContinuityTests(unittest.IsolatedAsyncioTestCase):
                 while len(delivered) < 3:
                     await real_sleep(0)
         self.assertEqual([d["t"] for d in delivered], ["60000", "120000", "180000"])
-        self.assertNotEqual(delivered[0]["continuity"], delivered[1]["continuity"])
-        self.assertEqual(delivered[1]["continuity"], delivered[2]["continuity"])
-        self.assertNotEqual(attempts[2]["continuity"], delivered[1]["continuity"])
+        self.assertNotEqual(
+            delivered[0]["publication_session"], delivered[1]["publication_session"]
+        )
+        self.assertEqual(delivered[1]["publication_session"], delivered[2]["publication_session"])
+        self.assertNotEqual(attempts[2]["publication_session"], delivered[1]["publication_session"])

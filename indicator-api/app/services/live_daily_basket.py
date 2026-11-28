@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 from algotrader_logger import get_logger
 from db_accessor_client import timeframe_to_minutes
-from db_accessor_client.live_candles import CandleFeed
+from db_accessor_client.live_candles import CandleFeed, ChartPointBatch
 from indicator_engine import ParamGrid
 from indicator_engine.adapters.history import prepare_daily_inputs
 from indicator_engine.core.history import UTC_DAY_MS
@@ -73,16 +73,7 @@ class LiveDailyBasket:
                 feed = CandleFeed(redis, market, self.spec.timeframe)
                 self.sources[feed.key] = feed
                 batch = await feed.snapshot()
-                self.cursors[feed.key] = batch.cursor
-                for bar in batch.points:
-                    self.ingest(
-                        market["symbol"].upper(),
-                        {
-                            "t": bar["timestamp_ms"],
-                            "c": bar["close"],
-                            "continuity": batch.continuity,
-                        },
-                    )
+                self._ingest_batch(feed.key, batch)
             return
         for stream, asset in self.streams.items():
             tail: Any = await redis.xrevrange(stream, count=1)
@@ -320,6 +311,30 @@ class LiveDailyBasket:
             await self.publication.publish(redis, self.spec.indicator_stream_key, payload, maxlen)
             self.published[timestamp] = values
 
+    def _ingest_batch(self, stream: str, batch: ChartPointBatch) -> None:
+        self.cursors[stream] = batch.cursor
+        for bar in batch.points:
+            self.ingest(
+                self.streams[stream],
+                {
+                    "t": bar["timestamp_ms"],
+                    "c": bar["close"],
+                    "continuity": batch.continuity,
+                },
+            )
+
+    async def _consume(self, stream, messages):
+        source = self.sources.get(stream)
+        if source is not None:
+            async for batch in source.consume(messages):
+                if batch.snapshot:
+                    self.require_recovery()
+                self._ingest_batch(stream, batch)
+            return
+        for message_id, fields in messages:
+            self.ingest(self.streams[stream], fields)
+            self.cursors[stream] = message_id
+
     async def run(self, redis: Redis, *, maxlen: int, count: int) -> None:
         while True:
             try:
@@ -328,16 +343,9 @@ class LiveDailyBasket:
                     count=count,
                     block=1000,
                 )
-                for stream, messages in results:
-                    for message_id, fields in messages:
-                        source = self.sources.get(stream)
-                        if source and not source.matches(fields):
-                            self.cursors[stream] = message_id
-                            continue
-                        if source and fields.get("after") != self.cursors[stream]:
-                            self.require_recovery()
-                        self.ingest(self.streams[stream], fields)
-                        self.cursors[stream] = message_id
+                incoming = dict(results)
+                for stream in self.cursors:
+                    await self._consume(stream, incoming.get(stream, []))
                 if self.needs_history and time.monotonic() >= self.next_recovery:
                     await self.recover()
                     # Drain changes that arrived during the snapshot before

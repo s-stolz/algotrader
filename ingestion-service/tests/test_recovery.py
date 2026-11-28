@@ -6,7 +6,7 @@ import logging
 import threading
 import unittest
 from dataclasses import replace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from app.config import load_config
@@ -161,6 +161,12 @@ class RedisInput:
 
     async def ping(self):
         return True
+
+    async def xrange(self, stream, min, max):
+        return [(min, {})]
+
+    async def hget(self, key, field):
+        return None
 
     async def xrevrange(self, stream, count):
         return [(b"1-0", {})]
@@ -380,6 +386,30 @@ class DurableRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await eventually(lambda: not storage.pending)
         self.assertEqual(storage.rows["BTC"][BOUNDARY + 60000]["close"], 8)
         self.assertEqual(storage.rows["BTC"][RESUMED]["close"], 8)
+
+    async def test_trimmed_marker_discards_partial_open_before_accepting_compact_rows(self):
+        storage, broker = Storage(), Broker()
+        service, redis = await self.start(storage, broker)
+        await eventually(lambda: bool(broker.requests))
+
+        def compact(timestamp):
+            row = candle(timestamp)
+            del row["continuity"]
+            return row
+
+        await redis.publish("BTC", [{"event": "interrupted"}, compact(RESUMED)])
+        await eventually(lambda: service._state_by_id[1].continuity == "2-0")
+        # Marker 4-0 disappeared with the old cursor. The source snapshot
+        # still identifies the session producing rows 5-0 and later.
+        redis.next_id = 5
+        redis.xrange = AsyncMock(return_value=[])
+        redis.hget = AsyncMock(return_value=b"4-0")
+        await redis.publish("BTC", [compact(RESUMED + 60000), compact(RESUMED + 120000)])
+        await eventually(lambda: RESUMED + 60000 in storage.rows["BTC"])
+        self.assertNotIn(RESUMED, storage.rows["BTC"])
+        self.assertEqual(service._state_by_id[1].continuity, "4-0")
+        self.assertTrue(storage.pending)
+        await service.shutdown()
 
     async def test_invalid_and_retained_legacy_rows_are_recovered_without_live_commit(self):
         for invalid in (None, "", "v1:bad", "v2:" + "a" * 32):

@@ -31,7 +31,7 @@ class TrendbarStreamRegistryTests(unittest.IsolatedAsyncioTestCase):
         async def unsubscribe_fn(_subscription):
             return None
 
-        async def publisher(_account_id, _symbol, _timeframe, bar):
+        async def publisher(_account_id, _symbol, _timeframe, _instrument_id, bar):
             published.append(bar)
 
         registry = TrendbarStreamRegistry(
@@ -78,7 +78,16 @@ class TrendbarStreamRegistryTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self._wait_for_publish_count(published, 3), timeout=1.0)
         self.assertEqual([bar.t for bar in published], [1000, 1000, 1060])
 
+        old_handler = handler
         await registry.stop_trendbar_stream(AccountId(1), "EURUSD", Timeframe.M1)
+        await registry.start_trendbar_stream(AccountId(1), "EURUSD", Timeframe.M1)
+        try:
+            await old_handler(published[0])
+            await handler(published[-1])
+            await asyncio.wait_for(self._wait_for_publish_count(published, 4), timeout=1.0)
+            self.assertEqual([bar.t for bar in published[3:]], [1060])
+        finally:
+            await registry.shutdown()
 
     async def _wait_for_publish_count(self, published: list[Trendbar], expected: int) -> None:
         while len(published) < expected:

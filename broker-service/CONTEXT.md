@@ -42,7 +42,7 @@ It can contain zero Candles; market inactivity is not a retrieval failure.
 completion. Their presence does not establish a completed history interval.
 
 **Publication session:** uninterrupted live Candle delivery on a stable Redis
-stream, identified by restart-safe per-message continuity. Its identity changes
+stream, with a same-stream interruption marker when its publication session changes. Its identity changes
 across transport interruptions, known publication loss and stream recreation,
 never ordinary silence.
 

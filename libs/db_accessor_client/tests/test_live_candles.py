@@ -16,7 +16,11 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
             symbol="TEST",
             exchange="FX",
         )
-        redis = Mock(xrevrange=AsyncMock(return_value=[("7-0", {})]), hgetall=AsyncMock())
+        redis = Mock(
+            xrange=AsyncMock(return_value=[]),
+            xrevrange=AsyncMock(return_value=[("7-0", {})]),
+            hgetall=AsyncMock(),
+        )
         return CandleFeed(redis, market, timeframe), redis
 
     def fields(self, t, c=1):
@@ -67,7 +71,7 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await feed.snapshot()).points)
 
     async def test_cold_bucket_uses_raw_minutes_and_replaces_revisions(self):
-        for timeframe, step in (("M5", 5), ("H1", 60), ("W1", 10080), ("MN1", 43200)):
+        for timeframe, step in (("M5", 5), ("M30", 30), ("H1", 60), ("W1", 10080), ("MN1", 43200)):
             with self.subTest(timeframe=timeframe):
                 feed, redis = self.feed(timeframe)
                 start = bucket_start(1800000000000, step * 60000)
@@ -81,7 +85,7 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
                 redis.hgetall.side_effect = tail
                 rows = [dict(timestamp_ms=start - 60000, open=1, high=1, low=1, close=1, volume=1)]
                 with patch(
-                    "db_accessor_client.live_candles.confirmed_candles",
+                    "db_accessor_client.live_candles.stored_candles",
                     new=AsyncMock(return_value=rows),
                 ) as confirmed:
                     batch = await feed.snapshot()
@@ -103,7 +107,7 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
                         (2, 4, 4, 6),
                     )
 
-    async def test_sparse_interior_minute_is_confirmed_before_m5_aggregation(self):
+    async def test_sparse_interior_minute_yields_provisional_m5_from_storage(self):
         feed, redis = self.feed("M5")
         start = bucket_start(1800000000000, 300000)
         tail = self.snapshot("7-0", self.fields(start), self.fields(start + 60000))
@@ -119,16 +123,18 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
             )
             for i in range(5, 0, -1)
         ]
-        with (
-            patch("db_accessor_client.chart_coverage.AsyncDatabaseAccessorClient") as storage,
-            patch("db_accessor_client.chart_coverage.httpx.AsyncClient") as http,
-        ):
+        with patch("db_accessor_client.chart_coverage.AsyncDatabaseAccessorClient") as storage:
             read = storage.return_value.__aenter__.return_value.get_candles
-            read.side_effect = [pd.DataFrame(full[:2] + full[3:]), pd.DataFrame(full)]
-            post = http.return_value.__aenter__.return_value.post
-            post.return_value = Mock()
-            post.return_value.json.return_value = dict(start_ms=start - 300000, end_ms=start)
+            read.return_value = pd.DataFrame(full[:2] + full[3:])
             batch = await feed.snapshot()
-        post.assert_awaited_once()
+            feed.check_recovery_at = 0
+            with patch(
+                "db_accessor_client.live_candles.recovery_overlaps",
+                new=AsyncMock(return_value=False),
+            ):
+                read.return_value = pd.DataFrame(full)
+                refreshed = await feed.refresh_provisional()
+            assert refreshed is not None
+            self.assertEqual((refreshed.points[0]["high"], refreshed.points[0]["volume"]), (100, 5))
         self.assertEqual(read.await_count, 2)
-        self.assertEqual((batch.points[0]["high"], batch.points[0]["volume"]), (100, 5))
+        self.assertEqual((batch.points[0]["high"], batch.points[0]["volume"]), (1, 4))

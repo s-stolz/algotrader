@@ -152,6 +152,8 @@ class RedisConsumer:
         if not self.subscription_manager:
             return
         if stream_info["type"] == "candle":
+            if "event" in fields:
+                return
             data = self._parse_candle_message(fields)
             self.subscription_manager.broadcast_candle(
                 stream_info["symbol"],

@@ -118,8 +118,9 @@ updates `chart-tail:<stream-key>` with the latest revisions of two **distinct
 candle timestamps** and the new Redis ID. The hash records the instrument,
 environment and publication continuity. A fresh upstream subscription clears its
 old snapshot. A new continuity starts with one candle. Stream trimming does not
-trim the hash. Each new stream entry carries the preceding publication ID in
-`after` so readers can detect lost entries when continuing from an absolute ID.
+trim the hash. Regular candle entries carry only OHLCV and the timestamp. A same-stream
+`event=interrupted` marker precedes the first candle of a new publication
+session. Readers rejoin the snapshot after a marker or a trimmed cursor.
 
 A browser supplies an opaque `generation` on candle and indicator subscriptions.
 The gateway sends a `candleSnapshot` or `indicatorSnapshot` with `generation`,
@@ -130,7 +131,7 @@ A lost continuation or subscriber queue overflow triggers another snapshot.
 If overflow discards indicator corrections, the replacement snapshot carries
 `replayRange`, an inclusive pair of corrected candle timestamps. The gateway
 preserves these bounds across repeated overflows until delivery. The browser
-confirms the closed interval for each required input market and rereads the
+checks pending ingestion recovery for each required input market and rereads the
 affected portion of the loaded indicator range, including when the snapshot
 contains no points.
 Clients that omit the generation retain their existing update protocol.
@@ -146,11 +147,10 @@ from inputs preceding its first retained candle and processes both distinct
 candles in order. Its internal `GET /indicator-streams/{stream_id}/snapshot`
 returns the currently running worker's points and output cursor.
 
-For a disjoint M1 join, read the closed interval from raw storage first. Bounded
-`GET /candles/{symbol}?raw=true` reads bucketed M1 directly for indicator
-calculations. Forward chart pages already use this source. When a stored page
-is sparse or the timeframe aggregates multiple minutes, `POST /chart-coverage/{market_id}?start_ms=...&end_ms=...` on ingestion
-verifies closed M1 windows, at most one day each, within the market's collection
-lifetime. Bounds are minute-aligned and the end is exclusive. Completion includes
-confirmed broker delivery and persistence of every returned row. Empty broker
-intervals contribute no candles. The client rereads storage after completion.
+Chart loading and reconnect read available storage. Sparse intervals can represent
+market closures or ingestion lag. A cold native timeframe can display a provisional
+bucket from stored M1 and the retained M1 tail before the first native update.
+A sparse provisional bucket is reread when overlapping ingestion recovery clears,
+including during market silence. Gap reads use the read-only
+`GET /chart-coverage/{market_id}` status and retry while the interval is under
+recovery. Only ingestion owns durable recovery. Opening a chart never starts a backfill.

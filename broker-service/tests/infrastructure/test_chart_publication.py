@@ -43,12 +43,11 @@ class ChartPublicationTests(unittest.IsolatedAsyncioTestCase):
                     v=1,
                     t=60000,
                     continuity="one",
-                    broker_symbol_id=10,
                 )
 
-                async def publish(ts, **kw):
+                async def publish(ts, instrument=10, **kw):
                     await publisher.publish_candle(
-                        AccountId(123), "BTCUSD", Timeframe.M1, replace(bar, t=ts, **kw)
+                        AccountId(123), "BTCUSD", Timeframe.M1, instrument, replace(bar, t=ts, **kw)
                     )
 
                 await publish(60000)
@@ -66,10 +65,20 @@ class ChartPublicationTests(unittest.IsolatedAsyncioTestCase):
                 following = await redis.xrange(key, min="(" + latest)
                 assert following and following[0]
                 assert isinstance(following[0][1], dict)
-                self.assertEqual(following[0][1]["after"], latest)
-                await publish(180000, continuity="two", broker_symbol_id=15)
+                self.assertEqual(set(following[0][1]), set("ohlcvt"))
+                await publish(180000, continuity="two", instrument=15)
                 state = await redis.hgetall("chart-tail:" + key)
+                last_id = following[0][0]
+                assert isinstance(last_id, str)
+                following = await redis.xrange(key, min="(" + last_id)
+                assert following
+                self.assertEqual(following[0], (state["boundary"], {"event": "interrupted"}))
                 self.assertEqual((state["previous"], state["instrument"]), ("", "15"))
+                await publish(240000, continuity="two", instrument=15)
+                await publish(180000, continuity="two", instrument=15, v=99)
+                state = await redis.hgetall("chart-tail:" + key)
+                self.assertEqual(json.loads(state["previous"])["v"], "99")
+                self.assertEqual(json.loads(state["current"])["t"], "240000")
             finally:
                 await redis.aclose()
                 process.terminate()

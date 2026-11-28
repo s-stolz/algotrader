@@ -3,7 +3,7 @@ import type {
   IndicatorDataPoint,
   IndicatorUpdateMessage,
 } from '@/types/contracts';
-import { readChartCoverage } from '@/api/chartCoverage';
+import { checkChartRecovery } from '@/api/chartCoverage';
 import { requestIndicator } from '@/api/indicatorClient';
 import { timeframeToMinutes } from '@/utils/timeframes';
 import {
@@ -79,7 +79,7 @@ export class IndicatorLiveCoverage {
         : [{ symbol, market_id: this.subscription.market_id, exchange }];
       await Promise.all(
         markets.map((market) =>
-          readChartCoverage(
+          checkChartRecovery(
             { ...market, timeframe },
             { startMs: start, endMs: end },
             signal,

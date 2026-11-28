@@ -13,7 +13,7 @@ import type { BacktestRun } from '@/types/backtesterContracts';
 import type { IndicatorInfo, IndicatorResponse } from '@/types/contracts';
 
 vi.mock('@/api/chartCoverage', () => ({
-  readChartCoverage: vi.fn(async () => []),
+  checkChartRecovery: vi.fn(async () => {}),
 }));
 vi.mock('@/api/indicatorClient', () => ({
   fetchAvailableIndicators: vi.fn(),

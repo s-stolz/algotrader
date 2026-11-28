@@ -2,7 +2,7 @@ import asyncio
 import unittest
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
@@ -31,6 +31,19 @@ class HistoryApiTests(unittest.IsolatedAsyncioTestCase):
         ready.set()
         service = SimpleNamespace(history=history, ready=ready, _shutdown=False)
         return cast(IngestionService, service)
+
+    async def test_chart_coverage_only_reads_existing_recovery(self):
+        service = cast(
+            IngestionService, SimpleNamespace(config=SimpleNamespace(broker_account_id="12345"))
+        )
+        with patch("app.http_api.recovery_overlaps", new=AsyncMock(return_value=True)) as read:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service)), base_url="http://test"
+            ) as browser:
+                path = "/chart-coverage/7?start_ms=60000&end_ms=120000"
+                self.assertEqual((await browser.get(path)).json(), {"recovering": True})
+                self.assertEqual((await browser.post(path)).status_code, 405)
+            read.assert_awaited_once_with(7, "12345", 60000, 120000)
 
     async def test_accepted_request_continues_after_browser_closes(self):
         store, broker = Store(job(end=180_000)), Broker([60_000, 120_000])
