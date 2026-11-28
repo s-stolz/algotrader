@@ -7,7 +7,7 @@ import json
 import math
 import os
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -72,10 +72,6 @@ class LiveStreamSpec:
         return (self.exchange or "na").upper()
 
     @property
-    def candle_stream_key(self) -> str:
-        return f"candles:{self.account_id}:{self.symbol}:{self.timeframe}"
-
-    @property
     def indicator_stream_key(self) -> str:
         return (
             f"indicators:{self.account_id}:{self.exchange_key}:"
@@ -119,10 +115,10 @@ class LiveSession:
     task: asyncio.Task | None
     update_engine: Any
     running: bool
+    publication: IndicatorPublication
     last_input: int | None = None
     daily_basket: LiveDailyBasket | None = None
     feed: CandleFeed | None = None
-    publication: IndicatorPublication = field(default_factory=IndicatorPublication)
 
 
 class LiveIndicatorManager:
@@ -177,9 +173,11 @@ class LiveIndicatorManager:
                 spec.parameters
             )
             if history.anchor == "utc_day":
-                daily_basket = LiveDailyBasket(spec)
-                daily_basket.publication = publication
-                await daily_basket.initialize(redis, dependencies)
+                sources = [
+                    CandleFeed(redis, dependency, spec.timeframe) for dependency in dependencies
+                ]
+                daily_basket = LiveDailyBasket(spec, sources, publication)
+                await daily_basket.initialize()
                 seeded_bars, source = 0, "none"
             else:
                 feed = CandleFeed(redis, market, spec.timeframe)

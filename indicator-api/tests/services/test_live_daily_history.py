@@ -10,7 +10,6 @@ class DailyHistoryTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.spec = LiveStreamSpec("123", "EURUSD", "H1", 5, None, {}, market_id=1)
         self.storage = Mock(
-            get_market=AsyncMock(return_value={"symbol_id": 1}),
             get_pending_recovery=AsyncMock(return_value=None),
             get_live_write_guard=AsyncMock(return_value=None),
         )
@@ -38,7 +37,7 @@ class DailyHistoryTests(unittest.IsolatedAsyncioTestCase):
         return rows
 
     async def load(self):
-        return await load_daily_snapshot(self.spec, ["EURUSD"], 0, 3600000, 3600000)
+        return await load_daily_snapshot(self.spec, ["EURUSD"], 0, 3600000, 3600000, {"EURUSD": 1})
 
     async def test_raw_snapshot_preserves_bucket_closes_without_reading_aggregates(self):
         result = await self.load()

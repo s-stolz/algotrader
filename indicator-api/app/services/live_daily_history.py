@@ -40,17 +40,9 @@ async def load_daily_snapshot(
     day: int,
     target: int,
     interval: int,
-    bound_markets: dict[str, int] | None = None,
+    bound_markets: dict[str, int],
 ) -> list[pd.DataFrame] | None:
     async with AsyncDatabaseAccessorClient() as client:
-        if bound_markets is None:
-            markets = await asyncio.gather(
-                *[client.get_market(asset, exchange=spec.exchange) for asset in assets]
-            )
-            bound_markets = {
-                asset: int(market["symbol_id"])
-                for asset, market in zip(assets, markets, strict=True)
-            }
         market_ids = [bound_markets[asset] for asset in assets]
         before = await _protection(client, market_ids, spec.account_id)
         # Capture progress first: snapshots must include the writes proving that

@@ -4,19 +4,41 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import numpy as np
 import pandas as pd
+from app import ENGINE_REGISTRY
+from app.services.indicator_publication import IndicatorPublication
 from app.services.live_daily_basket import LiveDailyBasket
 from app.services.live_indicator_manager import LiveStreamSpec
+from db_accessor_client.live_candles import CandleFeed
 from indicator_engine.core.history import UTC_DAY_MS
 
 from tests.live_market_fixtures import live_market_resolver
 
 
 class DailyBasketTests(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
-        self.basket = LiveDailyBasket(
-            LiveStreamSpec("123", "EURUSD", "M1", 5, None, {}, market_id=1)
+    def basket_for(self, timeframe):
+        spec = LiveStreamSpec("123", "EURUSD", timeframe, 5, None, {}, market_id=1)
+        assets = ENGINE_REGISTRY.get(spec.engine_id).spec.required_assets
+        assert assets is not None
+        markets = [
+            dict(
+                symbol=asset,
+                broker_account_id=123,
+                broker_environment="demo",
+                broker_symbol_id=i,
+                exchange="BROKER",
+                symbol_id=i,
+            )
+            for i, asset in enumerate(assets, 1)
+        ]
+        return LiveDailyBasket(
+            spec,
+            [CandleFeed(self.redis, market, timeframe) for market in markets],
+            IndicatorPublication(),
         )
+
+    def setUp(self):
         self.redis = Mock(xadd=AsyncMock(), xrevrange=AsyncMock(return_value=[]))
+        self.basket = self.basket_for("M1")
         self.frames = {
             asset: pd.DataFrame({"close": [1.0, 1.01, 1.02]}, index=[-60000, 0, 60000])
             for asset in self.basket.assets
@@ -27,7 +49,6 @@ class DailyBasketTests(unittest.IsolatedAsyncioTestCase):
         self.fetch.start()
         self.addCleanup(self.fetch.stop)
         self.storage = Mock(
-            get_market=AsyncMock(return_value={"symbol_id": 1}),
             get_pending_recovery=AsyncMock(return_value=None),
             get_live_write_guard=AsyncMock(return_value=None),
         )
@@ -51,11 +72,9 @@ class DailyBasketTests(unittest.IsolatedAsyncioTestCase):
         frame.index = pd.to_datetime(frame.index, unit="ms", utc=True)
         return frame
 
-    def ingest(self, timestamp, close=1.03, assets=None, continuity="a"):
+    def ingest(self, timestamp, close=1.03, assets=None):
         for asset in assets or self.basket.assets:
-            self.basket.ingest(
-                asset, {"t": str(timestamp), "c": str(close), "continuity": continuity}
-            )
+            self.basket.ingest(asset, timestamp, close)
 
     async def start(self):
         self.ingest(120000)
@@ -66,17 +85,7 @@ class DailyBasketTests(unittest.IsolatedAsyncioTestCase):
         return json.loads(self.redis.xadd.call_args.args[1]["d"])
 
     async def test_cold_source_snapshots_publish_complete_basket_before_partial_next_minute(self):
-        markets = [
-            dict(
-                symbol=asset,
-                broker_account_id=123,
-                broker_environment="demo",
-                broker_symbol_id=i,
-                exchange="FX",
-                symbol_id=i,
-            )
-            for i, asset in enumerate(self.basket.assets, 1)
-        ]
+        markets = [source.market for source in self.basket.sources]
 
         async def tail(key):
             market = next(m for m in markets if f":{m['symbol']}:" in key)
@@ -97,15 +106,18 @@ class DailyBasketTests(unittest.IsolatedAsyncioTestCase):
         self.redis.xrevrange.return_value = [("1-0", {})]
         self.redis.hgetall = AsyncMock(side_effect=tail)
         self.redis.xadd.side_effect = ["2-0", "3-0"]
-        await self.basket.initialize(self.redis, markets)
+        await self.basket.initialize()
         await self.basket.recover()
         await self.basket.publish(self.redis, 100)
         self.assertEqual(
             [p["timestamp_ms"] for p in self.basket.publication.snapshot()["points"]],
             [60000, 120000],
         )
-        self.storage.get_market.assert_not_awaited()
-        self.assertEqual(len(self.basket.cursors), 7)
+        self.assertEqual(
+            {call.args[0] for call in self.storage.get_pending_recovery.await_args_list},
+            {market["symbol_id"] for market in markets},
+        )
+        self.assertEqual([source.cursor for source in self.basket.sources], ["1-0"] * 7)
 
     async def test_midday_seed_and_intrabar_revision_match_historical_calculation(self):
         await self.start()
@@ -124,12 +136,13 @@ class DailyBasketTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_next_candle_waits_for_all_pairs_and_never_carries_forward(self):
         await self.start()
+        self.redis.xadd.reset_mock()
         self.ingest(180000, assets=self.basket.assets[:-1])
         await self.basket.publish(self.redis, 100)
-        self.assertEqual(self.redis.xadd.await_count, 1)
+        self.redis.xadd.assert_not_awaited()
         self.ingest(180000, 1.04, [self.basket.assets[-1]])
         await self.basket.publish(self.redis, 100)
-        self.assertEqual(self.redis.xadd.await_count, 2)
+        self.redis.xadd.assert_awaited_once()
         self.assertEqual(self.redis.xadd.call_args.args[1]["t"], "180000")
 
     async def test_missing_history_pauses_until_recovered_without_restart(self):
@@ -148,9 +161,10 @@ class DailyBasketTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_gap_recovery_replays_missing_candles_and_corrects_daily_accumulation(self):
         await self.start()
+        self.redis.xadd.reset_mock()
         self.ingest(300000, 1.06)
         await self.basket.publish(self.redis, 100)
-        self.assertEqual(self.redis.xadd.await_count, 1)
+        self.redis.xadd.assert_not_awaited()
         for frame in self.frames.values():
             frame.loc[120000] = 1.04
             frame.loc[180000] = 1.05
@@ -159,15 +173,28 @@ class DailyBasketTests(unittest.IsolatedAsyncioTestCase):
         await self.basket.publish(self.redis, 100)
         self.assertEqual(
             [call.args[1]["t"] for call in self.redis.xadd.call_args_list],
-            ["120000", "120000", "180000", "240000", "300000"],
+            ["120000", "180000", "240000", "300000"],
         )
 
-    async def test_continuity_break_requires_closed_history_not_stale_live_rows(self):
+    async def test_interruption_marker_waits_for_the_closed_candle_in_storage(self):
         await self.start()
-        self.ingest(180000, 1.04, continuity="b")
+        self.redis.xadd.reset_mock()
+        source = self.basket.sources[0]
+        self.redis.xrevrange.return_value = [("2-1", {})]
+        self.redis.hgetall = AsyncMock(
+            return_value=dict(
+                instrument=str(source.market["broker_symbol_id"]),
+                environment="demo",
+                cursor="2-1",
+                continuity="next",
+                current=json.dumps(dict(t=180000, o=1.04, h=1.04, l=1.04, c=1.04, v=1)),
+            )
+        )
+        await self.basket._consume(source, [("2-0", {"event": "interrupted"})])
+        self.ingest(180000, 1.04, self.basket.assets[1:])
         await self.basket.recover()
         await self.basket.publish(self.redis, 100)
-        self.assertEqual(self.redis.xadd.await_count, 1)
+        self.redis.xadd.assert_not_awaited()
         for frame in self.frames.values():
             frame.loc[120000] = 1.035
         await self.basket.recover()
@@ -198,15 +225,6 @@ class DailyBasketTests(unittest.IsolatedAsyncioTestCase):
         for rows in self.basket.live.values():
             self.assertEqual([t for t in rows if t < UTC_DAY_MS], [120000])
 
-    async def test_cursors_capture_existing_tail_before_history_fetch(self):
-        self.redis.xrevrange.return_value = [("17-0", {"t": "120000", "c": "1.03"})]
-        await self.basket.initialize(self.redis)
-        self.assertEqual(set(self.basket.cursors.values()), {"17-0"})
-        await self.basket.recover()
-        self.ingest(120000, 1.05, [self.basket.assets[0]])
-        await self.basket.publish(self.redis, 100)
-        self.assertEqual(self.basket.live[self.basket.assets[0]][120000], 1.05)
-
     async def test_live_manager_reads_all_sources_recovers_and_stops_on_last_reference(self):
         import asyncio
 
@@ -227,7 +245,25 @@ class DailyBasketTests(unittest.IsolatedAsyncioTestCase):
 
         self.redis.xread = AsyncMock(side_effect=read)
         self.redis.close = AsyncMock()
-        manager = LiveIndicatorManager(CandleCache(), live_market_resolver())
+        resolver = live_market_resolver()
+        resolver.dependencies.return_value = [source.market for source in self.basket.sources]
+        self.redis.xrevrange.side_effect = lambda key, count: (
+            [("0-1", {})] if key.startswith("candles:") else []
+        )
+        self.redis.hgetall = AsyncMock(
+            side_effect=lambda key: next(
+                dict(
+                    cursor="0-1",
+                    continuity="a",
+                    instrument=str(source.market["broker_symbol_id"]),
+                    environment="demo",
+                )
+                for source in self.basket.sources
+                if key == f"chart-tail:{source.key}"
+            )
+        )
+        self.redis.xrange = AsyncMock(return_value=[("0-1", {})])
+        manager = LiveIndicatorManager(CandleCache(), resolver)
         manager._redis = self.redis
         request = LiveIndicatorStreamRequest(
             market_id=1,
@@ -245,13 +281,18 @@ class DailyBasketTests(unittest.IsolatedAsyncioTestCase):
             basket = session.daily_basket
             self.assertIsNotNone(basket)
             assert basket is not None
-            await queue.put(
-                [(stream, [("1-0", {"t": "120000", "c": "1.03"})]) for stream in basket.streams]
-            )
+
+            def candle_rows(cursor, timestamp, price):
+                fields = dict(t=timestamp, o=price, h=price, l=price, c=price, v=1)
+                return [(source.key, [(cursor, fields)]) for source in basket.sources]
+
+            await queue.put(candle_rows("1-0", 120000, 1.03))
             async with asyncio.timeout(3):
                 while not self.redis.xadd.await_count:
                     await asyncio.sleep(0.01)
-            self.assertEqual(set(self.redis.xread.call_args.args[0]), set(basket.streams))
+            self.assertEqual(
+                set(self.redis.xread.call_args.args[0]), {source.key for source in basket.sources}
+            )
             await queue.put(ConnectionError("redis disconnected"))
             async with asyncio.timeout(3):
                 while not basket.awaiting_snapshot:
@@ -259,9 +300,7 @@ class DailyBasketTests(unittest.IsolatedAsyncioTestCase):
             for frame in self.frames.values():
                 frame.loc[120000] = 1.035
             basket.next_recovery = 0
-            await queue.put(
-                [(stream, [("2-0", {"t": "180000", "c": "1.04"})]) for stream in basket.streams]
-            )
+            await queue.put(candle_rows("2-0", 180000, 1.04))
             async with asyncio.timeout(3):
                 while self.redis.xadd.call_args.args[1]["t"] != "180000":
                     await asyncio.sleep(0.01)
@@ -298,9 +337,7 @@ class DailyBasketTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_daily_timeframe_uses_previous_available_candle(self):
-        self.basket = LiveDailyBasket(
-            LiveStreamSpec("123", "EURUSD", "D1", 5, None, {}, market_id=1)
-        )
+        self.basket = self.basket_for("D1")
         for index, asset in enumerate(self.basket.assets):
             self.frames[asset] = pd.DataFrame(
                 {"close": [1.03]}, index=[-index * UTC_DAY_MS - 60000]
@@ -314,15 +351,16 @@ class DailyBasketTests(unittest.IsolatedAsyncioTestCase):
         from app.services.anchored_indicator_service import calculate_anchored_indicator
 
         await self.start()
-        self.ingest(120000, 1.031, continuity="b")
+        self.basket.require_recovery()
+        self.ingest(120000, 1.031)
         await self.basket.recover()
         await self.basket.publish(self.redis, 100)
         published = self.redis.xadd.await_count
-        self.ingest(180000, 1.04, continuity="b")
+        self.ingest(180000, 1.04)
         await self.basket.publish(self.redis, 100)
         self.assertEqual(self.redis.xadd.await_count, published)
 
-        self.ingest(120000, 1.034, continuity="b")
+        self.ingest(120000, 1.034)
         await self.basket.publish(self.redis, 100)
         self.assertEqual(self.redis.xadd.await_count, published)
 
@@ -420,9 +458,7 @@ class DailyBasketTests(unittest.IsolatedAsyncioTestCase):
         self.redis.xadd.assert_awaited_once()
 
     async def test_hourly_midnight_waits_for_final_minute_and_ignores_stale_aggregates(self):
-        self.basket = LiveDailyBasket(
-            LiveStreamSpec("123", "EURUSD", "H1", 5, None, {}, market_id=1)
-        )
+        self.basket = self.basket_for("H1")
         prior = UTC_DAY_MS - 3_600_000
         for asset in self.basket.assets:
             self.frames[asset] = pd.DataFrame({"close": [1.0]}, index=[prior])
@@ -458,21 +494,20 @@ class DailyBasketTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_hourly_reconnect_waits_for_interrupted_bucket_final_minute(self):
         hour = 3_600_000
-        self.basket = LiveDailyBasket(
-            LiveStreamSpec("123", "EURUSD", "H1", 5, None, {}, market_id=1)
-        )
+        self.basket = self.basket_for("H1")
         for asset in self.basket.assets:
             self.frames[asset] = pd.DataFrame({"close": [1.0]}, index=[-60000])
         self.ingest(0, 1.03)
         await self.basket.recover()
         await self.basket.publish(self.redis, 100)
-        self.ingest(0, 1.035, continuity="b")
+        self.basket.require_recovery()
+        self.ingest(0, 1.035)
         await self.basket.recover()
         await self.basket.publish(self.redis, 100)
         count = self.redis.xadd.await_count
         for frame in self.frames.values():
             frame.loc[0] = 1.01
-        self.ingest(hour, 1.04, continuity="b")
+        self.ingest(hour, 1.04)
         await self.basket.recover()
         await self.basket.publish(self.redis, 100)
         self.assertEqual(self.redis.xadd.await_count, count)
@@ -486,7 +521,9 @@ class DailyBasketTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_existing_closed_rows_wait_for_authoritative_backfill(self):
         await self.start()
-        self.ingest(120000, 1.035, continuity="b")
+        self.redis.xadd.reset_mock()
+        self.basket.require_recovery()
+        self.ingest(120000, 1.035)
         self.ingest(180000, 1.04)
         for frame in self.frames.values():
             frame.loc[120000] = 1.02
@@ -497,7 +534,7 @@ class DailyBasketTests(unittest.IsolatedAsyncioTestCase):
         }
         await self.basket.recover()
         await self.basket.publish(self.redis, 100)
-        self.assertEqual(self.redis.xadd.await_count, 1)
+        self.redis.xadd.assert_not_awaited()
         self.assertTrue(self.basket.needs_history)
         for frame in self.frames.values():
             frame.loc[120000] = 1.035
