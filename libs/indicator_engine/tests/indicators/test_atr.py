@@ -23,3 +23,18 @@ class ATRTests(unittest.TestCase):
             timestamp_ms=bars.timestamp_ms(-1),
         )
         self.assertAlmostEqual(revised.item(), 46 / 9)
+
+    def test_partial_asset_updates_only_retain_values_within_the_same_candle(self):
+        from indicator_engine import ParamGrid, get_update_engine
+
+        engine = get_update_engine()
+        engine.register_indicator(
+            "atr", "M1", ["A", "B"], ["high", "low", "close"], ParamGrid({"length": 1})
+        )
+        initial = np.array([[10.0, 9.0, 10.0], [20.0, 18.0, 20.0]])
+        engine.on_bar("M1", 0, initial)
+        current = np.array([[12.0, 9.0, 11.0], [24.0, 20.0, 22.0]])
+        first = engine.on_bar("M1", 60000, current, asset_mask=np.array([True, False]))
+        np.testing.assert_allclose(first["atr"].data.flatten(), [3.0, np.nan])
+        revision = engine.on_bar("M1", 60000, current, asset_mask=np.array([False, True]))
+        np.testing.assert_allclose(revision["atr"].data.flatten(), [3.0, 4.0])

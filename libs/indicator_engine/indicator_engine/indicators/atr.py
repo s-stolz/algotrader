@@ -94,8 +94,8 @@ class ATR(IndicatorBase):
         divisor = min(count, state["length"])
         value = (average * (divisor - 1) + true_range) / divisor
         latest = (
-            np.where(asset_mask, close, state["latest"][0]),
-            np.where(asset_mask, value, state["latest"][1]),
+            np.where(asset_mask, close, state["latest"][0] if revision else np.nan),
+            np.where(asset_mask, value, state["latest"][1] if revision else np.nan),
         )
         state = {
             **state,
