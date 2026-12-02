@@ -2,6 +2,8 @@
   <n-button
     text
     circle
+    class="chart-visibility-button"
+    style="--n-text-color-focus: var(--n-text-color)"
     :title="label"
     :aria-label="label"
     @click="$emit('toggle')"
@@ -24,3 +26,10 @@ const label = computed(
   () => `${props.hidden ? 'Show' : 'Hide'} ${props.subject}`,
 );
 </script>
+
+<style scoped>
+.chart-visibility-button:focus-visible {
+  outline: 2px solid var(--design-color-interactive);
+  outline-offset: 2px;
+}
+</style>
