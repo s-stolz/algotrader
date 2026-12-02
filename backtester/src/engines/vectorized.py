@@ -91,6 +91,14 @@ def run_vectorized_backtest(
         signal_matrix = model.build_signals(
             feature_matrix, allowed_directions=request.execution.allowed_directions
         )
+        # The preceding completed candle supplies crossover context only.
+        first = int(normalized["timestamp_ms"].searchsorted(request.start_ms))
+        if first:
+            normalized = normalized.iloc[first:]
+            signal_matrix = SignalMatrix(
+                signal_matrix.timestamp_ms[first:],
+                {symbol: signal_matrix.signals_by_symbol[symbol][first:]},
+            )
         # Protective exits, schedule actions and pending fills can change exposure.
         # Supply each decision's candidate target; the matcher checks its side at close.
         actions = np.asarray(signal_matrix.signals_by_symbol[symbol])
@@ -105,7 +113,7 @@ def run_vectorized_backtest(
             - np.isin(actions, short_actions).astype(float)
         )
         execution_targets = strategy.transform_targets(
-            ExecutionArrayBundle(feature_matrix.timestamp_ms, {symbol: quantities.tolist()})
+            ExecutionArrayBundle(signal_matrix.timestamp_ms, {symbol: quantities.tolist()})
         )
     else:
         execution_targets = strategy.build_execution_targets(

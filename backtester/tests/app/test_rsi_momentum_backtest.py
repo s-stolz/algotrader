@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import numpy as np
 import pandas as pd
-from app.backtest_runner import run_backtest
+from app.backtest_runner import run_backtest, run_backtest_with_market_data
 from domain.enums import BacktestEngine
 from domain.risk import InstrumentSpec, ProtectionSetting, SizingPolicy
 from domain.types import BacktestRequest, ExecutionConfig, StrategyConfig
@@ -151,3 +151,43 @@ class RsiMomentumBacktestTests(unittest.TestCase):
                         ]
                         self.assertIn("invalid_target" if short else "invalid_stop", rejections)
                         self.assertEqual([f.timestamp_ms for f in result.fills], [300000])
+
+    def test_first_in_window_cross_uses_warmup_without_trading_in_warmup(self):
+        bars = pd.DataFrame(
+            [
+                [100, 101, 99, 100],
+                [100, 100, 99, 99.5],
+                [99.5, 100.5, 99, 100],
+                [102, 102, 101, 101.5],
+            ],
+            columns=["open", "high", "low", "close"],
+        ).assign(timestamp_ms=[0, 60000, 120000, 180000], symbol="TEST", volume=1)
+
+        class Adapter:
+            def fetch_bars(self, *, start_ms, end_ms, limit=None, **kwargs):
+                frame = bars.loc[bars.timestamp_ms < end_ms]
+                if start_ms is not None:
+                    frame = frame.loc[frame.timestamp_ms >= start_ms]
+                return frame.tail(limit) if limit is not None else frame
+
+        for engine in BacktestEngine:
+            with self.subTest(engine=engine):
+                request = BacktestRequest(
+                    symbols=["TEST"],
+                    timeframe="M1",
+                    start_ms=120000,
+                    end_ms=240000,
+                    initial_capital=10000,
+                    engine=engine,
+                    strategy=StrategyConfig("rsi_momentum", {"rsi_period": 1, "atr_period": 1}, 1),
+                    instrument=InstrumentSpec(1, "USD", 1, 1, 1, 0.01),
+                    execution=ExecutionConfig(sizing=SizingPolicy("units", 1, 1)),
+                )
+                result = run_backtest(request=request, bars=bars)
+                self.assertEqual([(f.timestamp_ms, f.price) for f in result.fills], [(180000, 102)])
+                self.assertEqual([p.timestamp_ms for p in result.equity_curve], [120000, 180000])
+                market_result = run_backtest_with_market_data(
+                    request=request, data_adapter=Adapter()
+                )
+                self.assertEqual(market_result.fills, result.fills)
+                self.assertEqual(market_result.equity_curve, result.equity_curve)

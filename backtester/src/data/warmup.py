@@ -52,6 +52,10 @@ def compute_required_warmup_bars(strategy: StrategyDefinition) -> int:
         history = indicator.spec.resolve_input_history(params)
         bars = indicator.spec.warmup(params)
         if history.anchor == "rolling":
+            # A position-rule crossing on the first executable candle also needs
+            # the previous candle to have a ready indicator value.
+            if strategy.bar_model is not None and strategy.bar_model.position_rules is not None:
+                bars += 1
             bars = max(bars, history.predecessor_bars + 1)
         warmups.append(bars)
 
@@ -75,6 +79,7 @@ def trim_bars_for_execution(
     required_features: Sequence[str],
     start_ms: int,
     end_ms: int,
+    include_signal_predecessor: bool = False,
 ) -> pd.DataFrame:
     """Trim rows to feature-complete data inside the requested time window."""
 
@@ -92,6 +97,10 @@ def trim_bars_for_execution(
             valid_rows = feature_frame.notna().all(axis=1)
             trimmed = trimmed.loc[valid_rows].copy()
 
+    predecessor = trimmed.iloc[:0]
+    if include_signal_predecessor and "indicators_available" not in trimmed.columns:
+        predecessor = trimmed.loc[trimmed["timestamp_ms"] < start_ms].nlargest(1, "timestamp_ms")
+
     trimmed = trimmed.loc[
         (trimmed["timestamp_ms"] >= int(start_ms)) & (trimmed["timestamp_ms"] < int(end_ms))
     ].copy()
@@ -103,6 +112,8 @@ def trim_bars_for_execution(
             "No executable bars remain after warmup/feature trimming for the requested window"
         )
 
+    if not predecessor.empty:
+        return pd.concat([predecessor, trimmed], ignore_index=True)
     return trimmed
 
 

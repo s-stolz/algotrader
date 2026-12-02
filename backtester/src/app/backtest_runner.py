@@ -284,6 +284,8 @@ def prepare_bars_for_vectorized_execution(
         bars=featured,
         required_features=strategy.feature_specs,
         start_ms=int(request.start_ms),
+        include_signal_predecessor=strategy.bar_model is not None
+        and strategy.bar_model.position_rules is not None,
         end_ms=int(request.end_ms),
     )
 

@@ -121,7 +121,8 @@ source frames explicitly. See [strategy input contracts](STRATEGIES.md#indicator
   executable candle (an N-candle indicator needs N-1 predecessors). If stored
   history is exhausted before warmup is complete at `start_ms`, warmup continues
   through in-window candles until the first complete snapshot,
-  matching vectorized initial feature trimming. Warmup emits no trading artifacts
+  matching vectorized initial feature trimming. Ordinary position rules can compare
+  the first executable candle with the last ready warmup snapshot. Warmup emits no trading artifacts
   or equity points; the requested start remains unchanged. A window that never
   completes warmup fails with no executable bars. Strategies without indicators
   may begin at the first in-window bar. Ordinary indicator features invalid after
