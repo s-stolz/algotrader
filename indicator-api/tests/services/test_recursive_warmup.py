@@ -15,10 +15,11 @@ from indicator_engine.defaults import get_registry
 from tests.live_market_fixtures import live_market_resolver, subscribed_candle_redis
 
 CASES = (
-    (6, "ema", {"window": 200}),
-    (2, "rsi", {}),
-    (4, "macd", {}),
-    (3, "bbands", {"ma_mode": "EMA"}),
+    (9, "atr", {}),
+    (6, "ema", {"window": 200, "source": "open"}),
+    (2, "rsi", {"source": "open"}),
+    (4, "macd", {"source": "open"}),
+    (3, "bbands", {"ma_mode": "EMA", "source": "open"}),
 )
 
 
@@ -59,9 +60,8 @@ class RollingWarmupTests(unittest.IsolatedAsyncioTestCase):
     async def test_range_after_market_closure_counts_available_predecessors(self):
         start = self.frame.index[-1] + pd.Timedelta(days=3)
         self.frame.loc[start] = self.frame.iloc[-1]
-        for indicator_id, name, options in CASES:
+        for indicator_id, name, params in CASES:
             with self.subTest(name=name):
-                params = {**options, "source": "open"}
                 spec = get_registry().get(name).spec
                 predecessors = spec.plan_history(start_ms=0, params=params).predecessor_bars
                 points = await self.history(
@@ -86,14 +86,13 @@ class RollingWarmupTests(unittest.IsolatedAsyncioTestCase):
             np.testing.assert_allclose(point[key], value, rtol=1e-12, atol=1e-9, err_msg=str(key))
 
     async def test_live_cold_start_and_chart_handoff(self):
-        for indicator_id, name, options in CASES:
+        for indicator_id, name, params in CASES:
             for from_chart in (False, True):
                 with self.subTest(name=name, from_chart=from_chart):
-                    await self.check_stream(indicator_id, name, options, from_chart)
+                    await self.check_stream(indicator_id, name, params, from_chart)
 
-    async def check_stream(self, indicator_id, name, options, from_chart):
+    async def check_stream(self, indicator_id, name, params, from_chart):
         cache = CandleCache()
-        params = {**options, "source": "open"}
         spec = get_registry().get(name).spec
         prior_count = spec.plan_history(start_ms=0, params=params).predecessor_bars
         if from_chart:
@@ -135,9 +134,18 @@ class RollingWarmupTests(unittest.IsolatedAsyncioTestCase):
             for i, offset in enumerate((0, 0, 1)):
                 ts = final_time + pd.Timedelta(minutes=offset)
                 price = 111.0 + i
-                baseline.loc[ts, "open"] = price
+                high, low = price + 5, price - 20
+                baseline.loc[ts, ["open", "high", "low", "close", "volume"]] = [
+                    price,
+                    high,
+                    low,
+                    100,
+                    1,
+                ]
                 timestamp_ms = ts.value // 1_000_000
-                fields = dict(t=str(timestamp_ms), o=str(price), c="100", h="115", l="95", v="1")
+                fields = dict(
+                    t=str(timestamp_ms), o=str(price), c="100", h=str(high), l=str(low), v="1"
+                )
                 await queue.put([("candles", [(str(i), fields)])])
                 async with asyncio.timeout(2):
                     while redis.xadd.await_count <= i:
