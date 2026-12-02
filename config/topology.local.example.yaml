@@ -1,11 +1,6 @@
-# Copy to topology.local.yaml for machine-specific settings (ignored by Git).
-# Only include fields you want to override. Omitted fields keep shared defaults.
+# Copy to topology.local.yaml to let the backtest worker use up to two CPUs.
 services:
-  ingestion_service:
-    history:
-      lookback_days: 90
-      start_date: null
-
-# For a fixed start, replace the history options above with:
-#      lookback_days: null
-#      start_date: "2020-01-01"
+  backtester:
+    worker:
+      resources:
+        cpus: 2.0
