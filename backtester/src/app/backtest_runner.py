@@ -308,9 +308,12 @@ def _resolve_strategy_for_request(
     strategy: StrategyDefinition | None,
 ) -> StrategyDefinition:
     if strategy is None:
-        return resolve_strategy(request.strategy)
-
-    _validate_strategy_request_consistency(request=request, strategy=strategy)
+        strategy = resolve_strategy(request.strategy)
+    else:
+        _validate_strategy_request_consistency(request=request, strategy=strategy)
+    sizing = request.execution.sizing
+    if sizing is not None and sizing.mode == "strategy" and not strategy.provides_sizing:
+        raise ValueError("This strategy does not provide a position size. Select a sizing mode.")
     return strategy
 
 

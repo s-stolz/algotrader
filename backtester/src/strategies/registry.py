@@ -10,7 +10,7 @@ import pkgutil
 import sys
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from functools import lru_cache
+from functools import lru_cache, wraps
 from hashlib import sha256
 from pathlib import Path
 from threading import RLock
@@ -113,10 +113,15 @@ def register_strategy(
             raise ValueError("Unsupported strategy execution mode")
         if any(source not in _ALL_SETUP_SOURCES for source in provides):
             raise ValueError("Unknown strategy-provided source")
+
+        @wraps(builder)
+        def build_definition(*args, **parameters) -> StrategyDefinition:
+            return replace(builder(*args, **parameters), provides_sizing="sizing" in provides)
+
         entry = RegisteredStrategy(
             strategy_id,
             strategy_version,
-            builder,
+            build_definition,
             display_name,
             validator,
             execution_mode,
@@ -125,7 +130,7 @@ def register_strategy(
         if target is _REGISTRY:
             _validate_registration(entry)
         target[strategy_id] = entry
-        return builder
+        return build_definition
 
     return decorate
 
@@ -144,7 +149,7 @@ def _discover() -> None:
             examples = []
             for entry in _REGISTRY.values():
                 if entry.builder.__module__.startswith("strategies.examples."):
-                    path = Path(inspect.getfile(entry.builder))
+                    path = Path(inspect.getfile(inspect.unwrap(entry.builder)))
                     examples.append(
                         (entry.strategy_id, entry.strategy_version, path.name, path.read_bytes())
                     )
@@ -236,7 +241,7 @@ def _validate_registration(entry: RegisteredStrategy) -> None:
 
 def _parameter_schema(entry: RegisteredStrategy) -> list[dict[str, object]]:
     signature = inspect.signature(entry.builder)
-    hints = get_type_hints(entry.builder, include_extras=True)
+    hints = get_type_hints(inspect.unwrap(entry.builder), include_extras=True)
     schema: list[dict[str, object]] = []
     for parameter in signature.parameters.values():
         kind, nullable, metadata = _parameter_type(parameter, hints.get(parameter.name))

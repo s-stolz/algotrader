@@ -317,6 +317,7 @@ class StrategyDefinition:
     risk_rules: Sequence[ExecutionTransformer] = field(default_factory=tuple)
     metadata: Mapping[str, Any] = field(default_factory=dict)
     order_model: OrderStrategyModel | None = None
+    provides_sizing: bool = True
 
     @property
     def is_v1_parity_compatible(self) -> bool:

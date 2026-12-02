@@ -191,3 +191,25 @@ class RsiMomentumBacktestTests(unittest.TestCase):
                 )
                 self.assertEqual(market_result.fills, result.fills)
                 self.assertEqual(market_result.equity_curve, result.equity_curve)
+
+    def test_direct_runs_reject_unsupported_strategy_sizing(self):
+        from strategies.examples.rsi_momentum import build_rsi_momentum
+
+        for engine in BacktestEngine:
+            request = BacktestRequest(
+                symbols=["TEST"],
+                timeframe="M1",
+                start_ms=0,
+                end_ms=360000,
+                initial_capital=10000,
+                engine=engine,
+                strategy=StrategyConfig("rsi_momentum", {}, 1),
+                instrument=InstrumentSpec(1, "USD", 1, 1, 1, 0.01),
+                execution=ExecutionConfig(sizing=SizingPolicy("strategy")),
+            )
+            for strategy in (None, build_rsi_momentum()):
+                with self.subTest(engine=engine, explicit=strategy is not None):
+                    with self.assertRaisesRegex(ValueError, "does not provide a position size"):
+                        run_backtest(request=request, bars=pd.DataFrame(), strategy=strategy)
+                    with self.assertRaisesRegex(ValueError, "does not provide a position size"):
+                        run_backtest_with_market_data(request=request, strategy=strategy)
