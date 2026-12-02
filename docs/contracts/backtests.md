@@ -518,6 +518,11 @@ unsupported strategy protection falls back to none. Dedicated parameters tagged
 with `purpose` must declare a valid builder default. The creation form disables
 and omits them when their source is overridden. The server resolves omitted
 inputs to their declared defaults. Untagged shared inputs stay active.
+For target strategies declaring feature-based protection, submission-time sizing
+uses distances captured from the completed signal candle. The opening fill
+resolves the stop and target against the executed price, including independent
+Setup replacements. Recorded risk at fill uses the resolved stop.
+
 The `strategy` mode is labeled **Strategy-provided** for sizing, stop-loss, and
 take-profit: the strategy supplies the corresponding quantity or protective value.
 

@@ -267,3 +267,16 @@ for submission-time sizing, pending-order reservations, and account depletion.
 Quantities are instrument units rather than lots. `contract_multiplier` supplies
 the value per quantity unit; do not apply leverage to a strategy's requested size.
 The engine rounds quantities and enforces margin for strategy-provided sizing too.
+
+
+### RSI Momentum with ATR Exits
+
+The `rsi_momentum` example uses a fresh RSI cross above the upper threshold to
+open long, or below the lower threshold to open short, when flat. Both engines
+evaluate the completed candle and submit a market entry for the next executable
+open. Setup supplies sizing. The signal captures Wilder’s ATR and uses
+`atr_stop_multiple × ATR` as its stop distance. Its target distance is that
+distance times `target_multiple`. The two levels resolve from the actual fill
+and stay fixed. A Setup override replaces only its selected side.
+With a signal close of 100, ATR of 1.50, and the default multipliers of 2,
+a long filled at 102 has a stop at 99 and a target at 108.

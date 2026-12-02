@@ -1,6 +1,7 @@
 """Assemble built-in application registrations in stable public catalog order."""
 
 from .catalog import IndicatorCatalog
+from .indicators.atr import ATR_REGISTRATION
 from .indicators.bbands import BBANDS_REGISTRATION
 from .indicators.currency_strength import CURRENCY_STRENGTH_REGISTRATION
 from .indicators.ema import EMA_REGISTRATION
@@ -20,5 +21,6 @@ BUILTIN_CATALOG = IndicatorCatalog(
         EMA_REGISTRATION,
         OPENING_RANGE_REGISTRATION,
         ROLLING_RANGE_REGISTRATION,
+        ATR_REGISTRATION,
     ]
 )

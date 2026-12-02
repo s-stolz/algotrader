@@ -124,6 +124,12 @@ def run_vectorized_backtest(
     low_prices = normalized["low"].to_numpy(dtype="float64")
     close_prices = normalized["close"].to_numpy(dtype="float64")
 
+    if (
+        strategy.bar_model
+        and strategy.bar_model.feature_protection
+        and request.execution.sizing is None
+    ):
+        raise ValueError("Feature-based protection requires Setup sizing")
     if request.execution.sizing is not None:
         from data.order_bars import close_timestamps
         from execution.target_arrays import TargetExecutionArrays
@@ -145,6 +151,11 @@ def run_vectorized_backtest(
                 signal_values,
                 np.asarray(close_timestamps(normalized, request.timeframe), dtype=np.int64),
                 target_values,
+                (
+                    normalized[model.feature_protection.feature].to_numpy(dtype=float)
+                    if model and model.feature_protection
+                    else None
+                ),
             ),
         )
 

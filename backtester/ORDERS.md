@@ -119,9 +119,9 @@ price units, an optional maximum position quantity, and intrabar execution polic
 The selected strategy determines execution mode automatically. Saved runs retain these
 settings when copied into a new draft.
 
-## Flat-only range-limit example
+## Historical flat-only range-limit example
 
-`rsi_range_limit` (RSI Range Limit) uses closed-candle RSI crossings and the
+`rsi_range_limit` (RSI Range Limit) was retired from the example catalog. Its archived version uses closed-candle RSI crossings and the
 `rolling_range` indicator. A cross below the lower threshold buys the trailing
 lowest low; a cross above the upper threshold sells the highest high. Both lines
 share a window and include the signal candle. The first available snapshot does

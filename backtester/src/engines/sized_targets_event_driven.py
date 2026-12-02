@@ -58,7 +58,17 @@ def run_sized_targets(  # noqa: C901
         take_profit_pct=model.protective_exit.take_profit_pct,
     )
     fills, events, curve = [], [], []
-    for timestamp, opening, high, low, closing, signal, boundary, target_quantity in decisions:
+    for (
+        timestamp,
+        opening,
+        high,
+        low,
+        closing,
+        signal,
+        boundary,
+        target_quantity,
+        feature_value,
+    ) in decisions:
         state = execute_order_event(
             state,
             symbol=symbol,
@@ -117,6 +127,9 @@ def run_sized_targets(  # noqa: C901
             side = OrderSide.BUY if delta > 0 else OrderSide.SELL
             quantity = abs(delta)
             reduce_only = state.position * delta < 0 and quantity <= abs(state.position)
+        entry_protection = protection
+        if direction and model.feature_protection is not None:
+            entry_protection = model.feature_protection.at_close(feature_value)
         state.command(
             OrderCommand(
                 boundary,
@@ -128,8 +141,9 @@ def run_sized_targets(  # noqa: C901
                     closing,
                     quantity,
                     reduce_only=reduce_only,
-                    protection=protection if direction else None,
+                    protection=entry_protection if direction else None,
                     market=True,
+                    resolve_protection_at_fill=model.feature_protection is not None,
                 ),
             )
         )

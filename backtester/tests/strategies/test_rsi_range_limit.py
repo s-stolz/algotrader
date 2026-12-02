@@ -3,7 +3,7 @@ from typing import Any, cast
 
 from domain.enums import OrderSide
 from domain.types import FeatureMatrix
-from strategies.examples.rsi_range_limit import build_rsi_range_limit
+from tests.strategies.range_limit_fixture import build_rsi_range_limit
 
 
 class RsiRangeLimitTests(unittest.TestCase):

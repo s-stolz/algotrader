@@ -280,7 +280,10 @@ def _validate_strategy(request: BacktestRequest) -> BacktestRequest:  # noqa: C9
         and sizing.mode in ("risk", "equity_risk")
         and (stop is None or stop.mode == "strategy")
     ):
-        if strategy.bar_model is None or strategy.bar_model.protective_exit.stop_loss_pct is None:
+        if strategy.bar_model is None or (
+            strategy.bar_model.protective_exit.stop_loss_pct is None
+            and strategy.bar_model.feature_protection is None
+        ):
             raise InvalidBacktestRequestError(
                 "Risk sizing requires an initial stop. Configure the strategy stop "
                 "or select a stop distance.",

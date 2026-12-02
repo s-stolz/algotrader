@@ -95,8 +95,21 @@ def run_sized_targets(request, strategy, arrays: TargetExecutionArrays):  # noqa
             count = index + 1
             break
         next_index = index + 1
+        entry_protection = protection
+        if signal and model.feature_protection is not None:
+            assert arrays.protection_values is not None
+            entry_protection = model.feature_protection.at_close(
+                float(arrays.protection_values[index])
+            )
         _submit_target(
-            state, execution, protection, timestamp, closing, signal, boundary, target_quantity
+            state,
+            execution,
+            entry_protection,
+            timestamp,
+            closing,
+            signal,
+            boundary,
+            target_quantity,
         )
         events.extend(state.events)
         state.events = []
@@ -184,6 +197,7 @@ def _submit_target(
                 reduce_only=reduce_only,
                 protection=protection if direction else None,
                 market=True,
+                resolve_protection_at_fill=protection.stop_loss_distance is not None,
             ),
         )
     )

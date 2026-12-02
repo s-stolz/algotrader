@@ -8,6 +8,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 from domain.enums import AllowedDirections, StrategySignal
+from domain.orders import OrderProtection
 from domain.types import ExecutionArrayBundle, FeatureMatrix, ProtectiveExitSpec, SignalMatrix
 
 from strategies.conditions import ConditionRule
@@ -86,6 +87,25 @@ class IndicatorFeatureRequirement:
 
 
 @dataclass(frozen=True)
+class FeatureProtection:
+    """Distances frozen at the signal close, anchored to the entry fill."""
+
+    feature: str
+    stop_multiple: float
+    target_multiple: float
+
+    def __post_init__(self) -> None:
+        if not all(math.isfinite(n) and n > 0 for n in (self.stop_multiple, self.target_multiple)):
+            raise ValueError("Protection multiples must be finite and positive")
+
+    def at_close(self, value: float) -> OrderProtection:
+        distance = value * self.stop_multiple
+        return OrderProtection(
+            stop_loss_distance=distance, take_profit_distance=distance * self.target_multiple
+        )
+
+
+@dataclass(frozen=True)
 class BarStrategyModel:
     entry_conditions: Tuple[ConditionRule, ...]
     exit_conditions: Tuple[ConditionRule, ...]
@@ -97,6 +117,7 @@ class BarStrategyModel:
     flat_conditions: Tuple[ConditionRule, ...] = field(default_factory=tuple)
 
     position_rules: PositionRules | None = None
+    feature_protection: FeatureProtection | None = None
 
     @classmethod
     def from_position_rules(
@@ -105,8 +126,16 @@ class BarStrategyModel:
         *,
         target_quantity: float = 1.0,
         protective_exit: ProtectiveExitSpec = ProtectiveExitSpec(),
+        feature_protection: FeatureProtection | None = None,
     ) -> "BarStrategyModel":
-        return cls((), (), target_quantity, protective_exit, position_rules=rules)
+        return cls(
+            (),
+            (),
+            target_quantity,
+            protective_exit,
+            position_rules=rules,
+            feature_protection=feature_protection,
+        )
 
     def __post_init__(self) -> None:
         if self.position_rules is not None and any(

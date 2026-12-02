@@ -1,0 +1,114 @@
+"""Registered strategy runs with computed indicators and saved chart metadata."""
+
+import unittest
+from dataclasses import replace
+
+import numpy as np
+import pandas as pd
+from app.backtest_runner import run_backtest
+from domain.enums import BacktestEngine
+from domain.risk import InstrumentSpec, ProtectionSetting, SizingPolicy
+from domain.types import BacktestRequest, ExecutionConfig, StrategyConfig
+
+
+class RsiMomentumBacktestTests(unittest.TestCase):
+    def test_registered_strategy_computes_features_and_saves_both_indicators(self):
+        prices = 100 + 10 * np.sin(np.arange(100) / 3)
+        bars = pd.DataFrame(
+            {
+                "timestamp_ms": np.arange(100) * 60000,
+                "symbol": "TEST",
+                "open": prices,
+                "high": prices + 2,
+                "low": prices - 2,
+                "close": prices,
+                "volume": 1.0,
+            }
+        )
+        request = BacktestRequest(
+            symbols=["TEST"],
+            timeframe="M1",
+            start_ms=0,
+            end_ms=6000000,
+            initial_capital=10000,
+            market_min_move=0.01,
+            strategy=StrategyConfig("rsi_momentum", {"rsi_period": 2, "atr_period": 3}, 1),
+            instrument=InstrumentSpec(1, "USD", 1, 1, 1, 0.01),
+            execution=ExecutionConfig(sizing=SizingPolicy("units", 1, 1)),
+        )
+        vector = run_backtest(request=request, bars=bars)
+        event = run_backtest(
+            request=replace(request, engine=BacktestEngine.EVENT_DRIVEN), bars=bars
+        )
+        self.assertTrue(vector.fills)
+        self.assertEqual(vector.fills, event.fills)
+        self.assertEqual(vector.trades, event.trades)
+        self.assertEqual(vector.diagnostics["order_events"], event.diagnostics["order_events"])
+        self.assertEqual(
+            vector.diagnostics["chart_indicators"], event.diagnostics["chart_indicators"]
+        )
+        indicators = vector.diagnostics["chart_indicators"]["items"]
+        self.assertEqual(len(indicators), 2)
+        self.assertEqual({item["indicator_id"] for item in indicators}, {"rsi", "atr"})
+
+    def test_fill_relative_prices_and_independent_overrides(self):
+        # The third close crosses 70 with ATR 1.50. The following open gaps to
+        # 102; a fresh opposite crossing while positioned must be ignored.
+        prices = np.array(
+            [
+                [100, 101, 99, 100],
+                [100, 100, 99, 99.5],
+                [99.5, 100.5, 99, 100],
+                [102, 102, 101, 101.5],
+                [101.5, 101.5, 100.5, 101],
+                [101, 109, 101, 108],
+            ]
+        )
+        for short in (False, True):
+            rows = prices if not short else 200 - prices[:, [0, 2, 1, 3]]
+            bars = pd.DataFrame(rows, columns=["open", "high", "low", "close"])
+            bars = bars.assign(timestamp_ms=np.arange(len(rows)) * 60000, symbol="TEST", volume=1)
+            fill = 98 if short else 102
+            sign = -1 if short else 1
+            for stop, target, stop_distance, target_distance in (
+                (None, None, 3, 6),
+                (ProtectionSetting("distance", 1.25), None, 1.25, 6),
+                (None, ProtectionSetting("percent", 5), 3, fill * 0.05),
+            ):
+                for engine in BacktestEngine:
+                    with self.subTest(short=short, stop=stop, target=target, engine=engine):
+                        request = BacktestRequest(
+                            symbols=["TEST"],
+                            timeframe="M1",
+                            start_ms=0,
+                            end_ms=360000,
+                            initial_capital=10000,
+                            engine=engine,
+                            strategy=StrategyConfig(
+                                "rsi_momentum", {"rsi_period": 1, "atr_period": 1}, 1
+                            ),
+                            instrument=InstrumentSpec(1, "USD", 1, 1, 1, 0.01),
+                            execution=ExecutionConfig(
+                                sizing=SizingPolicy("risk", 9, 1),
+                                stop_loss=stop,
+                                take_profit=target,
+                            ),
+                        )
+                        result = run_backtest(request=request, bars=bars)
+                        first = result.fills[0]
+                        self.assertEqual((first.timestamp_ms, first.price), (180000, fill))
+                        assert first.stop_loss_price is not None
+                        assert first.take_profit_price is not None
+                        self.assertAlmostEqual(first.stop_loss_price, fill - sign * stop_distance)
+                        self.assertAlmostEqual(
+                            first.take_profit_price, fill + sign * target_distance
+                        )
+                        if stop is None:
+                            self.assertEqual(len(result.fills), 2)
+                            self.assertEqual(result.fills[1].timestamp_ms, 300000)
+                        if stop is None and target is None:
+                            gap = bars.copy()
+                            gap.loc[3:, ["open", "high", "low", "close"]] -= sign * 7
+                            entry = run_backtest(request=request, bars=gap).fills[0]
+                            self.assertEqual(entry.price, fill - sign * 7)
+                            self.assertEqual(entry.stop_loss_price, entry.price - sign * 3)

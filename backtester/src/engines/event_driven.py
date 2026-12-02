@@ -80,6 +80,12 @@ def run_event_driven_backtest(  # noqa: C901
     normalized = normalized.sort_values("timestamp_ms", kind="mergesort")
     normalized = normalized.reset_index(drop=True)
 
+    if (
+        strategy.bar_model
+        and strategy.bar_model.feature_protection
+        and request.execution.sizing is None
+    ):
+        raise ValueError("Feature-based protection requires Setup sizing")
     if request.execution.sizing is not None:
         from data.order_bars import close_timestamps
 
@@ -143,6 +149,7 @@ def run_event_driven_backtest(  # noqa: C901
                     int(signal),
                     boundary,
                     target_quantity,
+                    current[model.feature_protection.feature] if model.feature_protection else None,
                 )
 
         return run_sized_targets(request, strategy, decisions(), progress=progress)

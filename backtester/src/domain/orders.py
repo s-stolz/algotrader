@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 
 from domain.enums import OrderSide, StrategySignal
+from domain.risk import InstrumentSpec, ProtectionSetting
 
 
 class OrderAction(str, Enum):
@@ -65,6 +66,34 @@ class OrderProtection:
     take_profit_distance: float | None = None
     stop_loss_ticks: int | None = None
     take_profit_ticks: int | None = None
+
+    def at_entry_fill(
+        self,
+        price: float,
+        direction: int,
+        instrument: InstrumentSpec,
+        stop_setting: ProtectionSetting | None,
+        target_setting: ProtectionSetting | None,
+    ) -> "OrderProtection":
+        """Resolve captured feature distances and independent Setup choices on a fresh entry."""
+        stop = (
+            price - direction * self.stop_loss_distance
+            if self.stop_loss_distance is not None
+            else None
+        )
+        target = (
+            price + direction * self.take_profit_distance
+            if self.take_profit_distance is not None
+            else None
+        )
+        if stop_setting is not None and stop_setting.mode != "strategy":
+            stop = stop_setting.level(price, direction, instrument, stop=True)
+        if target_setting is not None and target_setting.mode != "strategy":
+            target = target_setting.level(price, direction, instrument, stop=False)
+        return OrderProtection(
+            stop_price=stop,
+            take_profits=(TakeProfitTier(target, fraction=1.0),) if target is not None else (),
+        )
 
     def __post_init__(self) -> None:  # noqa: C901
         for name, ticks, modes in (
@@ -151,6 +180,7 @@ class LimitOrder:
     price_offset_ticks: int = 0
     market: bool = False
     planned_risk: float | None = None
+    resolve_protection_at_fill: bool = False
 
     def diagnostic_fields(self) -> dict[str, object]:
         fields: dict[str, object] = {

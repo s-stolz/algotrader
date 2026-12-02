@@ -15,7 +15,7 @@ from engines.order_event_driven import run_order_event_driven
 from engines.order_events import EventOrderConfig, EventOrderState, execute_order_event
 from engines.order_vectorized import run_order_vectorized
 from execution.orders import OrderExecutionConfig, OrderExecutionState, execute_minute
-from strategies.examples.rsi_range_limit import build_rsi_range_limit
+from tests.strategies.range_limit_fixture import build_rsi_range_limit
 
 
 class RsiRangeOrderTests(unittest.TestCase):

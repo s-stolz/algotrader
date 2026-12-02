@@ -56,7 +56,7 @@ class SizedTargetArrayTests(unittest.TestCase):
         ]
         strategy = build_sma_crossover_strategy(stop_loss_pct=5, take_profit_pct=10)
         vector = run_arrays(request, strategy, iter(decisions))
-        event = run_events(request, strategy, iter(decisions))
+        event = run_events(request, strategy, (row + (None,) for row in decisions))
         self.assertEqual(vector.fills, event.fills)
         self.assertEqual(vector.trades, event.trades)
         self.assertEqual(len(vector.equity_curve), len(event.equity_curve))
@@ -82,7 +82,7 @@ class SizedTargetArrayTests(unittest.TestCase):
             ]
             for run in (run_arrays, run_events):
                 with self.subTest(opening=opening, engine=run.__module__):
-                    result = run(request, strategy, iter(decisions))
+                    result = run(request, strategy, (row + (None,) for row in decisions))
                     sizing, submitted, terminal = result.diagnostics["order_events"]
                     self.assertEqual(sizing["entry_price"], 100)
                     self.assertNotIn("limit_price", sizing)

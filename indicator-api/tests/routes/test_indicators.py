@@ -36,6 +36,7 @@ class IndicatorCatalogTests(unittest.TestCase):
             (6, "ema"),
             (7, "opening_range"),
             (8, "rolling_range"),
+            (9, "atr"),
         ]
         registry = IndicatorRegistry()
         for _, engine_id in reversed(exposed):

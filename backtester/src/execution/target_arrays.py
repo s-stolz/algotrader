@@ -16,6 +16,7 @@ class TargetExecutionArrays:
     signals: NDArray[np.int64]
     boundaries: NDArray[np.int64]
     targets: NDArray[np.float64]
+    protection_values: NDArray[np.float64] | None = None
     decision_indices: NDArray[np.int64] = field(init=False)
     invalid_indices: NDArray[np.int64] = field(init=False)
     previous_valid_indices: NDArray[np.int64] = field(init=False)
@@ -26,6 +27,8 @@ class TargetExecutionArrays:
             values.shape != (count,) for values in (self.signals, self.boundaries, self.targets)
         ):
             raise ValueError("Sized target execution arrays must have equal lengths")
+        if self.protection_values is not None and self.protection_values.shape != (count,):
+            raise ValueError("Protection features must align with decisions")
         opening, high, low, closing = self.prices.T
         valid = (
             np.all(np.isfinite(self.prices) & (self.prices > 0), axis=1)

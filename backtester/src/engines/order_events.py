@@ -254,24 +254,27 @@ class EventOrderState:
                 )
                 return True
             return False
-        protection = replace(
-            protection, stop_price=stop, stop_loss_pct=None, stop_loss_distance=None
-        )
-        target = config.take_profit
-        if target is not None and target.mode != "strategy":
-            from domain.orders import TakeProfitTier
-
-            level = (
-                self.targets[0][0]
-                if self.position * direction > 0 and self.targets
-                else target.level(order.price, direction, spec, stop=False)
-            )
+        if not order.resolve_protection_at_fill:
             protection = replace(
-                protection,
-                take_profit_pct=None,
-                take_profit_distance=None,
-                take_profits=(TakeProfitTier(level, fraction=1.0),) if level is not None else (),
+                protection, stop_price=stop, stop_loss_pct=None, stop_loss_distance=None
             )
+            target = config.take_profit
+            if target is not None and target.mode != "strategy":
+                from domain.orders import TakeProfitTier
+
+                level = (
+                    self.targets[0][0]
+                    if self.position * direction > 0 and self.targets
+                    else target.level(order.price, direction, spec, stop=False)
+                )
+                protection = replace(
+                    protection,
+                    take_profit_pct=None,
+                    take_profit_distance=None,
+                    take_profits=(
+                        (TakeProfitTier(level, fraction=1.0),) if level is not None else ()
+                    ),
+                )
         self.active[key] = replace(
             order,
             quantity=quantity + closing,
@@ -550,6 +553,13 @@ def _at_price(  # noqa: C901
             if not order.market:
                 fill_price = (
                     min(fill_price, order.price) if direction > 0 else max(fill_price, order.price)
+                )
+            if order.resolve_protection_at_fill and order.protection is not None:
+                order = replace(
+                    order,
+                    protection=order.protection.at_entry_fill(
+                        fill_price, direction, spec, config.stop_loss, config.take_profit
+                    ),
                 )
             required = spec.notional(new_position, fill_price) / config.sizing.leverage
             equity -= config.commission.fee(quantity, fill_price, spec.contract_multiplier)

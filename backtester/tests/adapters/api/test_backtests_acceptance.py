@@ -11,6 +11,7 @@ from app.backtest_runs import BacktestRunService
 from app.backtests import BacktestService
 from db_accessor_client import DatabaseAccessorClientError
 from fastapi.testclient import TestClient
+from tests.strategies.range_limit_fixture import with_range_limit_fixture
 
 from .test_backtests_preview import _definition
 from .test_backtests_routes import _FakeRunRepository
@@ -160,6 +161,7 @@ class BacktestAcceptanceRouteTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.client.close()
 
+    @with_range_limit_fixture()
     def test_acceptance_snapshots_current_market_increment_for_each_run(self) -> None:
         from adapters.api.schemas import StoredBacktestRequestSchema
         from domain.types import BacktestRequestSnapshot

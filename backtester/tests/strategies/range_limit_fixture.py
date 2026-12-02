@@ -1,16 +1,17 @@
 """Crossing-triggered, flat-only range limits with fill-relative protection."""
 
 import math
+from contextlib import contextmanager
 from typing import Annotated, Mapping, Sequence
+from unittest.mock import patch
 
 import numpy as np
 from domain.enums import OrderSide
 from domain.orders import LimitOrder, OrderAction, OrderCommand, OrderProtection
 from domain.types import FeatureMatrix
-
 from strategies.base import BarStrategyModel, IndicatorFeatureRequirement, StrategyDefinition
 from strategies.orders import OrderStrategyModel
-from strategies.registry import ParameterInfo, register_strategy, reject_combination
+from strategies.registry import ParameterInfo, RegisteredStrategy, reject_combination
 
 
 def _validate_thresholds(parameters: Mapping[str, object]) -> None:
@@ -21,13 +22,6 @@ def _validate_thresholds(parameters: Mapping[str, object]) -> None:
         )
 
 
-@register_strategy(
-    "rsi_range_limit",
-    3,
-    display_name="RSI Range Limit",
-    execution_mode="orders",
-    validator=_validate_thresholds,
-)
 def build_rsi_range_limit(  # noqa: C901
     *,
     rsi_period: Annotated[int, ParameterInfo(minimum=1)] = 14,
@@ -149,3 +143,21 @@ def build_rsi_range_limit(  # noqa: C901
         order_model=OrderStrategyModel(arrays, sequential, requires_min_move=True),
         metadata={"warmup_bars": max(rsi_period + 1, range_period)},
     )
+
+
+RANGE_LIMIT_FIXTURE = RegisteredStrategy(
+    "rsi_range_limit",
+    3,
+    build_rsi_range_limit,
+    validator=_validate_thresholds,
+    execution_mode="orders",
+)
+
+
+@contextmanager
+def with_range_limit_fixture():
+    from strategies import registry
+
+    registry.strategy_catalog()
+    with patch.dict(registry._REGISTRY, {"rsi_range_limit": RANGE_LIMIT_FIXTURE}):
+        yield

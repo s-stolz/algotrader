@@ -10,6 +10,7 @@ from db_accessor_client import DatabaseAccessorClientError
 from fastapi.testclient import TestClient
 from strategies.examples.sma_crossover import build_sma_crossover_strategy
 from strategies.registry import RegisteredStrategy, strategy_catalog
+from tests.strategies.range_limit_fixture import with_range_limit_fixture
 
 from .test_backtests_routes import _FakeRunRepository, _valid_payload
 
@@ -116,6 +117,7 @@ class TestBacktestPreviewRoutes(unittest.TestCase):
         response = self.client.post("/backtests/preview", json=definition)
         self.assertEqual(response.status_code, 200, response.text)
 
+    @with_range_limit_fixture()
     def test_rsi_uses_selected_market_increment_without_a_parameter(self) -> None:
         entry = next(
             item for item in strategy_catalog() if item["strategy_id"] == "rsi_range_limit"
@@ -161,47 +163,24 @@ class TestBacktestPreviewRoutes(unittest.TestCase):
         self.assertEqual([row["request"]["market_min_move"] for row in rows], [0.001, 0.00001])
         self.assertTrue(all("tick_size" not in row["parameters"] for row in rows))
 
-    def test_rsi_limit_offset_is_a_catalog_parameter_and_saved_axis(self) -> None:
-        entry = next(
-            item for item in strategy_catalog() if item["strategy_id"] == "rsi_range_limit"
-        )
-        fields = entry["parameters"]
-        assert isinstance(fields, list)
-        offset = next(field for field in fields if field["name"] == "limit_offset_ticks")
-        self.assertEqual((offset["type"], offset["default"], offset["minimum"]), ("int", 0, 0))
+    def test_rsi_momentum_supports_setup_sizing_and_independent_protection(self) -> None:
+        catalog = {item["strategy_id"]: item for item in strategy_catalog()}
+        self.assertNotIn("rsi_range_limit", catalog)
+        entry = catalog["rsi_momentum"]
+        self.assertEqual(entry["provides"], ["stop_loss", "take_profit"])
+        self.assertEqual(entry["execution_mode"], "targets")
         definition = _definition()
-        definition["strategy"] = {"strategy_id": "rsi_range_limit", "strategy_version": 3}
-        definition["markets"] = [1]
-        definition["timeframes"] = ["M1"]
-        definition["allowed_directions"] = ["long_and_short"]
-        definition["parameter_axes"] = {"limit_offset_ticks": {"mode": "values", "values": [0, 25]}}
-        definition["execution"].update(execution_mode="orders", candle_quote="bid")
-        with patch.object(
-            self.service,
-            "_markets",
-            return_value=[
-                {
-                    "settlement_currency": "USD",
-                    "contract_multiplier": 1.0,
-                    "minimum_quantity": 1.0,
-                    "quantity_step": 1.0,
-                    "symbol_id": 1,
-                    "symbol": "EURUSD",
-                    "exchange": "FX",
-                    "min_move": 0.00001,
-                }
-            ],
-        ):
-            response = self.client.post("/backtests/preview", json=definition)
+        definition["strategy"] = {"strategy_id": "rsi_momentum", "strategy_version": 1}
+        definition["parameter_axes"] = {"atr_stop_multiple": {"mode": "constant", "value": 3}}
+        definition["execution"]["sizing"] = {"mode": "risk", "value": 50, "leverage": 1}
+        definition["execution"]["take_profit"] = {"mode": "percent", "value": 5}
+        response = self.client.post("/backtests/preview", json=definition)
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(
-            [
-                row["request"]["strategy"]["parameters"]["limit_offset_ticks"]
-                for row in response.json()["candidates"]
-            ],
-            [0, 25],
-        )
+        request = response.json()["candidates"][0]["request"]
+        self.assertEqual(request["strategy"]["parameters"]["atr_stop_multiple"], 3)
+        self.assertEqual(request["execution"]["take_profit"], {"mode": "percent", "value": 5})
 
+    @with_range_limit_fixture()
     def test_rsi_rejects_missing_invalid_and_client_supplied_increments(self) -> None:
         definition = _definition()
         definition["strategy"] = {"strategy_id": "rsi_range_limit", "strategy_version": 3}

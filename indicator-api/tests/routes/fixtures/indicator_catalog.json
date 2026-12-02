@@ -39,6 +39,11 @@
       "id": 8,
       "indicator_id": "rolling_range",
       "name": "Rolling High / Low"
+    },
+    {
+      "id": 9,
+      "indicator_id": "atr",
+      "name": "Average True Range"
     }
   ],
   "metadata": {
@@ -423,6 +428,30 @@
           "default": 20,
           "min": 1,
           "max": 5000
+        }
+      },
+      "inputs": []
+    },
+    "9": {
+      "id": 9,
+      "indicator_id": "atr",
+      "name": "Average True Range",
+      "overlay": false,
+      "supports_live": true,
+      "outputs": {
+        "atr": {
+          "type": "line",
+          "plotOptions": {
+            "lineWidth": 2,
+            "color": "#00897B"
+          }
+        }
+      },
+      "parameters": {
+        "length": {
+          "type": "int",
+          "default": 14,
+          "min": 1
         }
       },
       "inputs": []
