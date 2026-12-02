@@ -1,17 +1,8 @@
-# Agent Instructions
+# Agent instructions
 
-Read [CONTEXT.md](CONTEXT.md) for shared vocabulary and contracts, then use
-[the context map](docs/CONTEXT-MAP.md) to select task-specific guidance.
-
-- **Implementation:** read the affected area's `CONTEXT.md` before editing and
-  [coding conventions](docs/agent/CODING-CONVENTIONS.md) for code or test changes.
-- **Contracts:** before changing a service interface or storage contract, follow
-  [contract changes](docs/agent/CONTRACT-CHANGES.md).
-- **Architecture:** consult [ADRs](docs/adr/README.md) before revisiting an
-  established boundary.
-- **Verification:** follow [workflow](docs/agent/WORKFLOW.md); use
-  [commands](docs/agent/COMMANDS.md) to select the relevant gate.
-
-Keep real secrets in gitignored local configuration. Exclude `.venv/`,
-`node_modules/`, `dist/`, `__pycache__/`, and `.ruff_cache/` from exploration unless
-the task concerns generated output.
+- For a service interface change, trace the producer and its consumers in code. Exercise both ends. [Market data](docs/contracts/market-data.md) covers acquisition and chart delivery. [Backtests](docs/contracts/backtests.md) covers submission, worker ownership, and replay.
+- Before changing an architectural boundary, check the [decision records](docs/adr/). For worker or ingestion upgrades, follow the [worker](docs/operations/backtest-worker-recovery.md) or [market data](docs/operations/market-data-recovery.md) runbook.
+- Test the affected area with `make test <area>`. For Python changes run `make typecheck-python`. Run `make verify` before merging. For live PostgreSQL or Redis checks, use the [integration test setup](docs/operations/integration-tests.md). Check local paths and links for documentation edits.
+- Document a cross-service guarantee or operator decision once. Keep executable examples, API shapes, and tool settings with their owners.
+- When creating, claiming, or closing issues, follow the [GitHub project workflow](docs/agents/github-project.md).
+- Keep credentials in gitignored local configuration. Limit searches to handwritten sources unless investigating generated output.

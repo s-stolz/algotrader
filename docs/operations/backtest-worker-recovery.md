@@ -1,68 +1,13 @@
 # Backtest worker upgrade and recovery
 
-The worker executes one Backtest Run at a time. The
-database execution slot is held from the queued-to-running claim through
-confirmed child and descendant exit, reaping, and committed terminal storage.
-The slot does not expire automatically. A held or faulted slot is an operational
-stop, not permission to start another worker or rewrite history.
-
 ## Monitor queue and worker health
 
-`GET /backtests/queue` on the backtester API returns one snapshot: database
-snapshot time, the active run and its durable start time, ordered Backtest turns with advisory positions and next-member ordinals, the last matching
-worker heartbeat, worker availability, and operational fault codes. Times are
-UTC epoch milliseconds. A queue-read failure is HTTP 503, which means **unknown**, not an
-empty queue. `GET /backtests/queue/health` is an operator probe: HTTP 200 means
-the worker heartbeat is fresh and no fault is visible; HTTP 503 carries
-`detail.availability` of `stale`, `unavailable`, `faulted`, or `unknown`. The
-ordinary `/health` endpoint checks only the API process.
-
-The worker emits a heartbeat from a separate thread while idle and during long
-child work. Configure `services.backtester.worker.heartbeat.interval_seconds`
-(default 5) and `services.backtester.worker.heartbeat.stale_after_seconds` (default 30) in
-`config/topology.yaml`, then regenerate the shared environment. Set
-`BACKTESTER_LOG_FORMAT=json` to emit structured `worker_id`, `run_id`, and
-`fault_code` fields. Watch for `heartbeat_absent`, `heartbeat_stale`,
-`lost_ownership`, `child_exit_unconfirmed`, `terminal_persistence_failed`,
-and `reconciliation_failed`. A stale heartbeat alone never changes run status,
-cancels a child, or releases capacity. Check the slot and worker process tree
-before restarting under the single-owner safeguard below.
-
-`POST /backtests/runs/{run_id}/cancel` accepts a queued run as `cancelled` immediately.
-An active run becomes `cancelling`; this means its supervised process tree is
-still stopping and the slot is held. The worker requests termination, escalates
-to a forced kill when necessary, and reaps all descendants before a fenced
-`cancelled` settlement releases capacity. A fault during cleanup or persistence
-keeps the slot held and appears in the queue health surface. Do not infer
-cancellation completion from elapsed time or a stale heartbeat.
-
-`POST /backtests/{backtest_id}/cancel` atomically blocks new claims,
-cancels queued members, and requests cancellation of any active member. A Backtest
-with active work remains `cancelling` and retains the slot until that member and
-its descendants have exited and fenced settlement commits. Prior succeeded or
-failed members and their artifacts remain. If cleanup or persistence faults,
-inspect queue health and recover the held slot using the procedure below; do not
-present the aggregate as `cancelled` before its active member is terminal.
-
-## Execution environment
-
-Run the asynchronous worker on Linux (including the supplied Compose service).
-Each request uses a dedicated child-subreaper supervisor and a separate strategy
-process. Session changes and double-forks do not escape adoption. After the
-strategy process exits, the supervisor stops remaining descendants and uses
-`waitpid` to reap them before reporting completion; the worker then reaps the
-supervisor. These cleanup deadlines apply only after execution has ended and do
-not impose a normal run timeout.
-
-Linux child-subreaper support and readable `/proc/self/task/*/children` are
-required. Native macOS/Windows asynchronous workers fail closed; run them through
-Compose. If supervision is unavailable, the supervisor dies, descendant signaling
-is denied, or exit cannot be proved, `child_exit_unconfirmed` retains the slot.
-Stopping just the original process group is insufficient: detached descendants
-may still be running. For Compose recovery, stop every worker container and
-verify its process namespace has exited before clearing the slot. For a native
-Linux worker, verify the entire supervisor/strategy tree, including detached
-sessions, or keep the slot held.
+Use `GET /backtests/queue/health` to check worker availability. The ordinary
+`/health` checks the API process. On a 503, inspect `detail.availability` and
+`GET /backtests/queue` for the active Run, its heartbeat, and any slot fault.
+If the queue read fails, its state is unknown. A Run marked `cancelling` may
+still have live descendants. Use `BACKTESTER_LOG_FORMAT=json` to correlate
+the worker, Run, and fault across logs.
 
 ## Upgrade with queued or running work
 
@@ -83,11 +28,17 @@ For later upgrades that preserve history, stop old writers before switching
 contracts. Startup reconciliation requires a free, unfaulted slot and settles
 interrupted Runs together with their parent and remaining queue turn.
 
+For development volumes that predate saved `metrics.profit_factor`, export any
+successful Runs you need with the old checkout before upgrading. The current API
+requires that field to read a successful Run, and migrations leave it unfilled.
+
 ## Recover a held or faulted slot
 
-1. Stop **all** backtester worker instances. Verify the recorded run's child and
-   descendants have exited or terminate them and verify exit. Do not clear a
-   slot based on elapsed time or heartbeat staleness alone.
+1. Stop **all** workers. In Compose, verify every worker container’s process
+   namespace has exited. On native Linux, verify the entire supervisor and
+   strategy process tree, including detached descendants. Keep the slot held
+   if exit is uncertain. A stale heartbeat or an empty process group alone
+   cannot establish that the tree has exited.
 2. Inspect `SELECT * FROM backtest_execution_slot;` and the referenced
    `backtest_runs` row. Record the run ID, owner token, and any fault code in the
    incident log. If process exit cannot be confirmed, keep the slot held and
@@ -104,34 +55,20 @@ interrupted Runs together with their parent and remaining queue turn.
    COMMIT;
    ```
 
-4. Start one worker. Its first storage transaction reconciles interrupted
-   `running` rows to `failed` with `worker_interrupted` and accepted `cancelling`
-   rows to `cancelled`; repeated restarts do not
-   alter terminal rows. Confirm the former running run is failed, queued runs
-   remain queued, and the next eligible run can claim. The accessor rejects a
-   late write with the old owner token, including one received between slot clear
-   and reconciliation. Tokenless lifecycle endpoints are no longer exposed.
-
-If reconciliation fails, stop the worker and preserve the slot state and error
-for diagnosis. Never force a `running` row back to `queued`: execution is not
-retried automatically. Existing successful history and artifacts remain intact.
+4. Start one worker. Confirm an interrupted `running` Run becomes `failed`
+   with `worker_interrupted` and an interrupted `cancelling` Run becomes
+   `cancelled`. Queued Runs remain eligible. Check queue health and confirm
+   the next eligible Run can claim. If reconciliation fails, stop the worker
+   and preserve its slot state and error for diagnosis. Requeueing the
+   interrupted Run by hand can repeat completed work.
 
 ## Stream transport and realtime-service upgrade
 
-Backtest notifications use the existing Redis Streams infrastructure. The worker
-blocks on `backtests:control:v1`, recovers pending entries on connection, and reads
-storage on startup/reconnection and notifications. The API republishes a recovery
-invalidation on startup and retries failed publication while alive. A Redis outage
-leaves active computation running; cancellation is applied after delivery recovers.
-Restart a failed publisher to recover commits that preceded its crash. No periodic
-state scan repairs a publisher that remains permanently stopped.
-
-Compose fixes the worker hostname to `backtester-worker`; this is the default
-restart-stable consumer-group identity. Additional deployments must set a distinct
-`BACKTESTER_WORKER_GROUP` per instance and reuse it on restart. Never share a group
-between concurrently running instances. This does not increase execution capacity.
-Regenerate configuration with `make config`. Recreate the worker only between
-runs or using the verified shutdown/recovery procedure above.
+A Redis outage allows an active computation to continue but delays delivery
+of cancellation. Restart a failed publisher so it can signal reconciliation.
+Compose uses the restart-stable worker identity `backtester-worker`. Give each
+additional deployment its own `BACKTESTER_WORKER_GROUP` and reuse that group
+on restart. Multiple workers still share a single execution slot.
 
 Delivery verification without touching the stack:
 

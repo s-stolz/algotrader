@@ -84,7 +84,7 @@ price minus spread; for mid candles the offsets are half the spread. The quote
 convention is an explicit run assumption because the storage contract does not
 identify it. Buy limits match ask; sells match bid. Touches qualify, favorable
 opening gaps improve price, and adverse `slippage_bps` is bounded by a limit price.
-Market-like stop/scheduled exits can slip beyond their trigger. Each fill incurs the configured [commission](../docs/contracts/backtests.md#spread-and-commission).
+Market-like stop/scheduled exits can slip beyond their trigger. Commission is charged per fill, either in basis points on notional or as half the round-turn rate times quantity in lots.
 
 `intrabar_execution_policy` is `conservative`, `optimistic`, or `error`. The legacy
 `intrabar_exit_policy` remains accepted and maps to the corresponding behavior;
@@ -119,51 +119,9 @@ price units, an optional maximum position quantity, and intrabar execution polic
 The selected strategy determines execution mode automatically. Saved runs retain these
 settings when copied into a new draft.
 
-## Historical flat-only range-limit example
-
-`rsi_range_limit` (RSI Range Limit) was retired from the example catalog. Its archived version uses closed-candle RSI crossings and the
-`rolling_range` indicator. A cross below the lower threshold buys the trailing
-lowest low; a cross above the upper threshold sells the highest high. Both lines
-share a window and include the signal candle. The first available snapshot does
-not trigger a crossing. The strategy declares both indicators for saved chart overlays.
-
-Version 2 takes the instrument's `min_move` from the selected Market automatically.
-Acceptance snapshots it as `market_min_move` on each Run; it is not a strategy
-parameter or a client override. Stop-loss and take-profit tick counts convert to
-price distances using this saved increment, anchored to the actual entry fill.
-Missing or invalid market increments reject tick-based strategies. Caller-supplied
-backtests must provide `BacktestRequest.market_min_move` explicitly. Version 1
-history remains readable; copying it uses the current version and Market metadata.
-
-Version 3 adds `limit_offset_ticks` (default 0): the buy limit is the rolling low
-minus this many market increments, and the sell limit is the rolling high plus
-the offset. The shared range indicator continues to show the unshifted extremes.
-Offsets resolve once at submission using the saved `market_min_move`; prices then
-stay frozen. This can leave orders pending longer, but does not guarantee a delay
-or a fill. Expiry and replacement still apply; nonpositive limit prices are rejected.
-
-`LimitOrder.only_when_flat` ignores submissions while the net position is open,
-before any pending replacement, and also guards execution against added exposure.
-Ignored signals are never deferred until the position closes. `replace_group`
-cancels active orders in that group when a new submission is accepted. This
-example uses one group across both sides, giving at most one pending entry.
-These options default off for existing strategies.
-
-`lifetime_bars` resolves to an exclusive absolute expiry using the run's strategy
-timeframe: N elapsed timeframe intervals from the signal close, including gaps
-and market closures. Monthly intervals use calendar months. It cannot be combined
-with `expires_at_ms`; resolution never reads future candles. The example freezes
-the submitted price and defaults to ten intervals.
-
-`OrderProtection.stop_loss_distance` and `take_profit_distance` accept positive
-price distances, mutually exclusive with the corresponding fixed/percentage
-mode. At attachment they resolve against the net average entry; for this flat-only
-example that is the actual entry fill including price improvement and slippage.
-Resolved levels stay fixed. Nonpositive resulting protection prices reject execution.
-
 ## Sized order execution
 
-New Runs apply the [shared sizing and margin contract](../docs/contracts/backtests.md#sizing-instrument-valuation-and-margin)
+New Runs apply the [shared sizing and margin contract](../docs/contracts/backtests.md#sizing-and-costs)
 to exposure-increasing orders at submission. Partial reductions keep their requested
 quantity. A replacement releases the previous reservation before sizing the new
 order; cancelling or expiring an order releases its reservation. Shared protection
