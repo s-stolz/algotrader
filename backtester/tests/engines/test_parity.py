@@ -742,6 +742,39 @@ class TestBacktestEngineParity(unittest.TestCase):
         self.assertGreater(len(results[0].fills), 0)
         self._assert_public_results_match(*results)
 
+    def _assert_flat_sma_produces_no_fills(self, engine: BacktestEngine) -> None:
+        bars = pd.DataFrame(
+            {
+                "timestamp_ms": range(0, 36 * 60_000, 60_000),
+                "symbol": "EURUSD",
+                "open": 1.1,
+                "high": 1.1,
+                "low": 1.1,
+                "close": 1.1,
+                "volume": 1.0,
+            }
+        )
+        request = BacktestRequest(
+            symbols=["EURUSD"],
+            timeframe="M1",
+            start_ms=20 * 60_000,
+            end_ms=36 * 60_000,
+            initial_capital=10_000,
+            strategy=StrategyConfig("sma_crossover", {"fast_window": 5, "slow_window": 20}),
+            execution=ExecutionConfig(commission_bps=3, slippage_bps=1),
+            engine=engine,
+        )
+        result = run_backtest(request=request, bars=bars)
+        self.assertEqual(len(result.fills), 0)
+
+    def test_flat_sma_event_driven_produces_no_fills(self) -> None:
+        self._assert_flat_sma_produces_no_fills(BacktestEngine.EVENT_DRIVEN)
+
+    # Batch summation drift can turn equal moving averages into a crossover.
+    @unittest.expectedFailure
+    def test_flat_sma_vectorized_produces_no_fills(self) -> None:
+        self._assert_flat_sma_produces_no_fills(BacktestEngine.VECTORIZED)
+
     def test_sma_crossover_public_results_match_across_supported_engines(self) -> None:
         bars = self._build_sma_bars()
         executions = (
