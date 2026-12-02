@@ -23,6 +23,11 @@
               activeBacktestRunContext
             }}</span>
           </div>
+          <ChartVisibilityButton
+            subject="strategy trades"
+            :hidden="backtestOverlayStore.tradesHidden"
+            @toggle="backtestOverlayStore.toggleTrades"
+          />
           <n-button
             v-if="!backtestOverlayStore.matchesChart || runIndicatorError"
             text
@@ -99,6 +104,7 @@ import {
   type PropType,
 } from 'vue';
 import { NButton, NIcon } from 'naive-ui';
+import ChartVisibilityButton from './ChartVisibilityButton.vue';
 import ChartGoLive from './trade-navigation/ChartGoLive.vue';
 import { createLatestChart } from './trade-navigation/latestChart';
 import { TradeHistory } from './trade-navigation/tradeHistory';
@@ -128,6 +134,7 @@ import SyncOutline from '@vicons/ionicons5/es/SyncOutline';
 export default defineComponent({
   name: 'ChartArea',
   components: {
+    ChartVisibilityButton,
     ChartGoLive,
     CloseCircleOutline,
     SyncOutline,
@@ -346,7 +353,10 @@ export default defineComponent({
       },
     );
     watch(
-      () => backtestOverlayStore.closedTrades,
+      () => [
+        backtestOverlayStore.closedTrades,
+        backtestOverlayStore.tradesHidden,
+      ],
       rendering.refreshBacktestMarkers,
     );
     watch(() => props.interactionMode, measurement.applyInteractionMode);
@@ -424,96 +434,4 @@ export default defineComponent({
 });
 </script>
 
-<style scoped>
-.chart-wrapper {
-  position: relative;
-  width: 100%;
-  height: 100%;
-}
-
-.chart-container {
-  width: 100%;
-  height: 100%;
-}
-
-.chart-container--measure-mode,
-.chart-container--measure-mode :deep(*) {
-  cursor: crosshair;
-}
-
-.backtest-overlay-container {
-  margin-bottom: var(--design-space-sm);
-}
-
-.backtest-overlay-error {
-  margin-top: var(--design-space-xs);
-  padding: var(--design-space-sm) var(--design-space-md);
-  color: var(--design-color-body);
-  font-size: var(--design-text-secondary);
-  background: var(--design-color-panel);
-  border-radius: var(--design-radius-panel);
-  pointer-events: none;
-}
-
-.backtest-overlay-panel {
-  display: flex;
-  align-items: center;
-  gap: var(--design-space-sm);
-  box-sizing: border-box;
-  width: max-content;
-  max-width: 100%;
-  padding: var(--design-space-sm) var(--design-space-md);
-  color: var(--design-color-muted);
-  font-size: var(--design-text-body);
-  line-height: 1.3;
-  background: var(--design-color-panel);
-  border: 1px solid var(--design-color-border);
-  border-radius: var(--design-radius-panel);
-}
-
-.backtest-overlay-details {
-  display: flex;
-  align-items: baseline;
-  flex: 1 1 auto;
-  gap: var(--design-space-xs) var(--design-space-sm);
-  min-width: 0;
-}
-
-.backtest-overlay-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 700;
-  color: var(--design-color-body);
-}
-
-.backtest-overlay-context {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--design-color-muted);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.backtest-overlay-remove {
-  flex: 0 0 auto;
-  color: var(--design-color-body);
-}
-
-.backtest-overlay-remove:hover {
-  color: var(--design-color-error);
-}
-
-.legend {
-  color: var(--design-color-body);
-  font-size: var(--design-text-secondary);
-  font-variant-numeric: tabular-nums;
-  position: absolute;
-  top: calc(var(--design-space-xs) - var(--design-space-xl));
-  left: 0;
-}
-
-.legend-value {
-  margin-right: 10px;
-}
-</style>
+<style scoped src="./ChartArea.css"></style>

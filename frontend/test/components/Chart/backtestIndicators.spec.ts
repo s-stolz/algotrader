@@ -219,17 +219,20 @@ describe('backtest indicator group', () => {
   it('preserves edited styles across refresh while the chart is mismatched', async () => {
     const first = fixture();
     await first.coordinator.load(run, key);
+    first.store.all[1].hidden = true;
     first.store.all[1].styles.sma.color = '#123456';
     first.coordinator.invalidate(run.run_id);
     first.coordinator.dispose();
     setActivePinia(createPinia());
     const second = fixture();
     await second.coordinator.load(run, key);
+    expect(second.store.all[1].hidden).toBe(true);
     expect(second.store.all[1].styles.sma.color).toBe('#123456');
     expect(second.store.all[0].styles.sma.color).toBe('#fff');
     second.coordinator.invalidate('another-run');
     second.coordinator.invalidate(run.run_id);
     await second.coordinator.load(run, key);
+    expect(second.store.all[1].hidden).toBe(false);
     expect(second.store.all[1].styles.sma.color).toBe('#fff');
   });
 

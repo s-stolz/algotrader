@@ -337,6 +337,7 @@ export function createChartRendering({
 
     if (
       !backtestOverlayStore.selectedRun ||
+      backtestOverlayStore.tradesHidden ||
       !backtestOverlayStore.matchesChart ||
       !canShowBacktest() ||
       !range

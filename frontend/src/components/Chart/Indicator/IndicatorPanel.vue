@@ -12,6 +12,11 @@
         >
       </span>
       <div class="indicator-controls">
+        <ChartVisibilityButton
+          :subject="indicator.info.name"
+          :hidden="indicator.hidden"
+          @toggle="emit('toggle')"
+        />
         <n-button
           text
           circle
@@ -71,6 +76,7 @@ import { computed, ref, watch } from 'vue';
 import { NButton, NIcon } from 'naive-ui';
 
 import AlertCircleOutline from '@vicons/ionicons5/es/AlertCircleOutline';
+import ChartVisibilityButton from '../ChartVisibilityButton.vue';
 import SettingsOutline from '@vicons/ionicons5/es/SettingsOutline';
 import TrashOutline from '@vicons/ionicons5/es/TrashOutline';
 import BasePopover from '@/components/Common/BasePopover.vue';
@@ -88,6 +94,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  toggle: [];
   'remove-indicator': [indicatorId: string];
 }>();
 

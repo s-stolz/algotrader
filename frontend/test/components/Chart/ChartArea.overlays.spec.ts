@@ -65,6 +65,24 @@ describe('ChartArea overlays', () => {
         price: 99,
       }),
     ]);
+    const toggle = (action: string) =>
+      chartAreaMocks
+        .mainPaneElement!.querySelector<HTMLButtonElement>(
+          `[aria-label="${action} strategy trades"]`,
+        )!
+        .click();
+    toggle('Hide');
+    await flushPromises();
+    expect(
+      chartAreaMocks.infrastructure.setCandlestickProtectiveLines,
+    ).toHaveBeenLastCalledWith([]);
+    toggle('Show');
+    await flushPromises();
+    expect(
+      chartAreaMocks.infrastructure.setCandlestickProtectiveLines,
+    ).toHaveBeenLastCalledWith([
+      expect.objectContaining({ id: 'open-position:entry-price' }),
+    ]);
   });
 
   it('hides mismatched overlays and offers a compact restore control', async () => {

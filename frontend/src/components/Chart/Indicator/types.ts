@@ -7,6 +7,7 @@ export interface IndicatorStyleUpdatePayload {
 }
 
 export interface IndicatorManagerDependency {
+  toggleVisibility(id: string): void;
   addIndicatorSeries(id: string): Promise<void>;
   refreshIndicatorSeries(id: string): void;
   removeIndicatorSeriesAndData(id: string): void;

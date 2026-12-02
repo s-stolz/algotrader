@@ -145,7 +145,12 @@ describe('IndicatorPanel', () => {
           .get('.indicator-controls')
           .findAll('button')
           .map((button) => button.attributes('aria-label')),
-      ).toEqual(['Indicator settings', 'Remove Indicator', message]);
+      ).toEqual([
+        `Hide ${indicator.info.name}`,
+        'Indicator settings',
+        'Remove Indicator',
+        message,
+      ]);
       expect(wrapper.text()).not.toContain(message);
       expect(document.querySelector('.base-popover')).toBeNull();
       await help.trigger('mouseenter');
@@ -221,12 +226,19 @@ describe('IndicatorPanel', () => {
       },
     });
 
-    const buttons = wrapper.findAll('button');
-    await buttons[0].trigger('click');
+    await wrapper
+      .get(`[aria-label="Hide ${indicatorInfo.name}"]`)
+      .trigger('click');
+    expect(wrapper.emitted('toggle')).toHaveLength(1);
+    await wrapper.setProps({ indicator: createIndicator({ hidden: true }) });
+    expect(
+      wrapper.find(`[aria-label="Show ${indicatorInfo.name}"]`).exists(),
+    ).toBe(true);
+    await wrapper.get('[aria-label="Indicator settings"]').trigger('click');
 
     expect(modalStore.activeModal).toBe('indicatorSettings_indicator-1');
 
-    await buttons[1].trigger('click');
+    await wrapper.get('[aria-label="Remove Indicator"]').trigger('click');
 
     expect(wrapper.emitted('remove-indicator')).toEqual([['indicator-1']]);
   });

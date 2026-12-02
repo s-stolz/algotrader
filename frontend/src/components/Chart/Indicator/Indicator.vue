@@ -7,9 +7,11 @@
       <div class="indicator-container">
         <indicator-panel
           :indicator="indicator"
+          @toggle="indicatorManager.toggleVisibility(indicator._id)"
           @remove-indicator="onRemoveIndicator"
         />
         <IndicatorValues
+          v-if="!indicator.hidden"
           :indicator="indicator"
           :readout="readout"
         />

@@ -116,6 +116,10 @@ Source binding, history requests, and delivery recovery follow the
   Superseded loads cannot install indicators. Legacy runs without a snapshot
   retain trade overlays without inferred indicators; see
   [saved chart indicators](../docs/contracts/backtests.md#saved-chart-indicators).
+- Indicator visibility is per applied instance. A hidden indicator keeps receiving
+  data and moves its controls to the main pane. Its saved pane index records
+  relative order even while its rendered pane is absent. The selected Run's eye
+  independently controls trade markers and lines.
 - Manual indicator persistence lives in `src/stores/indicators/persistence.ts`.
   Restore configurations before mounting the chart so the normal Candle session
   loads their data. Save only configuration, never series, subscriptions, or DOM

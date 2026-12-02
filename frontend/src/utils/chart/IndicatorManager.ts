@@ -18,6 +18,7 @@ import type {
 } from './ChartManager';
 
 export interface IndicatorChartManager {
+  insertIndicatorPane?(index: number): boolean;
   readonly series: Map<string, ChartSeriesInfo>;
   addSeries(
     key: string,
@@ -54,15 +55,63 @@ export class IndicatorManager {
     this.ranges = new OpeningRangeOverlays(chartManager.series);
   }
 
+  private hasSeries(indicator: IndicatorsStore['all'][number]): boolean {
+    return Object.keys(indicator.info.outputs).some((key) =>
+      this.chartManager.series.has(`${indicator._id}_${key}`),
+    );
+  }
+
+  private displayPane(indicator: IndicatorsStore['all'][number]): number {
+    if (indicator.hidden || indicator.paneIndex === 0) return 0;
+    return (
+      1 +
+      this.indicatorsStore.all.filter(
+        (other) =>
+          other.paneIndex > 0 &&
+          other.paneIndex < indicator.paneIndex &&
+          this.hasSeries(other),
+      ).length
+    );
+  }
+
+  private clearPaneTargets(fromPane: number): void {
+    for (const indicator of this.indicatorsStore.all) {
+      if (indicator.paneIndex >= fromPane && !indicator.hidden)
+        indicator.paneHtmlElement = null;
+    }
+  }
+
+  toggleVisibility(id: string): void {
+    const indicator = this.indicatorsStore.getById(id);
+    if (!indicator) return;
+    indicator.hidden = !indicator.hidden;
+    if (indicator.hidden) this.removeIndicatorSeries(id);
+    if (indicator.paneIndex > 0) {
+      indicator.paneHtmlElement = null;
+      this.clearPaneTargets(indicator.paneIndex);
+    }
+    void this.addIndicatorSeries(id);
+  }
+
   async addIndicatorSeries(id: string): Promise<void> {
     const indicator = this.indicatorsStore.getById(id);
     if (!indicator) {
       return;
     }
 
-    const { info, data, paneIndex } = indicator;
+    if (indicator.hidden) {
+      await this.updateMissingPaneHtmlElements();
+      return;
+    }
+    const { info, data } = indicator;
+    const paneIndex = this.displayPane(indicator);
+    if (paneIndex && !this.hasSeries(indicator)) {
+      if (this.chartManager.insertIndicatorPane?.(paneIndex))
+        this.clearPaneTargets(indicator.paneIndex);
+    }
     if (info.indicator_id === 'opening_range') {
       this.ranges.update(indicator);
+      await this.updateMissingPaneHtmlElements();
       return;
     }
 
@@ -163,6 +212,7 @@ export class IndicatorManager {
   ): boolean {
     const indicator = this.indicatorsStore.getById(id);
     if (indicator) indicator.styles[outputKey] = { ...newStyles } as JsonObject;
+    if (indicator?.hidden) return true;
     if (indicator?.info.indicator_id === 'opening_range') {
       this.ranges.update(indicator);
       return true;
@@ -194,7 +244,7 @@ export class IndicatorManager {
   refreshIndicatorSeries(id: string): void {
     const indicator = this.indicatorsStore.getById(id);
 
-    if (!indicator) return;
+    if (!indicator || indicator.hidden) return;
 
     const { info, data } = indicator;
     if (info.indicator_id === 'opening_range') {
@@ -234,6 +284,7 @@ export class IndicatorManager {
     const indicator = this.indicatorsStore.getById(id);
     if (
       !indicator ||
+      indicator.hidden ||
       !point ||
       point.timestamp_ms >
         Math.min(
@@ -288,17 +339,19 @@ export class IndicatorManager {
 
   async updateMissingPaneHtmlElements(): Promise<void> {
     for (const indicator of this.indicatorsStore.all) {
-      const hasSeries = Object.keys(indicator.info.outputs).some((output) =>
-        this.chartManager.series.has(`${indicator._id}_${output}`),
-      );
-      const hasRangePane =
-        indicator.info.indicator_id === 'opening_range' &&
-        this.chartManager.series.has('ohlc');
-      if (indicator.paneHtmlElement === null && (hasSeries || hasRangePane)) {
-        const paneHtmlElement = await this.chartManager.getPaneHtmlElement(
-          indicator.paneIndex,
-        );
-        if (this.indicatorsStore.getById(indicator._id) === indicator) {
+      const needsMainPane =
+        indicator.hidden || indicator.info.indicator_id === 'opening_range';
+      if (
+        indicator.paneHtmlElement === null &&
+        (needsMainPane || this.hasSeries(indicator))
+      ) {
+        const index = this.displayPane(indicator);
+        const paneHtmlElement =
+          await this.chartManager.getPaneHtmlElement(index);
+        if (
+          this.indicatorsStore.getById(indicator._id) === indicator &&
+          index === this.displayPane(indicator)
+        ) {
           this.indicatorsStore.updateIndicatorPaneElement(
             indicator._id,
             paneHtmlElement,

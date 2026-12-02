@@ -39,6 +39,7 @@ export function createBacktestIndicators({
   let revision = 0;
   let styleRunId: string | null = null;
   let styles: (IndicatorStyles | null)[] = [];
+  let hidden: boolean[] = [];
   let panes: (number | null)[] = [];
   let ids: string[] = [];
   let stopStyles: (() => void)[] = [];
@@ -49,11 +50,16 @@ export function createBacktestIndicators({
       runId: styleRunId,
       styles,
       panes,
+      hidden,
     });
   }
 
   function restoreStyles(runId: string | null) {
     const saved = getStoredState<unknown>(STORAGE_KEYS.RUN_INDICATOR_STYLES);
+    hidden =
+      isRecord(saved) && saved.runId === runId && Array.isArray(saved.hidden)
+        ? saved.hidden.map((value) => value === true)
+        : [];
     panes =
       isRecord(saved) && saved.runId === runId && Array.isArray(saved.panes)
         ? saved.panes.map((pane) =>
@@ -148,6 +154,7 @@ export function createBacktestIndicators({
         );
         ids.push(id);
         const indicator = store.getById(id)!;
+        indicator.hidden = hidden[index] === true;
         if (styles[index]) indicator.styles = styles[index];
         const pane = panes[index];
         if (
@@ -165,8 +172,14 @@ export function createBacktestIndicators({
         persistStyles();
         stopStyles.push(
           watch(
-            () => [indicator.styles, indicator.paneIndex] as const,
-            ([style, paneIndex]) => {
+            () =>
+              [
+                indicator.styles,
+                indicator.paneIndex,
+                indicator.hidden,
+              ] as const,
+            ([style, paneIndex, isHidden]) => {
+              hidden[index] = isHidden === true;
               styles[index] = style;
               panes[index] = paneIndex || null;
               persistStyles();

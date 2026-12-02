@@ -46,6 +46,7 @@ describe('persisted manual indicators', () => {
     const first = store.addIndicator(info, [{ timestamp_ms: 1000, sma: 3 }], 1);
     const second = store.addIndicator(info, [], 1);
     expect(first).not.toBe(second);
+    store.getById(first)!.hidden = true;
     store.updateIndicatorParameters(first, { window: 7 });
     store.getById(first)!.styles.sma = {
       color: '#f00',
@@ -63,6 +64,7 @@ describe('persisted manual indicators', () => {
     expect(restored.all).toHaveLength(2);
     expect(restored.all.map((item) => item.indicatorId)).toEqual([9, 9]);
     expect(restored.all.map((item) => item.paneIndex)).toEqual([1, 2]);
+    expect(restored.all.map((item) => item.hidden)).toEqual([true, false]);
     expect(restored.paneCount).toBe(3);
     expect(restored.all[0].parameters.window.value).toBe(7);
     expect(restored.all[0].styles.sma).toEqual({

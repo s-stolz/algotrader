@@ -215,6 +215,10 @@ describe('backtestOverlayStore', () => {
 
   it('reloads a supported persisted run', async () => {
     localStorage.setItem(
+      STORAGE_KEYS.HIDDEN_TRADE_RUN,
+      JSON.stringify('run-123'),
+    );
+    localStorage.setItem(
       STORAGE_KEYS.SELECTED_BACKTEST_RUN,
       JSON.stringify('run-123'),
     );
@@ -236,6 +240,7 @@ describe('backtestOverlayStore', () => {
       reason: null,
     });
 
+    expect(store.tradesHidden).toBe(true);
     expect(getBacktestRun).toHaveBeenCalledWith('run-123');
     const log = useExecutionLogStore();
     expect(log.selectedRun?.run_id).toBe('run-123');

@@ -71,3 +71,52 @@ it.each<IndicatorDataPoint[][]>([
     }
   },
 );
+
+it('collapses hidden panes and restores their order and current data', async () => {
+  const surface = createTestChart();
+  try {
+    const chart = new ChartManager();
+    chart.chart = surface.chart;
+    chart.addSeries('ohlc', 'candlestick', []);
+    const manager = new IndicatorManager(chart);
+    const store = manager.indicatorsStore;
+    const ids = [
+      store.addIndicator(info, [], 1),
+      store.addIndicator(info, [], 1),
+    ];
+    for (const id of ids) {
+      const adding = manager.addIndicatorSeries(id);
+      surface.flush();
+      await adding;
+    }
+    for (const id of ids) manager.toggleVisibility(id);
+    surface.flush();
+    await manager.updateMissingPaneHtmlElements();
+    expect(surface.chart.panes()).toHaveLength(1);
+    expect(store.getById(ids[0])?.paneHtmlElement).toBe(
+      surface.chart.panes()[0].getHTMLElement(),
+    );
+    store.updateIndicatorData(ids[0], [{ timestamp_ms: 1000, EUR: 5 }]);
+    manager.refreshIndicatorSeries(ids[0]);
+    expect(chart.series.has(`${ids[0]}_EUR`)).toBe(false);
+    for (const id of [...ids].reverse()) {
+      manager.toggleVisibility(id);
+      surface.flush();
+      await manager.updateMissingPaneHtmlElements();
+    }
+    expect(surface.chart.panes()).toHaveLength(3);
+    ids.forEach((id, i) => {
+      expect(chart.series.get(`${id}_EUR`)?.series.getPane().paneIndex()).toBe(
+        i + 1,
+      );
+      expect(store.getById(id)?.paneHtmlElement).toBe(
+        surface.chart.panes()[i + 1].getHTMLElement(),
+      );
+    });
+    expect(chart.series.get(`${ids[0]}_EUR`)?.data).toEqual([
+      { time: 1, value: 5 },
+    ]);
+  } finally {
+    surface.cleanup();
+  }
+});

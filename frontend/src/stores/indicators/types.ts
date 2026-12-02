@@ -53,6 +53,7 @@ export type IndicatorLiveSubscriptionInput = Omit<
 > & { historyEndMs?: number | null };
 
 export interface StoreIndicator {
+  hidden?: boolean;
   ownerRunId?: string;
   _id: string;
   indicatorId: number;

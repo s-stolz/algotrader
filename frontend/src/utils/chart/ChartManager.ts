@@ -275,6 +275,18 @@ export class ChartManager {
     return false;
   }
 
+  insertIndicatorPane(index: number): boolean {
+    if (this.chart && index < this.chart.panes().length) {
+      const last = this.chart.panes().length;
+      this.chart.addPane();
+      for (let position = last; position > index; position--) {
+        this.chart.swapPanes(position, position - 1);
+      }
+      return true;
+    }
+    return false;
+  }
+
   createSeries(
     type: ChartSeriesType,
     seriesOptions: ChartSeriesOptions = {},

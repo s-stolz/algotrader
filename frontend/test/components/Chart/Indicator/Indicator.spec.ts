@@ -95,6 +95,7 @@ describe('Indicator', () => {
     document.body.appendChild(pane);
 
     const manager = {
+      toggleVisibility: vi.fn(),
       addIndicatorSeries: vi.fn().mockResolvedValue(undefined),
       refreshIndicatorSeries: vi.fn(),
       removeIndicatorSeriesAndData: vi.fn(),

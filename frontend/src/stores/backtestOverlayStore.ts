@@ -110,6 +110,19 @@ function getBacktestRunSelectabilityForMarkets(
 export const useBacktestOverlayStore = defineStore('backtestOverlay', () => {
   const executionLog = useExecutionLogStore();
   const selectedRunId = ref<string | null>(readStoredRunId());
+  const hiddenTradeRun = ref(
+    getStoredState<string>(STORAGE_KEYS.HIDDEN_TRADE_RUN),
+  );
+  const tradesHidden = computed(
+    () => !!selectedRunId.value && hiddenTradeRun.value === selectedRunId.value,
+  );
+  function setHiddenTradeRun(id: string | null) {
+    hiddenTradeRun.value = id;
+    setStoredState(STORAGE_KEYS.HIDDEN_TRADE_RUN, id);
+  }
+  function toggleTrades() {
+    setHiddenTradeRun(tradesHidden.value ? null : selectedRunId.value);
+  }
   const selectedRun = ref<BacktestRun | null>(null);
   const closedTrades = ref<BacktestClosedTrade[]>([]);
   const fills = ref<BacktestFill[]>([]);
@@ -148,6 +161,7 @@ export const useBacktestOverlayStore = defineStore('backtestOverlay', () => {
   function clearSelectionData(): void {
     selectionRevision += 1;
     isLoading.value = false;
+    setHiddenTradeRun(null);
     selectedRunId.value = null;
     selectedRun.value = null;
     closedTrades.value = [];
@@ -210,6 +224,7 @@ export const useBacktestOverlayStore = defineStore('backtestOverlay', () => {
         value: timeframe,
       });
 
+      if (selectedRunId.value !== run.run_id) setHiddenTradeRun(null);
       selectedRunId.value = run.run_id;
       selectedRun.value = run;
       fills.value = runFills;
@@ -287,6 +302,8 @@ export const useBacktestOverlayStore = defineStore('backtestOverlay', () => {
   }
 
   return {
+    tradesHidden,
+    toggleTrades,
     matchesChart,
     restoreChartView,
     selectedRunId,

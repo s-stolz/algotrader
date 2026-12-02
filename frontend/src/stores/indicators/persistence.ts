@@ -17,6 +17,7 @@ import type {
 } from './types';
 
 interface SavedIndicator {
+  hidden?: boolean;
   info: IndicatorInfo;
   parameters: IndicatorParameterValues;
   styles: IndicatorStyles;
@@ -53,6 +54,7 @@ export function createIndicatorPersistence(
       Array.from(indicators.values())
         .filter((item) => !item.ownerRunId)
         .map((item) => ({
+          hidden: item.hidden,
           info: item.info,
           parameters: extractParameterValues(item.parameters),
           styles: item.styles,
@@ -103,6 +105,7 @@ export function createIndicatorPersistence(
             saved.paneIndex,
             saved.parameters,
           );
+          indicator.hidden = saved.hidden === true;
           indicator.styles = saved.styles;
           indicators.set(id, indicator);
         }

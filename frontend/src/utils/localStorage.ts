@@ -3,6 +3,7 @@ export const STORAGE_KEYS = {
   RUN_INDICATOR_STYLES: 'algotrader_run_indicator_styles',
   CURRENT_MARKET: 'algotrader_current_market',
   CURRENT_TIMEFRAME: 'algotrader_current_timeframe',
+  HIDDEN_TRADE_RUN: 'algotrader_hidden_trade_run',
   SELECTED_BACKTEST_RUN: 'algotrader_selected_backtest_run',
 } as const;
 
