@@ -521,7 +521,9 @@ inputs to their declared defaults. Untagged shared inputs stay active.
 For target strategies declaring feature-based protection, submission-time sizing
 uses distances captured from the completed signal candle. The opening fill
 resolves the stop and target against the executed price, including independent
-Setup replacements. Recorded risk at fill uses the resolved stop.
+Setup replacements. Recorded risk at fill uses the resolved stop. A nonpositive
+or nonfinite resolved level rejects the opening leg with an `invalid_stop` or
+`invalid_target` diagnostic. Later entry signals remain eligible.
 
 The `strategy` mode is labeled **Strategy-provided** for sizing, stop-loss, and
 take-profit: the strategy supplies the corresponding quantity or protective value.

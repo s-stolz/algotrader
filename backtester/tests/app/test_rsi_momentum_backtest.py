@@ -112,3 +112,42 @@ class RsiMomentumBacktestTests(unittest.TestCase):
                             entry = run_backtest(request=request, bars=gap).fills[0]
                             self.assertEqual(entry.price, fill - sign * 7)
                             self.assertEqual(entry.stop_loss_price, entry.price - sign * 3)
+
+    def test_invalid_fill_level_rejects_entry_and_later_crossing_can_trade(self):
+        for short in (False, True):
+            prices = np.array(
+                [
+                    [100, 101, 99, 100],
+                    [100, 100, 99, 99.5],
+                    [99.5, 100.5, 99, 100],
+                ]
+            )
+            if short:
+                prices = 200 - prices[:, [0, 2, 1, 3]]
+            prices = np.vstack([prices, [[2, 2, 2, 2], [2, 3, 2, 3], [10, 10, 10, 10]]])
+            bars = pd.DataFrame(prices, columns=["open", "high", "low", "close"])
+            bars = bars.assign(timestamp_ms=np.arange(len(bars)) * 60000, symbol="TEST", volume=1)
+            for engine in BacktestEngine:
+                for sizing in (SizingPolicy("units", 1, 1), SizingPolicy("risk", 9, 1)):
+                    with self.subTest(engine=engine, short=short, sizing=sizing):
+                        request = BacktestRequest(
+                            symbols=["TEST"],
+                            timeframe="M1",
+                            start_ms=0,
+                            end_ms=360000,
+                            initial_capital=10000,
+                            engine=engine,
+                            strategy=StrategyConfig(
+                                "rsi_momentum", {"rsi_period": 1, "atr_period": 1}, 1
+                            ),
+                            instrument=InstrumentSpec(1, "USD", 1, 0.01, 0.01, 0.01),
+                            execution=ExecutionConfig(sizing=sizing),
+                        )
+                        result = run_backtest(request=request, bars=bars)
+                        rejections = [
+                            e["outcome"]
+                            for e in result.diagnostics["order_events"]
+                            if e["timestamp_ms"] == 180000
+                        ]
+                        self.assertIn("invalid_target" if short else "invalid_stop", rejections)
+                        self.assertEqual([f.timestamp_ms for f in result.fills], [300000])

@@ -554,13 +554,15 @@ def _at_price(  # noqa: C901
                 fill_price = (
                     min(fill_price, order.price) if direction > 0 else max(fill_price, order.price)
                 )
+            rejection = None
             if order.resolve_protection_at_fill and order.protection is not None:
-                order = replace(
-                    order,
-                    protection=order.protection.at_entry_fill(
-                        fill_price, direction, spec, config.stop_loss, config.take_profit
-                    ),
+                protection = order.protection.at_entry_fill(
+                    fill_price, direction, spec, config.stop_loss, config.take_profit
                 )
+                if isinstance(protection, str):
+                    rejection = protection
+                else:
+                    order = replace(order, protection=protection)
             required = spec.notional(new_position, fill_price) / config.sizing.leverage
             equity -= config.commission.fee(quantity, fill_price, spec.contract_multiplier)
             equity -= direction * quantity * (fill_price - price) * spec.contract_multiplier
@@ -568,7 +570,11 @@ def _at_price(  # noqa: C901
             invalid_stop = config.sizing.mode in ("risk", "equity_risk") and (
                 stop is None or direction * (fill_price - stop) <= 0
             )
-            if invalid_stop or required > equity - state.reserved_margin():
+            if rejection is None and invalid_stop:
+                rejection = "invalid_stop"
+            if rejection is None and required > equity - state.reserved_margin():
+                rejection = "insufficient_margin"
+            if rejection is not None:
                 if state.position * direction < 0:
                     _fill(
                         state,
@@ -581,9 +587,7 @@ def _at_price(  # noqa: C901
                         order_id=key,
                         limit=None if order.market else order.price,
                     )
-                state.record(
-                    timestamp, key, "invalid_stop" if invalid_stop else "insufficient_margin"
-                )
+                state.record(timestamp, key, rejection)
                 continue
         fill = _fill(
             state,

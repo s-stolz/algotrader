@@ -4,6 +4,7 @@ import math
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from enum import Enum
+from typing import Literal
 
 from domain.enums import OrderSide, StrategySignal
 from domain.risk import InstrumentSpec, ProtectionSetting
@@ -74,7 +75,7 @@ class OrderProtection:
         instrument: InstrumentSpec,
         stop_setting: ProtectionSetting | None,
         target_setting: ProtectionSetting | None,
-    ) -> "OrderProtection":
+    ) -> 'OrderProtection | Literal["invalid_stop", "invalid_target"]':
         """Resolve captured feature distances and independent Setup choices on a fresh entry."""
         stop = (
             price - direction * self.stop_loss_distance
@@ -90,6 +91,10 @@ class OrderProtection:
             stop = stop_setting.level(price, direction, instrument, stop=True)
         if target_setting is not None and target_setting.mode != "strategy":
             target = target_setting.level(price, direction, instrument, stop=False)
+        if stop is not None and (not math.isfinite(stop) or stop <= 0):
+            return "invalid_stop"
+        if target is not None and (not math.isfinite(target) or target <= 0):
+            return "invalid_target"
         return OrderProtection(
             stop_price=stop,
             take_profits=(TakeProfitTier(target, fraction=1.0),) if target is not None else (),

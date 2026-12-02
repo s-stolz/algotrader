@@ -18,6 +18,7 @@ TERMINAL_OUTCOMES = (
     "account_depleted_cancelled",
     "insufficient_margin",
     "invalid_stop",
+    "invalid_target",
     "below_minimum_quantity",
     "account_depleted",
     "position_open_ignored",

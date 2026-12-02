@@ -27,6 +27,7 @@ const terminalOutcomes = new Set([
   'run_end_expired',
   'run_end_unexecuted',
   'invalid_stop',
+  'invalid_target',
   'insufficient_margin',
   'below_minimum_quantity',
   'account_depleted',
