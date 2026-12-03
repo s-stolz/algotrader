@@ -98,13 +98,14 @@ _ORDER_ITEMS_CTES = """
     SELECT order_id, ordinal, event,
            lag(event) OVER (PARTITION BY order_id ORDER BY ordinal) AS previous
     FROM page_order_events
-    WHERE event ?| ARRAY['limit_price', 'entry_price', 'order_type']
+    WHERE event ?| ARRAY['limit_price', 'trigger_price', 'entry_price', 'order_type']
 ), latest_price AS (
     SELECT DISTINCT ON (order_id) order_id,
            CASE WHEN event->>'order_type' = 'market' THEN
                CASE WHEN previous->>'outcome' = 'sizing'
                      AND previous->'timestamp_ms' = event->'timestamp_ms'
                     THEN previous->'entry_price' END
+               WHEN event->>'order_type' = 'stop_market' THEN event->'trigger_price'
                ELSE COALESCE(event->'limit_price', event->'entry_price')
            END AS price
     FROM price_events ORDER BY order_id, ordinal DESC

@@ -3,6 +3,7 @@
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
+from decimal import Decimal
 from enum import Enum
 from typing import Literal
 
@@ -72,7 +73,7 @@ class OrderProtection:
         self,
         price: float,
         direction: int,
-        instrument: InstrumentSpec,
+        instrument: InstrumentSpec | None,
         stop_setting: ProtectionSetting | None,
         target_setting: ProtectionSetting | None,
     ) -> 'OrderProtection | Literal["invalid_stop", "invalid_target"]':
@@ -80,16 +81,22 @@ class OrderProtection:
         stop = (
             price - direction * self.stop_loss_distance
             if self.stop_loss_distance is not None
-            else None
+            else self.stop_price
         )
         target = (
             price + direction * self.take_profit_distance
             if self.take_profit_distance is not None
             else None
         )
+        if self.stop_loss_pct is not None:
+            stop = price * (1 - direction * self.stop_loss_pct / 100)
+        if self.take_profit_pct is not None:
+            target = price * (1 + direction * self.take_profit_pct / 100)
+        tiers = self.take_profits
         if stop_setting is not None and stop_setting.mode != "strategy":
             stop = stop_setting.level(price, direction, instrument, stop=True)
         if target_setting is not None and target_setting.mode != "strategy":
+            tiers = ()
             target = target_setting.level(price, direction, instrument, stop=False)
         if stop is not None and (not math.isfinite(stop) or stop <= 0):
             return "invalid_stop"
@@ -97,7 +104,7 @@ class OrderProtection:
             return "invalid_target"
         return OrderProtection(
             stop_price=stop,
-            take_profits=(TakeProfitTier(target, fraction=1.0),) if target is not None else (),
+            take_profits=(TakeProfitTier(target, fraction=1.0),) if target is not None else tiers,
         )
 
     def __post_init__(self) -> None:  # noqa: C901
@@ -170,7 +177,7 @@ class OrderProtection:
 
 
 @dataclass(frozen=True)
-class LimitOrder:
+class EntryOrder:
     order_id: str
     side: OrderSide
     price: float
@@ -187,13 +194,33 @@ class LimitOrder:
     planned_risk: float | None = None
     resolve_protection_at_fill: bool = False
 
+    strategy_exit_at_ms: int | None = field(default=None, kw_only=True)
+
+    @property
+    def order_type(self) -> Literal["limit", "market", "stop_market"]:
+        return "market" if self.market else "limit"
+
+    def matches(self, candle_price: float, quote_offset: float) -> bool:
+        if self.order_type == "market":
+            return True
+        level = self.price - quote_offset
+        if self.order_type == "stop_market":
+            return candle_price >= level if self.side == OrderSide.BUY else candle_price <= level
+        return candle_price <= level if self.side == OrderSide.BUY else candle_price >= level
+
+    @property
+    def limit_price(self) -> float | None:
+        return self.price if self.order_type == "limit" else None
+
     def diagnostic_fields(self) -> dict[str, object]:
         fields: dict[str, object] = {
-            "order_type": "market" if self.market else "limit",
+            "order_type": self.order_type,
             "side": self.side.value,
             "quantity": self.quantity,
         }
-        if not self.market:
+        if self.order_type == "stop_market":
+            fields["trigger_price"] = self.price
+        elif self.order_type == "limit":
             fields["limit_price"] = self.price
         return fields
 
@@ -203,7 +230,11 @@ class LimitOrder:
         object.__setattr__(self, "side", OrderSide(self.side))
         if type(self.price_offset_ticks) is not int or self.price_offset_ticks < 0:
             raise ValueError("price_offset_ticks must be a nonnegative integer")
-        _positive("limit price", self.price)
+        if self.strategy_exit_at_ms is not None and (
+            type(self.strategy_exit_at_ms) is not int or self.strategy_exit_at_ms % 60_000
+        ):
+            raise ValueError("Strategy exit time must be an integer minute boundary")
+        _positive(f"{self.order_type} price", self.price)
         _positive("order quantity", self.quantity)
         if self.expires_at_ms is not None and (
             type(self.expires_at_ms) is not int or self.expires_at_ms % 60_000
@@ -219,7 +250,7 @@ class LimitOrder:
         if self.oco_group is not None and not self.oco_group.strip():
             raise ValueError("oco_group must be non-empty")
 
-    def resolve_ticks(self, min_move: float | None) -> "LimitOrder":
+    def resolve_ticks(self, min_move: float | None) -> "EntryOrder":
         price = self.price
         if self.price_offset_ticks:
             if (
@@ -228,9 +259,12 @@ class LimitOrder:
                 or not math.isfinite(min_move)
                 or min_move <= 0
             ):
-                raise ValueError("Market min_move is required for a limit offset")
-            distance = self.price_offset_ticks * min_move
-            price += -distance if self.side == OrderSide.BUY else distance
+                raise ValueError("Market min_move is required for an entry offset")
+            direction = 1 if self.side == OrderSide.BUY else -1
+            if self.order_type != "stop_market":
+                direction = -direction
+            distance = direction * self.price_offset_ticks * Decimal(str(min_move))
+            price = float(Decimal(str(price)) + distance)
         return replace(
             self,
             price=price,
@@ -241,7 +275,24 @@ class LimitOrder:
         )
 
 
-def target_signal_applies(signal: int, position: float, pending: Iterable[LimitOrder]) -> bool:
+@dataclass(frozen=True)
+class LimitOrder(EntryOrder):
+    """Match at the limit price or better."""
+
+
+@dataclass(frozen=True)
+class StopMarketOrder(EntryOrder):
+    """Activate a market order when the executable quote reaches the trigger."""
+
+    market: bool = field(default=False, init=False)
+    resolve_protection_at_fill: bool = True
+
+    @property
+    def order_type(self) -> Literal["stop_market"]:
+        return "stop_market"
+
+
+def target_signal_applies(signal: int, position: float, pending: Iterable[EntryOrder]) -> bool:
     """Include outstanding target orders when resolving a side-specific decision."""
     if signal == StrategySignal.HOLD:
         return False
@@ -262,7 +313,7 @@ class OrderCommand:
     effective_at_ms: int
     action: OrderAction
     order_id: str
-    order: LimitOrder | None = None
+    order: EntryOrder | None = None
     protection: OrderProtection | None = None
 
     def __post_init__(self) -> None:

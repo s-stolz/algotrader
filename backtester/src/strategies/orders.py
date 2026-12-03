@@ -22,3 +22,4 @@ class OrderStrategyModel:
     build_commands: OrderArrayBuilder
     evaluate_close: OrderDecision
     requires_min_move: bool = False
+    evaluate_at_run_start: bool = False

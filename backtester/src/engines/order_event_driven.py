@@ -125,6 +125,7 @@ def run_order_event_driven(  # noqa: C901
         if config.gap_policy == GapPolicy.ERROR:
             raise ValueError(f"Missing minute execution data at {previous_end}")
         state.record(previous_end, "", "execution_gap")
+    state.expire_orders(request.end_ms)
     for key in state.active:
         state.record(request.end_ms, key, "run_end_expired")
     while cursor < len(closes) and not state.depleted:

@@ -12,8 +12,8 @@ from typing import Sequence
 from domain.enums import AllowedDirections, ExitReason, GapPolicy, OrderSide
 from domain.orders import (
     CandleQuotes,
+    EntryOrder,
     IntrabarExecutionPolicy,
-    LimitOrder,
     OrderAction,
     OrderCommand,
     OrderProtection,
@@ -74,7 +74,7 @@ class OrderExecutionState:
     config: OrderExecutionConfig | None = None
     last_price: float | None = None
     depleted: bool = False
-    active: dict[str, LimitOrder] = field(default_factory=dict)
+    active: dict[str, EntryOrder] = field(default_factory=dict)
     submitted_ids: set[str] = field(default_factory=set)
     position: float = 0.0
     cash: float = 0.0
@@ -86,15 +86,19 @@ class OrderExecutionState:
     average_entry: float = 0.0
     relative_stop: float | None = None
     relative_target: float | None = None
+    strategy_exit_at_ms: int | None = None
     entry_timestamp_ms: int | None = None
     entry_day: int | None = None
     entries_today: int = 0
 
-    def command(self, command: OrderCommand) -> None:  # noqa: C901
-        for identity, active in list(self.active.items()):
-            if active.expires_at_ms is not None and active.expires_at_ms <= command.effective_at_ms:
+    def expire_orders(self, timestamp_ms: int) -> None:
+        for identity, order in list(self.active.items()):
+            if order.expires_at_ms is not None and order.expires_at_ms <= timestamp_ms:
                 del self.active[identity]
-                self.record(active.expires_at_ms, identity, "expired")
+                self.record(order.expires_at_ms, identity, "expired")
+
+    def command(self, command: OrderCommand) -> None:  # noqa: C901
+        self.expire_orders(command.effective_at_ms)
         if self.depleted:
             return
         key = command.order_id
@@ -162,27 +166,28 @@ class OrderExecutionState:
             return
         self.record(command.effective_at_ms, key, command.action.value)
 
-    def reserved_margin(self) -> float:
+    def reserved_margin(self, except_oco_group: str | None = None) -> float:
         config = self.config
         if config is None or config.instrument is None or config.sizing is None:
             return 0.0
-        return sum(
-            config.instrument.notional(
-                max(
-                    0.0,
-                    order.quantity
-                    - (
-                        abs(self.position)
-                        if self.position * (1 if order.side == OrderSide.BUY else -1) < 0
-                        else 0.0
-                    ),
-                ),
-                order.price,
+        independent = 0.0
+        groups: dict[str, float] = {}
+        for order in self.active.values():
+            if order.reduce_only or (
+                except_oco_group is not None and order.oco_group == except_oco_group
+            ):
+                continue
+            direction = 1 if order.side == OrderSide.BUY else -1
+            closing = abs(self.position) if self.position * direction < 0 else 0.0
+            margin = (
+                config.instrument.notional(max(0.0, order.quantity - closing), order.price)
+                / config.sizing.leverage
             )
-            / config.sizing.leverage
-            for order in self.active.values()
-            if not order.reduce_only
-        )
+            if order.oco_group is None:
+                independent += margin
+            else:
+                groups[order.oco_group] = max(groups.get(order.oco_group, 0.0), margin)
+        return independent + sum(groups.values())
 
     def prepare_order(self, key: str, timestamp: int) -> bool:  # noqa: C901
         config = self.config
@@ -246,7 +251,7 @@ class OrderExecutionState:
         closing = abs(self.position) if self.position * direction < 0 else 0.0
         required = spec.notional(quantity, order.price) / config.sizing.leverage
         used = 0.0 if closing else spec.notional(self.position, mark) / config.sizing.leverage
-        if required > equity - used - self.reserved_margin():
+        if required > equity - used - self.reserved_margin(order.oco_group):
             self.record(timestamp, key, "insufficient_margin")
             if closing:
                 self.active[key] = replace(
@@ -350,10 +355,7 @@ def execute_minute(  # noqa: C901
         fills=[],
         events=[],
     )
-    for key, order in list(base.active.items()):
-        if order.expires_at_ms is not None and timestamp_ms >= order.expires_at_ms:
-            del base.active[key]
-            base.record(timestamp_ms, key, "expired")
+    base.expire_orders(timestamp_ms)
     opening, high, low, closing = prices
     if (
         not all(math.isfinite(p) and p > 0 for p in prices)
@@ -369,22 +371,29 @@ def execute_minute(  # noqa: C901
         base.fills = state.fills + base.fills
         base.events = state.events + base.events
         return base
-    if config.daily_schedule is not None and base.position and base.entry_timestamp_ms is not None:
-        if timestamp_ms >= config.daily_schedule.exit_timestamp(base.entry_timestamp_ms):
-            side = OrderSide.SELL if base.position > 0 else OrderSide.BUY
-            _fill(
-                base,
-                symbol,
-                timestamp_ms,
-                side,
-                abs(base.position),
-                opening + config.quote_offset(side),
-                config,
-                reason=ExitReason.SIGNAL,
-            )
-            for key in base.active:
-                base.record(timestamp_ms, key, "schedule_cancelled")
-            base.active.clear()
+    scheduled_exit = (
+        config.daily_schedule.exit_timestamp(base.entry_timestamp_ms)
+        if config.daily_schedule is not None and base.entry_timestamp_ms is not None
+        else None
+    )
+    if base.position and any(
+        deadline is not None and timestamp_ms >= deadline
+        for deadline in (base.strategy_exit_at_ms, scheduled_exit)
+    ):
+        side = OrderSide.SELL if base.position > 0 else OrderSide.BUY
+        _fill(
+            base,
+            symbol,
+            timestamp_ms,
+            side,
+            abs(base.position),
+            opening + config.quote_offset(side),
+            config,
+            reason=ExitReason.SIGNAL,
+        )
+        for key in base.active:
+            base.record(timestamp_ms, key, "schedule_cancelled")
+        base.active.clear()
     paths = [(opening, high, low, closing), (opening, low, high, closing)]
     outcomes = [
         _path(
@@ -442,7 +451,7 @@ def _path(
             levels = [
                 order.price - config.quote_offset(order.side)
                 for order in state.active.values()
-                if not order.market
+                if order.order_type != "market"
             ]
             if state.position:
                 side = OrderSide.SELL if state.position > 0 else OrderSide.BUY
@@ -481,10 +490,10 @@ def _at_price(  # noqa: C901
         order = state.active.get(key)
         if order is None:
             continue
-        quote = price + config.quote_offset(order.side)
-        touched = quote <= order.price if order.side == OrderSide.BUY else quote >= order.price
-        if not touched and not order.market:
+        offset = config.quote_offset(order.side)
+        if not order.matches(price, offset):
             continue
+        quote = price + offset
         del state.active[key]
         direction = 1 if order.side == OrderSide.BUY else -1
         quantity = order.quantity
@@ -542,6 +551,20 @@ def _at_price(  # noqa: C901
         if invalid:
             state.record(timestamp, key, "constraint_cancelled")
             continue
+        fill_price = quote * (1 + direction * config.slippage_bps / 10000)
+        if order.limit_price is not None:
+            fill_price = (
+                min(fill_price, order.price) if direction > 0 else max(fill_price, order.price)
+            )
+        rejection = None
+        if increasing and order.resolve_protection_at_fill:
+            protection = (order.protection or OrderProtection()).at_entry_fill(
+                fill_price, direction, config.instrument, config.stop_loss, config.take_profit
+            )
+            if isinstance(protection, str):
+                rejection = protection
+            else:
+                order = replace(order, protection=protection)
         if increasing and config.instrument is not None and config.sizing is not None:
             spec = config.instrument
             equity = (
@@ -549,20 +572,6 @@ def _at_price(  # noqa: C901
                 + state.cash
                 + state.position * price * spec.contract_multiplier
             )
-            fill_price = quote * (1 + direction * config.slippage_bps / 10000)
-            if not order.market:
-                fill_price = (
-                    min(fill_price, order.price) if direction > 0 else max(fill_price, order.price)
-                )
-            rejection = None
-            if order.resolve_protection_at_fill and order.protection is not None:
-                protection = order.protection.at_entry_fill(
-                    fill_price, direction, spec, config.stop_loss, config.take_profit
-                )
-                if isinstance(protection, str):
-                    rejection = protection
-                else:
-                    order = replace(order, protection=protection)
             required = spec.notional(new_position, fill_price) / config.sizing.leverage
             equity -= config.commission.fee(quantity, fill_price, spec.contract_multiplier)
             equity -= direction * quantity * (fill_price - price) * spec.contract_multiplier
@@ -572,23 +581,23 @@ def _at_price(  # noqa: C901
             )
             if rejection is None and invalid_stop:
                 rejection = "invalid_stop"
-            if rejection is None and required > equity - state.reserved_margin():
+            if rejection is None and required > equity - state.reserved_margin(order.oco_group):
                 rejection = "insufficient_margin"
-            if rejection is not None:
-                if state.position * direction < 0:
-                    _fill(
-                        state,
-                        symbol,
-                        timestamp,
-                        order.side,
-                        abs(state.position),
-                        quote,
-                        config,
-                        order_id=key,
-                        limit=None if order.market else order.price,
-                    )
-                state.record(timestamp, key, rejection)
-                continue
+        if rejection is not None:
+            if state.position * direction < 0:
+                _fill(
+                    state,
+                    symbol,
+                    timestamp,
+                    order.side,
+                    abs(state.position),
+                    quote,
+                    config,
+                    order_id=key,
+                    limit=order.limit_price,
+                )
+            state.record(timestamp, key, rejection)
+            continue
         fill = _fill(
             state,
             symbol,
@@ -598,10 +607,14 @@ def _at_price(  # noqa: C901
             quote,
             config,
             order_id=key,
-            limit=None if order.market else order.price,
+            limit=order.limit_price,
         )
         if increasing:
             state.entries_today += 1
+            if order.strategy_exit_at_ms is not None and (
+                config.take_profit is None or config.take_profit.mode == "strategy"
+            ):
+                state.strategy_exit_at_ms = order.strategy_exit_at_ms
         if config.instrument is not None and increasing:
             stop = order.protection.stop_price if order.protection else state.stop_price
             fill_price = fill.price
@@ -769,6 +782,7 @@ def _fill(
         state.record(timestamp, order_id, "filled")
         state.events[-1].update(fill_price=fill.price, quantity=fill.quantity)
     if before * state.position <= 0:
+        state.strategy_exit_at_ms = None
         state.stop_price = None
         state.targets.clear()
         state.relative_stop = None

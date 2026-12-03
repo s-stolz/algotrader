@@ -41,18 +41,21 @@ def prepare_order_inputs(  # noqa: C901
     featured = build_feature_frame(
         bars=normalized, strategy=strategy, timeframe=request.timeframe, feature_bars=feature_bars
     )
+    closes = pd.Series(close_timestamps(featured, request.timeframe), index=featured.index)
+    decision_start = request.start_ms
+    if strategy.order_model.evaluate_at_run_start:
+        at_start = featured.loc[closes == request.start_ms, "timestamp_ms"]
+        if not at_start.empty:
+            decision_start = int(at_start.iloc[0])
+    completed = featured.loc[closes <= request.end_ms]
+    if completed.empty:
+        raise ValueError("No completed strategy candles remain after warmup")
     featured = trim_bars_for_execution(
-        bars=featured,
+        bars=completed,
         required_features=strategy.feature_specs,
-        start_ms=request.start_ms,
+        start_ms=decision_start,
         end_ms=request.end_ms,
     )
-    featured = featured.loc[
-        pd.Series(close_timestamps(featured, request.timeframe), index=featured.index)
-        <= request.end_ms
-    ].reset_index(drop=True)
-    if featured.empty:
-        raise ValueError("No completed strategy candles remain after warmup")
     minutes = minute_bars(request, execution_bars)
     minutes = minutes.loc[minutes.timestamp_ms >= int(featured.timestamp_ms.iloc[0])].reset_index(
         drop=True

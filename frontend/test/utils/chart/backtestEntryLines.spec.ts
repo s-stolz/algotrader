@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildBacktestEntryLines,
   buildOpenPositionEntryLines,
-  buildBacktestLimitLines,
+  buildPendingEntryLines,
 } from '@/utils/chart/backtestEntryLines';
 import type {
   BacktestClosedTrade,
@@ -21,7 +21,30 @@ const event = (
   order_id = 'buy',
 ) => ({ outcome, timestamp_ms, limit_price, order_id, order_type: 'limit' });
 
-describe('entry and pending limit lines', () => {
+describe('entry and pending order lines', () => {
+  it('draws a stop-market trigger until its sibling fills', () => {
+    const trigger = {
+      order_type: 'stop_market',
+      trigger_price: 101,
+      order_id: 'buy',
+      outcome: 'submit',
+      timestamp_ms: 60000,
+    };
+    expect(
+      buildPendingEntryLines(
+        [trigger, event('oco_cancelled', 180000)],
+        range,
+        360000,
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        price: 101,
+        startTime: 60,
+        endTime: 180,
+        dashed: true,
+      }),
+    ]);
+  });
   it.each(['long', 'short'] as const)(
     'draws %s entry at actual fill price until close',
     (trade_direction) => {
@@ -65,7 +88,7 @@ describe('entry and pending limit lines', () => {
     'rejected',
   ])('ends pending price at %s', (outcome) => {
     expect(
-      buildBacktestLimitLines(
+      buildPendingEntryLines(
         [event('submit', 120000, 98), event(outcome, 240000)],
         range,
         360000,
@@ -80,7 +103,7 @@ describe('entry and pending limit lines', () => {
     ]);
   });
   it('splits price updates, keeps independent orders, and ignores no-op events', () => {
-    const lines = buildBacktestLimitLines(
+    const lines = buildPendingEntryLines(
       [
         event('submit', 60000, 98),
         event('submit', 60000, 110, 'sell'),
@@ -106,12 +129,12 @@ describe('entry and pending limit lines', () => {
       { ...event('update', 120000, 100), order_type: 'market' },
       { ...event('submit', 180000, 101, 'other'), order_type: undefined },
     ];
-    expect(buildBacktestLimitLines(events, range, 360000)).toEqual([
+    expect(buildPendingEntryLines(events, range, 360000)).toEqual([
       expect.objectContaining({ startTime: 60, endTime: 120, price: 98 }),
     ]);
   });
   it('clips to loaded history and keeps same-candle lifetimes', () => {
-    const lines = buildBacktestLimitLines(
+    const lines = buildPendingEntryLines(
       [
         event('submit', 0, 98),
         event('filled', 90000),
@@ -128,9 +151,9 @@ describe('entry and pending limit lines', () => {
     );
   });
   it('does not infer prices for legacy or malformed order history', () => {
-    expect(buildBacktestLimitLines(undefined, range, 360000)).toEqual([]);
+    expect(buildPendingEntryLines(undefined, range, 360000)).toEqual([]);
     expect(
-      buildBacktestLimitLines(
+      buildPendingEntryLines(
         [
           null,
           event('submit', 60000),

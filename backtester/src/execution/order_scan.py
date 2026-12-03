@@ -90,6 +90,7 @@ def scan_orders(  # noqa: C901
         if config.gap_policy == GapPolicy.ERROR:
             raise ValueError(f"Missing minute execution data at {previous_end}")
         state.record(previous_end, "", "execution_gap")
+    state.expire_orders(end_ms)
     for key in state.active:
         state.record(end_ms, key, "run_end_expired")
     for command in [] if state.depleted else ordered[cursor:]:

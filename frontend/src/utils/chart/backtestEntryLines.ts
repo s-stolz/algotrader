@@ -7,7 +7,7 @@ import { isFiniteNumber, isRecord } from '@/types/transportValues';
 import { anchorTimestamp, type LoadedCandleRange } from './backtestOverlay';
 import type { ChartProtectiveLineSegment } from './protectiveLinesPrimitive';
 
-interface PendingLimit {
+interface PendingEntry {
   id: string;
   startMs: number;
   price: number;
@@ -120,13 +120,13 @@ export function buildOpenPositionEntryLines(
       );
 }
 
-export function buildBacktestLimitLines(
+export function buildPendingEntryLines(
   events: unknown,
   range: LoadedCandleRange,
   runEndMs: number,
 ): ChartProtectiveLineSegment[] {
   if (!Array.isArray(events)) return [];
-  const active = new Map<string, PendingLimit>();
+  const active = new Map<string, PendingEntry>();
   const segments: ChartProtectiveLineSegment[] = [];
   function close(orderId: string, timestamp: number) {
     const order = active.get(orderId);
@@ -146,16 +146,15 @@ export function buildBacktestLimitLines(
       continue;
     if (event.outcome === 'submit' || event.outcome === 'update') {
       close(event.order_id, event.timestamp_ms);
-      if (
-        event.order_type !== 'limit' ||
-        !isFiniteNumber(event.limit_price) ||
-        event.limit_price <= 0
-      )
+      if (event.order_type !== 'limit' && event.order_type !== 'stop_market')
         continue;
+      const price =
+        event.order_type === 'limit' ? event.limit_price : event.trigger_price;
+      if (!isFiniteNumber(price) || price <= 0) continue;
       active.set(event.order_id, {
-        id: `${event.order_id}:limit:${index}`,
+        id: `${event.order_id}:${event.order_type}:${index}`,
         startMs: event.timestamp_ms,
-        price: event.limit_price,
+        price,
       });
     } else if (terminalOutcomes.has(event.outcome)) {
       close(event.order_id, event.timestamp_ms);

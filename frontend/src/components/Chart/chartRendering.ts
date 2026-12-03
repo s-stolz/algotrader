@@ -2,7 +2,7 @@ import { createCandleCountdown } from './candleCountdown';
 import {
   buildBacktestEntryLines,
   buildOpenPositionEntryLines,
-  buildBacktestLimitLines,
+  buildPendingEntryLines,
 } from '@/utils/chart/backtestEntryLines';
 import { nextTick, shallowReactive } from 'vue';
 import { whenChartFontReady } from '@/utils/chart/chartFonts';
@@ -355,7 +355,7 @@ export function createChartRendering({
       buildBacktestTradeMarkers(trades, range, getMinMove()),
     );
     infrastructure.setCandlestickProtectiveLines([
-      ...buildBacktestLimitLines(
+      ...buildPendingEntryLines(
         backtestOverlayStore.selectedRun.diagnostics?.order_events,
         range,
         backtestOverlayStore.selectedRun.request.end_ms,

@@ -69,8 +69,8 @@ exposure-increasing fills and always permits reductions and exits.
 
 Use [SMA crossover](src/strategies/examples/sma_crossover.py) for basic position
 rules, [MACD/EMA](src/strategies/examples/macd_ema.py) for independent long and
-short rules, and [limit reversion](src/strategies/examples/limit_reversion.py)
-for persistent orders. The [order guide](ORDERS.md) explains how M1 fills relate
+short rules, and [opening range breakout](src/strategies/examples/opening_range_breakout.py)
+for persistent stop-market orders. The [order guide](ORDERS.md) explains how M1 fills relate
 to strategy candle closes.
 
 ## Setup-owned sizing and protective settings

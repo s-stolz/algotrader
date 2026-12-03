@@ -21,8 +21,8 @@ from domain.types import (
     ExecutionConfig,
     StrategyConfig,
 )
-from strategies.examples.limit_reversion import build_limit_reversion
 from tests.app.test_equity_replay import _Repository
+from tests.strategies.oco_limit_fixture import build_oco_limits
 
 
 def candles(timestamps, lows=None):
@@ -46,11 +46,11 @@ class OrderBacktestTests(unittest.TestCase):
             timeframe="M10",
             start_ms=0,
             end_ms=1_800_000,
-            strategy=StrategyConfig("limit_reversion", strategy_version=1),
+            strategy=StrategyConfig("oco_limits_fixture", strategy_version=1),
             initial_capital=10_000,
             execution=ExecutionConfig(execution_mode="orders", candle_quote="bid"),
         )
-        self.strategy = build_limit_reversion(quantity=2)
+        self.strategy = build_oco_limits(quantity=2)
         self.bars = candles([0, 600_000, 1_200_000])
         self.minutes = candles(list(range(0, 1_800_000, 60_000)))
         self.minutes.loc[11, "low"] = 98.5
@@ -225,7 +225,7 @@ class OrderPathParityTests(unittest.TestCase):
                 timeframe="M5",
                 start_ms=0,
                 end_ms=7_200_000,
-                strategy=StrategyConfig("limit_reversion", strategy_version=1),
+                strategy=StrategyConfig("oco_limits_fixture", strategy_version=1),
                 execution=ExecutionConfig(
                     execution_mode="orders",
                     candle_quote="mid",
@@ -240,7 +240,7 @@ class OrderPathParityTests(unittest.TestCase):
                     request=replace(request, engine=engine),
                     bars=strategy_bars,
                     execution_bars=minutes,
-                    strategy=build_limit_reversion(),
+                    strategy=build_oco_limits(),
                 )
                 for engine in BacktestEngine
             ]

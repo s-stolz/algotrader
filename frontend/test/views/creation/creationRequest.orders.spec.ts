@@ -7,9 +7,9 @@ import {
 
 const strategy = {
   execution_mode: 'orders' as const,
-  strategy_id: 'limit_reversion',
+  strategy_id: 'opening_range_breakout',
   strategy_version: 1,
-  display_name: 'Limit reversion',
+  display_name: 'Opening Range Breakout',
   parameters: [],
 };
 function draft() {

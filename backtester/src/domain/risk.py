@@ -92,7 +92,7 @@ class ProtectionSetting:
             positive("protection value", self.value)
 
     def level(
-        self, entry: float, direction: int, instrument: InstrumentSpec, *, stop: bool
+        self, entry: float, direction: int, instrument: InstrumentSpec | None, *, stop: bool
     ) -> float | None:
         if self.mode in ("none", "strategy"):
             return None
@@ -101,6 +101,8 @@ class ProtectionSetting:
         if self.mode == "percent":
             distance *= entry / 100
         elif self.mode == "ticks":
+            if instrument is None:
+                raise ValueError("Tick protection requires instrument specifications")
             distance *= instrument.min_move
         return entry + direction * (-distance if stop else distance)
 

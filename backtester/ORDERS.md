@@ -2,8 +2,16 @@
 
 Set `execution.execution_mode` to `orders` and explicitly set `candle_quote` to
 `bid`, `ask`, or `mid`. Supply an `OrderStrategyModel` on the strategy definition.
-The registered `limit_reversion` version 1 example places two-sided OCO limits
-and takes profit in two equal portions. Existing strategies retain target-based,
+The `opening_range_breakout` example arms two stop-market orders one Market tick
+outside the completed 09:30–10:00 New York range. The first fill cancels the other
+entry. A missing formation candle or an open position at range completion skips
+that session. Range times, timezone, and the 16:00 cutoff are configurable.
+Choose a strategy timeframe whose candles align with both range boundaries.
+M1, M5, M15, and M30 all align with the default range.
+Pending entries expire at the cutoff. The Strategy-provided stop uses the
+opposite edge. Strategy-provided take profit closes at the first executable
+open at or after the cutoff, even after an overnight gap. A Setup percentage
+target replaces the timed exit and uses the actual fill as its reference. Existing strategies retain target-based,
 next-open execution unless order mode is selected.
 
 ## Two clocks
@@ -17,7 +25,8 @@ alone cannot establish a candle's aggregation interval. No coarse fallback occur
 Commands carry the **close boundary**, not the strategy candle's opening timestamp.
 A decision at 10:10 first affects the minute opening at 10:10. Execution of the
 preceding minute happens before that decision. Monthly closes use calendar months.
-Warmup supplies indicators but emits no orders. Unfinished strategy candles do not
+The breakout can use a formation candle closing exactly at the Run start.
+Earlier warmup candles supply indicators. Unfinished strategy candles do not
 produce commands. Array builders must use causal calculations, just as existing
 vectorized strategies must; sequential builders only receive the previous and
 current completed feature snapshots.
@@ -32,7 +41,7 @@ there is no scan of every historical order for every minute.
 
 ## Order lifecycle
 
-- `submit`: provide a new run-unique ID and a complete `LimitOrder`.
+- `submit`: provide a new run-unique ID and a `LimitOrder` or `StopMarketOrder`.
 - `update`: provide a complete replacement with the same active ID. Submission
   priority is retained. Missing/filled/cancelled/expired IDs produce an
   `inactive_noop` diagnostic; updates never recreate orders.
@@ -84,6 +93,9 @@ price minus spread; for mid candles the offsets are half the spread. The quote
 convention is an explicit run assumption because the storage contract does not
 identify it. Buy limits match ask; sells match bid. Touches qualify, favorable
 opening gaps improve price, and adverse `slippage_bps` is bounded by a limit price.
+Buy stop-market entries trigger when the ask reaches or exceeds the trigger; sell
+stop-market entries trigger when the bid reaches or falls below it. A gap through
+the trigger fills at the executable open, with adverse slippage.
 Market-like stop/scheduled exits can slip beyond their trigger. Commission is charged per fill, either in basis points on notional or as half the round-turn rate times quantity in lots.
 
 `intrabar_execution_policy` is `conservative`, `optimistic`, or `error`. The legacy
@@ -124,7 +136,8 @@ settings when copied into a new draft.
 New Runs apply the [shared sizing and margin contract](../docs/contracts/backtests.md#sizing-and-costs)
 to exposure-increasing orders at submission. Partial reductions keep their requested
 quantity. A replacement releases the previous reservation before sizing the new
-order; cancelling or expiring an order releases its reservation. Shared protection
+order; cancelling or expiring an order releases its reservation. An OCO group
+reserves the largest margin required by any single sibling. Shared protection
 is authoritative on its selected side even if a strategy submits a protection
 update. Strategy-owned initial stops are resolved at submission for sizing.
 Depletion participates in both candidate OHLC paths and their closing-equity score.
