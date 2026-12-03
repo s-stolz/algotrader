@@ -32,7 +32,7 @@ class SizedTargetTests(unittest.TestCase):
             start_ms=0,
             end_ms=len(prices) * 60000,
             initial_capital=10000,
-            strategy=StrategyConfig("sma_crossover", {"fast_window": 1, "slow_window": 2}, 1),
+            strategy=StrategyConfig("sma_crossover", {"fast_window": 1, "slow_window": 2}, 2),
             execution=ExecutionConfig(
                 sizing=SizingPolicy("risk", 100, 10), stop_loss=ProtectionSetting("distance", 10)
             ),

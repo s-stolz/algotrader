@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 import pandas as pd
@@ -55,7 +56,7 @@ class TestVectorizedBacktestIntegration(unittest.TestCase):
     def test_fixture_bars_produce_deterministic_result(self) -> None:
         bars = self._build_bars()
         request = self._build_request()
-        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3, quantity=1.0)
+        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3)
 
         result = run_backtest(request=request, bars=bars, strategy=strategy)
 
@@ -109,7 +110,7 @@ class TestVectorizedBacktestIntegration(unittest.TestCase):
             end_ms=1_700_000_540_000,
             strategy=StrategyConfig(
                 strategy_id="sma_crossover",
-                parameters={"fast_window": 2, "slow_window": 3, "quantity": 1.0},
+                parameters={"fast_window": 2, "slow_window": 3},
             ),
             execution=ExecutionConfig(),
             initial_capital=10_000.0,
@@ -147,7 +148,7 @@ class TestVectorizedBacktestIntegration(unittest.TestCase):
             end_ms=1_700_000_540_000,
             strategy=StrategyConfig(
                 strategy_id="sma_crossover",
-                parameters={"fast_window": 2, "slow_window": 3, "quantity": 1.0},
+                parameters={"fast_window": 2, "slow_window": 3},
             ),
             execution=ExecutionConfig(),
             initial_capital=10_000.0,
@@ -162,7 +163,7 @@ class TestVectorizedBacktestIntegration(unittest.TestCase):
     def test_vectorized_engine_does_not_use_row_iterators(self) -> None:
         bars = self._build_bars()
         request = self._build_request()
-        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3, quantity=1.0)
+        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3)
 
         with patch.object(pd.DataFrame, "iterrows", side_effect=AssertionError("iterrows called")):
             with patch.object(
@@ -176,15 +177,11 @@ class TestVectorizedBacktestIntegration(unittest.TestCase):
         self.assertEqual(len(result.fills), 2)
 
     def test_vectorized_bracket_engine_does_not_call_sequential_strategy_callbacks(self) -> None:
+        from tests.engines.test_parity import _build_price_action_strategy
+
         bars = self._build_bars()
-        request = self._build_request()
-        strategy = build_sma_crossover_strategy(
-            fast_window=2,
-            slow_window=3,
-            quantity=1.0,
-            stop_loss_pct=5.0,
-            take_profit_pct=5.0,
-        )
+        strategy = _build_price_action_strategy(stop_loss_pct=5.0, take_profit_pct=5.0)
+        request = replace(self._build_request(), strategy=StrategyConfig(strategy.strategy_id))
 
         with patch.object(
             BarStrategyModel,
@@ -207,7 +204,7 @@ class TestVectorizedBacktestIntegration(unittest.TestCase):
 
     def test_non_zero_costs_reduce_post_cost_result(self) -> None:
         bars = self._build_bars()
-        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3, quantity=1.0)
+        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3)
 
         zero_cost = run_backtest(
             request=self._build_request(execution=ExecutionConfig()),
@@ -235,7 +232,7 @@ class TestVectorizedBacktestIntegration(unittest.TestCase):
     def test_allow_partial_fills_is_rejected_in_m3_vectorized_baseline(self) -> None:
         bars = self._build_bars()
         request = self._build_request(execution=ExecutionConfig(allow_partial_fills=True))
-        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3, quantity=1.0)
+        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3)
 
         with self.assertRaises(ValueError):
             run_backtest(request=request, bars=bars, strategy=strategy)
@@ -243,7 +240,7 @@ class TestVectorizedBacktestIntegration(unittest.TestCase):
     def test_price_source_close_is_rejected_in_m3_vectorized_baseline(self) -> None:
         bars = self._build_bars()
         request = self._build_request(execution=ExecutionConfig(price_source=PriceSource.CLOSE))
-        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3, quantity=1.0)
+        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3)
 
         with self.assertRaises(ValueError):
             run_backtest(request=request, bars=bars, strategy=strategy)
@@ -259,7 +256,7 @@ class TestVectorizedBacktestIntegration(unittest.TestCase):
             execution=ExecutionConfig(),
             initial_capital=10_000.0,
         )
-        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3, quantity=1.0)
+        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3)
 
         with self.assertRaises(ValueError):
             run_backtest(request=request, bars=bars, strategy=strategy)

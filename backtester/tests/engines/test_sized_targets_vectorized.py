@@ -19,6 +19,7 @@ from engines.sized_targets_vectorized import run_sized_targets
 from execution.orders import execute_minute
 from execution.target_arrays import TargetExecutionArrays
 from strategies.examples.sma_crossover import build_sma_crossover_strategy
+from tests.engines.test_parity import _build_price_action_strategy
 
 
 def run_arrays(request, strategy, decisions):
@@ -44,7 +45,7 @@ class SizedTargetArrayTests(unittest.TestCase):
             start_ms=0,
             end_ms=600000,
             initial_capital=1000,
-            strategy=StrategyConfig("sma_crossover", {}, 1),
+            strategy=StrategyConfig("sma_crossover", {}, 2),
             instrument=InstrumentSpec(1, "USD", 2, 0.1, 0.1, 0.01),
             execution=ExecutionConfig(**execution),
         )
@@ -54,7 +55,7 @@ class SizedTargetArrayTests(unittest.TestCase):
             (i * 60000, *bar, signal, (i + 1) * 60000, target)
             for i, (bar, signal, target) in enumerate(zip(prices, signals, targets))
         ]
-        strategy = build_sma_crossover_strategy(stop_loss_pct=5, take_profit_pct=10)
+        strategy = _build_price_action_strategy(stop_loss_pct=5, take_profit_pct=10)
         vector = run_arrays(request, strategy, iter(decisions))
         event = run_events(request, strategy, (row + (None,) for row in decisions))
         self.assertEqual(vector.fills, event.fills)

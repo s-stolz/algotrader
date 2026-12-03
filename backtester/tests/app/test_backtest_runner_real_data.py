@@ -35,7 +35,7 @@ class TestRealDataBacktestRunner(unittest.TestCase):
             end_ms=end_ms,
             strategy=StrategyConfig(
                 strategy_id="sma_crossover",
-                parameters={"fast_window": 2, "slow_window": 3, "quantity": 1.0},
+                parameters={"fast_window": 2, "slow_window": 3},
             ),
             execution=ExecutionConfig(),
             initial_capital=10_000.0,
@@ -112,7 +112,7 @@ class TestRealDataBacktestRunner(unittest.TestCase):
 
     def test_real_data_path_expands_warmup_and_is_deterministic(self) -> None:
         request = self._build_request()
-        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3, quantity=1.0)
+        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3)
         adapter = _FakeHistoricalAdapter(self._build_raw_bars())
 
         result_one = run_backtest_with_market_data(
@@ -188,9 +188,7 @@ class TestRealDataBacktestRunner(unittest.TestCase):
             exchange="IC Trading",
             start_ms=start_ms,
             end_ms=start_ms + 30 * minute,
-            strategy=StrategyConfig(
-                "sma_crossover", {"fast_window": 50, "slow_window": 200, "quantity": 1.0}
-            ),
+            strategy=StrategyConfig("sma_crossover", {"fast_window": 50, "slow_window": 200}),
         )
         cases = (
             ("older history available", -210, 0, 0),
@@ -266,7 +264,7 @@ class TestRealDataBacktestRunner(unittest.TestCase):
             execution=request.execution,
             initial_capital=request.initial_capital,
         )
-        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3, quantity=1.0)
+        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3)
         adapter = _FakeHistoricalAdapter(self._build_raw_bars())
 
         with self.assertRaises(ValueError):

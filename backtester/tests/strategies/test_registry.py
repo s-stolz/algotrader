@@ -39,8 +39,8 @@ class TestStrategyRegistry(unittest.TestCase):
                 "from strategies.base import StrategyDefinition\n"
                 "from strategies.examples.sma_crossover import build_sma_crossover_strategy\n"
                 "@register_strategy('local_discovery_fixture', 1)\n"
-                "def build(*, quantity: float = 2.0) -> StrategyDefinition:\n"
-                "    result = build_sma_crossover_strategy(quantity=quantity)\n"
+                "def build(*, slow_window: int = 20) -> StrategyDefinition:\n"
+                "    result = build_sma_crossover_strategy(slow_window=slow_window)\n"
                 "    result.strategy_id = 'local_discovery_fixture'\n"
                 "    return result\n",
                 encoding="utf-8",
@@ -64,9 +64,9 @@ class TestStrategyRegistry(unittest.TestCase):
                     )
                     self.assertEqual(local["strategy_version"], 1)
                     resolved = resolve_strategy(
-                        StrategyConfig("local_discovery_fixture", {"quantity": 3.0}, 1)
+                        StrategyConfig("local_discovery_fixture", {"slow_window": 30}, 1)
                     )
-                    self.assertEqual(resolved.require_v1_parity_model().target_quantity, 3.0)
+                    self.assertEqual(resolved.metadata["warmup_bars"], 30)
                     self.assertNotIn("strategies.custom.tests", sys.modules)
             finally:
                 sys.modules.pop(module_name, None)
@@ -180,24 +180,11 @@ class TestStrategyRegistry(unittest.TestCase):
 
         self.assertNotIn("unsupported", registry._REGISTRY)
 
-    def test_builtin_numeric_limits_match_execution_contract(self) -> None:
-        catalog = next(
-            item for item in strategy_catalog() if item["strategy_id"] == "sma_crossover"
-        )
-        fields = cast(list[dict[str, object]], catalog["parameters"])
-        quantity = next(field for field in fields if field["name"] == "quantity")
-        stop = next(field for field in fields if field["name"] == "stop_loss_pct")
-        self.assertTrue(quantity["exclusive_minimum"])
-        self.assertTrue(stop["exclusive_maximum"])
-        for parameters in ({"quantity": 0}, {"stop_loss_pct": 0}, {"stop_loss_pct": 100}):
-            with self.subTest(parameters=parameters), self.assertRaises(ValueError):
-                validate_parameters(StrategyConfig("sma_crossover", parameters, 1))
-
     def test_resolves_sma_crossover_from_request_parameters(self) -> None:
         strategy = resolve_strategy(
             StrategyConfig(
                 strategy_id="sma_crossover",
-                parameters={"fast_window": 2, "slow_window": 3, "quantity": 2.5},
+                parameters={"fast_window": 2, "slow_window": 3},
             )
         )
 
@@ -224,42 +211,6 @@ class TestStrategyRegistry(unittest.TestCase):
         self.assertTrue(strategy.is_v1_parity_compatible)
         self.assertEqual(strategy.require_v1_parity_model().protective_exit, ProtectiveExitSpec())
 
-    def test_resolves_sma_crossover_stop_loss_parameter(self) -> None:
-        strategy = resolve_strategy(
-            StrategyConfig(
-                strategy_id="sma_crossover",
-                parameters={
-                    "fast_window": 2,
-                    "slow_window": 3,
-                    "quantity": 2.5,
-                    "stop_loss_pct": 4.0,
-                },
-            )
-        )
-
-        self.assertEqual(
-            strategy.require_v1_parity_model().protective_exit,
-            ProtectiveExitSpec(stop_loss_pct=4.0),
-        )
-
-    def test_resolves_sma_crossover_take_profit_parameter(self) -> None:
-        strategy = resolve_strategy(
-            StrategyConfig(
-                strategy_id="sma_crossover",
-                parameters={
-                    "fast_window": 2,
-                    "slow_window": 3,
-                    "quantity": 2.5,
-                    "take_profit_pct": 8.0,
-                },
-            )
-        )
-
-        self.assertEqual(
-            strategy.require_v1_parity_model().protective_exit,
-            ProtectiveExitSpec(take_profit_pct=8.0),
-        )
-
     def test_unknown_strategy_id_fails_clearly(self) -> None:
         with self.assertRaisesRegex(ValueError, "Unknown strategy_id 'not_registered'"):
             resolve_strategy(StrategyConfig(strategy_id="not_registered"))
@@ -269,7 +220,7 @@ class TestStrategyRegistry(unittest.TestCase):
             resolve_strategy(
                 StrategyConfig(
                     strategy_id="sma_crossover",
-                    parameters={"fast_window": 2, "slow_window": 3, "quantity": 1.0, "extra": 5},
+                    parameters={"fast_window": 2, "slow_window": 3, "extra": 5},
                 )
             )
 

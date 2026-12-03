@@ -1018,8 +1018,8 @@ def _request() -> BacktestRequest:
         end_ms=start_ms + (9 * 60_000),
         strategy=StrategyConfig(
             strategy_id="sma_crossover",
-            parameters={"fast_window": 2, "slow_window": 3, "quantity": 1.0},
-            strategy_version=1,
+            parameters={"fast_window": 2, "slow_window": 3},
+            strategy_version=2,
         ),
         execution=ExecutionConfig(),
         initial_capital=10_000.0,

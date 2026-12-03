@@ -169,7 +169,7 @@ class TestBacktestRunService(unittest.TestCase):
                     strategy=StrategyConfig(
                         strategy_id="sma_crossover",
                         parameters={"fast_window": 20, "slow_window": 5},
-                        strategy_version=1,
+                        strategy_version=2,
                     ),
                 ),
                 "Fast window must be smaller",
@@ -180,7 +180,7 @@ class TestBacktestRunService(unittest.TestCase):
                     strategy=StrategyConfig(
                         strategy_id="sma_crossover",
                         parameters={"fast_window": 1.5, "slow_window": 20},
-                        strategy_version=1,
+                        strategy_version=2,
                     ),
                 ),
                 "fast_window must be int",
@@ -307,9 +307,8 @@ def _valid_request() -> BacktestRequest:
             parameters={
                 "fast_window": 5,
                 "slow_window": 20,
-                "quantity": 1_000.0,
             },
-            strategy_version=1,
+            strategy_version=2,
         ),
         execution=ExecutionConfig(),
         initial_capital=25_000.0,

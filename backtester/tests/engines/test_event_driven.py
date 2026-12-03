@@ -68,7 +68,7 @@ class TestEventDrivenBacktestIntegration(unittest.TestCase):
                 strategy
                 or StrategyConfig(
                     strategy_id="sma_crossover",
-                    parameters={"fast_window": 2, "slow_window": 3, "quantity": 1.0},
+                    parameters={"fast_window": 2, "slow_window": 3},
                 )
             ),
             execution=execution or ExecutionConfig(),
@@ -674,7 +674,7 @@ class TestEventDrivenBacktestIntegration(unittest.TestCase):
             end_ms=start_ms + (5 * minute),
             strategy=StrategyConfig(
                 strategy_id="sma_crossover",
-                parameters={"fast_window": 2, "slow_window": 3, "quantity": 1.0},
+                parameters={"fast_window": 2, "slow_window": 3},
             ),
             execution=ExecutionConfig(),
             initial_capital=10_000.0,
@@ -696,7 +696,7 @@ class TestEventDrivenBacktestIntegration(unittest.TestCase):
             end_ms=1_700_000_540_000,
             strategy=StrategyConfig(
                 strategy_id="sma_crossover",
-                parameters={"fast_window": 2, "slow_window": 3, "quantity": 1.0},
+                parameters={"fast_window": 2, "slow_window": 3},
             ),
             execution=ExecutionConfig(),
             initial_capital=10_000.0,
@@ -714,7 +714,7 @@ class TestEventDrivenBacktestIntegration(unittest.TestCase):
             end_ms=1_700_000_540_000,
             strategy=StrategyConfig(
                 strategy_id="sma_crossover",
-                parameters={"fast_window": 2, "slow_window": 3, "quantity": 1.0},
+                parameters={"fast_window": 2, "slow_window": 3},
             ),
             execution=ExecutionConfig(),
             initial_capital=10_000.0,

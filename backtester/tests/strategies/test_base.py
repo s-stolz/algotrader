@@ -219,7 +219,7 @@ class TestStrategyDefinition(unittest.TestCase):
     def test_sma_crossover_uses_declarative_bar_model_and_defaults_to_long_and_short(
         self,
     ) -> None:
-        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3, quantity=2.5)
+        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3)
 
         self.assertTrue(strategy.is_v1_parity_compatible)
         self.assertEqual(strategy.feature_specs, ("sma_fast", "sma_slow"))
@@ -274,11 +274,11 @@ class TestStrategyDefinition(unittest.TestCase):
         self.assertEqual(targets.timestamp_ms, [1, 2, 3, 4, 5])
         self.assertEqual(
             targets.target_quantity_by_symbol["AAPL"],
-            [0.0, 0.0, 2.5, 2.5, -2.5],
+            [0.0, 0.0, 1.0, 1.0, -1.0],
         )
 
     def test_sma_crossover_maps_targets_by_allowed_direction(self) -> None:
-        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3, quantity=2.5)
+        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3)
         features = FeatureMatrix(
             timestamp_ms=[1, 2, 3, 4, 5],
             features_by_symbol={
@@ -292,15 +292,15 @@ class TestStrategyDefinition(unittest.TestCase):
         cases = (
             (
                 AllowedDirections.LONG_ONLY,
-                [0.0, 0.0, 2.5, 2.5, 0.0],
+                [0.0, 0.0, 1.0, 1.0, 0.0],
             ),
             (
                 AllowedDirections.SHORT_ONLY,
-                [0.0, 0.0, 0.0, 0.0, -2.5],
+                [0.0, 0.0, 0.0, 0.0, -1.0],
             ),
             (
                 AllowedDirections.LONG_AND_SHORT,
-                [0.0, 0.0, 2.5, 2.5, -2.5],
+                [0.0, 0.0, 1.0, 1.0, -1.0],
             ),
         )
 
@@ -315,28 +315,6 @@ class TestStrategyDefinition(unittest.TestCase):
                     targets.target_quantity_by_symbol["AAPL"],
                     expected_targets,
                 )
-
-    def test_sma_crossover_accepts_optional_stop_loss_pct(self) -> None:
-        strategy = build_sma_crossover_strategy(
-            fast_window=2,
-            slow_window=3,
-            quantity=2.5,
-            stop_loss_pct=4.0,
-        )
-
-        bar_model = strategy.require_v1_parity_model()
-        self.assertEqual(bar_model.protective_exit, ProtectiveExitSpec(stop_loss_pct=4.0))
-
-    def test_sma_crossover_accepts_optional_take_profit_pct(self) -> None:
-        strategy = build_sma_crossover_strategy(
-            fast_window=2,
-            slow_window=3,
-            quantity=2.5,
-            take_profit_pct=8.0,
-        )
-
-        bar_model = strategy.require_v1_parity_model()
-        self.assertEqual(bar_model.protective_exit, ProtectiveExitSpec(take_profit_pct=8.0))
 
     def test_feature_frame_uses_typed_indicator_requirements(self) -> None:
         bars = pd.DataFrame(

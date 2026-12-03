@@ -25,7 +25,7 @@ class TestEventDrivenFeatureStream(unittest.TestCase):
         )
 
     def test_sma_features_are_hidden_until_all_requirements_complete_warmup(self) -> None:
-        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3, quantity=1.0)
+        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3)
         stream = EventDrivenFeatureStream(strategy=strategy, symbol="AAPL", timeframe="1m")
 
         first = stream.update(self._bar(1_000, 1.0))
@@ -42,7 +42,7 @@ class TestEventDrivenFeatureStream(unittest.TestCase):
         self.assertAlmostEqual(third.features["sma_slow"], 2.0)
 
     def test_sma_snapshots_are_sequential_and_do_not_include_future_bars(self) -> None:
-        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3, quantity=1.0)
+        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3)
         stream = EventDrivenFeatureStream(strategy=strategy, symbol="AAPL", timeframe="1m")
 
         stream.update(self._bar(1_000, 1.0))
@@ -101,7 +101,7 @@ class TestEventDrivenFeatureStream(unittest.TestCase):
                 np.testing.assert_allclose(values, expected, rtol=1e-9, atol=1e-9, equal_nan=True)
 
     def test_non_finite_indicator_values_prevent_feature_snapshot(self) -> None:
-        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3, quantity=1.0)
+        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3)
         stream = EventDrivenFeatureStream(strategy=strategy, symbol="AAPL", timeframe="1m")
 
         snapshots = [

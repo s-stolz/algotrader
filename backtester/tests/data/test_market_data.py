@@ -83,7 +83,7 @@ class TestMarketDataPipeline(unittest.TestCase):
             execution=ExecutionConfig(),
             initial_capital=10_000.0,
         )
-        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3, quantity=1.0)
+        strategy = build_sma_crossover_strategy(fast_window=2, slow_window=3)
 
         raw_bars = pd.DataFrame(
             {

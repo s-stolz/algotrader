@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import math
 from typing import Annotated, Mapping
 
 from strategies.base import (
     BarStrategyModel,
     IndicatorFeatureRequirement,
-    ProtectiveExitSpec,
     StrategyDefinition,
 )
 from strategies.conditions import ConditionRule
@@ -28,7 +26,8 @@ def _validate_sma_parameters(parameters: Mapping[str, object]) -> None:
 
 @register_strategy(
     "sma_crossover",
-    1,
+    2,
+    provides=(),
     display_name="SMA crossover",
     validator=_validate_sma_parameters,
 )
@@ -36,22 +35,6 @@ def build_sma_crossover_strategy(
     *,
     fast_window: Annotated[int, ParameterInfo(minimum=1)] = 5,
     slow_window: Annotated[int, ParameterInfo(minimum=1)] = 20,
-    quantity: Annotated[
-        float, ParameterInfo(purpose="sizing", minimum=0.0, exclusive_minimum=True)
-    ] = 1.0,
-    stop_loss_pct: Annotated[
-        float | None,
-        ParameterInfo(
-            purpose="stop_loss",
-            minimum=0.0,
-            maximum=100.0,
-            exclusive_minimum=True,
-            exclusive_maximum=True,
-        ),
-    ] = None,
-    take_profit_pct: Annotated[
-        float | None, ParameterInfo(purpose="take_profit", minimum=0.0, exclusive_minimum=True)
-    ] = None,
 ) -> StrategyDefinition:
     """Build a direction-neutral SMA crossover strategy definition."""
 
@@ -66,14 +49,6 @@ def build_sma_crossover_strategy(
         raise ValueError("SMA windows must be positive integers")
     if fast_window >= slow_window:
         raise ValueError("fast_window must be strictly smaller than slow_window")
-    if (
-        not isinstance(quantity, (int, float))
-        or isinstance(quantity, bool)
-        or not math.isfinite(float(quantity))
-        or quantity <= 0.0
-    ):
-        raise ValueError("quantity must be positive and finite")
-
     indicator_requirements = (
         IndicatorFeatureRequirement(
             feature_name="sma_fast",
@@ -91,11 +66,6 @@ def build_sma_crossover_strategy(
     bar_model = BarStrategyModel(
         entry_conditions=(ConditionRule.crossover("sma_fast", "sma_slow"),),
         exit_conditions=(ConditionRule.crossunder("sma_fast", "sma_slow"),),
-        target_quantity=quantity,
-        protective_exit=ProtectiveExitSpec(
-            stop_loss_pct=stop_loss_pct,
-            take_profit_pct=take_profit_pct,
-        ),
     )
 
     return StrategyDefinition(

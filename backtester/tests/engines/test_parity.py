@@ -540,7 +540,7 @@ class TestBacktestEngineParity(unittest.TestCase):
             end_ms=start_ms + (9 * 60_000),
             strategy=StrategyConfig(
                 strategy_id="sma_crossover",
-                parameters={"fast_window": 2, "slow_window": 3, "quantity": 1.0},
+                parameters={"fast_window": 2, "slow_window": 3},
             ),
             execution=execution or ExecutionConfig(),
             initial_capital=10_000.0,

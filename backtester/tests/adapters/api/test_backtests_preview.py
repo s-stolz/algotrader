@@ -16,23 +16,22 @@ from .test_backtests_routes import _FakeRunRepository, _valid_payload
 
 
 def _definition() -> dict:
-    definition = {
+    return {
         **{
             key: value
             for key, value in _valid_payload().items()
             if key not in ("symbols", "timeframe", "exchange")
         },
+        "strategy": {"strategy_id": "macd_ema", "strategy_version": 4},
         "markets": [2, 1, 2],
         "timeframes": ["m5", "M1", "M5"],
         "parameter_axes": {
             "fast_window": {"mode": "range", "start": 4, "stop": 6, "step": 1},
             "slow_window": {"mode": "values", "values": [5, 7]},
-            "quantity": {"mode": "range", "start": 0.1, "stop": 0.3, "step": 0.1},
+            "signal_window": {"mode": "range", "start": 1, "stop": 3, "step": 1},
         },
         "allowed_directions": ["long_only", "short_only", "long_only"],
     }
-    definition["strategy"].pop("parameters")
-    return definition
 
 
 class TestBacktestPreviewRoutes(unittest.TestCase):
@@ -73,17 +72,20 @@ class TestBacktestPreviewRoutes(unittest.TestCase):
     def tearDown(self) -> None:
         self.client.close()
 
+    @with_range_limit_fixture()
     def test_sizing_defaults_follow_strategy_capabilities_with_round_turn_fees(self) -> None:
         definition = _definition()
         definition["parameter_axes"] = {}
         fixed = {"rate": 3.5, "units_per_lot": 100000}
         definition["execution"]["round_turn_commission"] = fixed
         for strategy_id, version, expected in (
-            ("macd_ema", 4, {"mode": "units", "value": 1, "leverage": 1}),
-            ("sma_crossover", 1, {"mode": "strategy", "leverage": 1}),
+            ("sma_crossover", 2, {"mode": "units", "value": 1, "leverage": 1}),
+            ("rsi_range_limit", 3, {"mode": "strategy", "leverage": 1}),
         ):
             with self.subTest(strategy_id=strategy_id):
                 definition["strategy"] = {"strategy_id": strategy_id, "strategy_version": version}
+                if strategy_id == "rsi_range_limit":
+                    definition["execution"].update(execution_mode="orders", candle_quote="bid")
                 response = self.client.post("/backtests/preview", json=definition)
                 self.assertEqual(response.status_code, 200, response.text)
                 execution = response.json()["candidates"][0]["request"]["execution"]
@@ -106,14 +108,14 @@ class TestBacktestPreviewRoutes(unittest.TestCase):
         self.assertEqual(response.status_code, 422, response.text)
         self.assertEqual(response.json()["detail"][0]["loc"][-1], "units_per_lot")
 
-    def test_risk_sizing_identifies_a_missing_strategy_stop_for_the_form(self) -> None:
+    def test_risk_sizing_requires_a_stop_for_the_form(self) -> None:
         definition = _definition()
         definition["parameter_axes"] = {}
         definition["execution"]["sizing"] = {"mode": "risk", "value": 100, "leverage": 1}
         response = self.client.post("/backtests/preview", json=definition)
         self.assertEqual(response.status_code, 422, response.text)
         self.assertEqual(response.json()["detail"]["fields"], ["stop_loss"])
-        definition["parameter_axes"]["stop_loss_pct"] = {"mode": "constant", "value": 2}
+        definition["execution"]["stop_loss"] = {"mode": "percent", "value": 2}
         response = self.client.post("/backtests/preview", json=definition)
         self.assertEqual(response.status_code, 200, response.text)
 
@@ -251,8 +253,8 @@ class TestBacktestPreviewRoutes(unittest.TestCase):
         self.assertEqual(
             [row["allowed_directions"] for row in rows[:2]], ["long_only", "short_only"]
         )
-        self.assertEqual(rows[0]["parameters"]["quantity"], 0.1)
-        self.assertEqual(rows[4]["parameters"]["quantity"], 0.3)
+        self.assertEqual(rows[0]["parameters"]["signal_window"], 1)
+        self.assertEqual(rows[4]["parameters"]["signal_window"], 3)
         self.assertEqual(rows[0]["request"]["symbols"], ["USDJPY"])
         excluded = [row for row in rows if row["status"] == "excluded"]
         self.assertTrue(
@@ -372,21 +374,20 @@ class TestBacktestPreviewRoutes(unittest.TestCase):
 
     def test_unreachable_decimal_stop_and_limit_before_pruning(self) -> None:
         definition = _definition()
+        definition["strategy"] = {"strategy_id": "rsi_momentum", "strategy_version": 1}
         definition["markets"] = [1]
         definition["timeframes"] = ["M1"]
         definition["allowed_directions"] = ["long_only"]
         definition["parameter_axes"] = {
-            "fast_window": {"mode": "constant", "value": 1},
-            "slow_window": {"mode": "constant", "value": 2},
-            "quantity": {"mode": "range", "start": 0.1, "stop": 0.31, "step": 0.1},
+            "atr_stop_multiple": {"mode": "range", "start": 0.1, "stop": 0.31, "step": 0.1},
         }
         response = self.client.post("/backtests/preview", json=definition)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(
-            response.json()["normalized_selections"]["parameters"]["quantity"]["values"],
+            response.json()["normalized_selections"]["parameters"]["atr_stop_multiple"]["values"],
             [0.1, 0.2, 0.3],
         )
-        definition["parameter_axes"]["fast_window"] = {
+        definition["parameter_axes"]["rsi_period"] = {
             "mode": "range",
             "start": 1,
             "stop": 201,
@@ -453,7 +454,7 @@ class TestBacktestPreviewRoutes(unittest.TestCase):
         definition = _definition()
         from strategies import registry
 
-        original = registry.current_strategy("sma_crossover")
+        original = registry.current_strategy("macd_ema")
         broken = RegisteredStrategy(
             original.strategy_id,
             original.strategy_version,
@@ -461,7 +462,7 @@ class TestBacktestPreviewRoutes(unittest.TestCase):
             original.display_name,
             lambda _: (_ for _ in ()).throw(RuntimeError("secret")),
         )
-        with patch.dict(registry._REGISTRY, {"sma_crossover": broken}):
+        with patch.dict(registry._REGISTRY, {"macd_ema": broken}):
             with self.assertRaises(RuntimeError):
                 self.client.post("/backtests/preview", json=definition)
         self.assertEqual(self.repository.runs_by_id, {})

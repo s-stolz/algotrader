@@ -599,11 +599,10 @@ def _valid_payload() -> dict:
         "initial_capital": 25_000.0,
         "strategy": {
             "strategy_id": "sma_crossover",
-            "strategy_version": 1,
+            "strategy_version": 2,
             "parameters": {
                 "fast_window": 5,
                 "slow_window": 20,
-                "quantity": 1_000.0,
             },
         },
         "execution": {

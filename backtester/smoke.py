@@ -422,12 +422,11 @@ def _success_request(market_id: int) -> dict[str, Any]:
         "initial_capital": 10_000.0,
         "strategy": {
             "strategy_id": "sma_crossover",
-            "strategy_version": 1,
+            "strategy_version": 2,
         },
         "parameter_axes": {
             "fast_window": {"mode": "constant", "value": 2},
             "slow_window": {"mode": "constant", "value": 3},
-            "quantity": {"mode": "constant", "value": 1.0},
         },
         "execution": {},
         "name": "Compose smoke success",
