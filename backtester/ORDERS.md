@@ -78,9 +78,11 @@ is already fixed; it becomes active on the fill. Attaching new protection explic
 replaces existing position protection. Entries without attached protection retain
 the existing levels and tier quantities.
 
-Fixed levels do not move with additional entries. Optional `stop_loss_pct` and
-`take_profit_pct` instead follow the net average entry price; the latter is one
-full-position target and cannot be combined with fixed tiers. A partial take
+Fixed strategy levels keep their prices when the position grows. Percentage
+stops and targets from either Setup or the strategy follow the quantity-weighted
+average of actual entry fills. Each covers the full remaining position. For
+example, buying one unit at 100 and two at 103 gives an average entry of 102
+and a 10% stop at 91.80. A percentage target uses a single tier. A partial take
 profit consumes its tier, retains other tiers, and keeps the stop over the entire
 remainder. Going flat cancels protection. A stop-out also cancels pending entries.
 Position protection is separate from entry OCO groups.

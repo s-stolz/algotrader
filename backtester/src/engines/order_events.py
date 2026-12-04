@@ -17,6 +17,7 @@ from domain.orders import (
     OrderAction,
     OrderCommand,
     OrderProtection,
+    average_entry_after_fill,
     executable_fill_price,
 )
 from domain.risk import (
@@ -207,12 +208,9 @@ class EventOrderState:
         equity = (
             config.initial_capital + self.cash + self.position * mark * spec.contract_multiplier
         )
-        protection = order.protection or OrderProtection()
-        stop = protection.stop_price
-        if protection.stop_loss_pct is not None:
-            stop = order.price * (1 - direction * protection.stop_loss_pct / 100)
-        if protection.stop_loss_distance is not None:
-            stop = order.price - direction * protection.stop_loss_distance
+        stop = order.protection.stop_level(order.price, direction) if order.protection else None
+        if order.protection is None and self.position * direction > 0:
+            stop = self.stop_price
         setting = config.stop_loss
         if setting is not None and setting.mode != "strategy":
             stop = (
@@ -260,27 +258,18 @@ class EventOrderState:
                 )
                 return True
             return False
-        if not order.resolve_protection_at_fill:
+        protection = order.protection
+        if (
+            protection is not None
+            and protection.stop_loss_distance is not None
+            and (setting is None or setting.mode == "strategy")
+            and not order.resolve_protection_at_fill
+        ):
             protection = replace(
-                protection, stop_price=stop, stop_loss_pct=None, stop_loss_distance=None
+                protection,
+                stop_price=protection.stop_level(order.price, direction),
+                stop_loss_distance=None,
             )
-            target = config.take_profit
-            if target is not None and target.mode != "strategy":
-                from domain.orders import TakeProfitTier
-
-                level = (
-                    self.targets[0][0]
-                    if self.position * direction > 0 and self.targets
-                    else target.level(order.price, direction, spec, stop=False)
-                )
-                protection = replace(
-                    protection,
-                    take_profit_pct=None,
-                    take_profit_distance=None,
-                    take_profits=(
-                        (TakeProfitTier(level, fraction=1.0),) if level is not None else ()
-                    ),
-                )
         self.active[key] = replace(
             order,
             quantity=quantity + closing,
@@ -506,27 +495,6 @@ def _at_price(  # noqa: C901
         if not quantity:
             state.record(timestamp, key, "reduce_only_cancelled")
             continue
-        if state.position * direction > 0 and order.protection is not None:
-            protection = order.protection
-            if config.stop_loss is not None and config.stop_loss.mode != "strategy":
-                protection = replace(
-                    protection,
-                    stop_price=state.stop_price,
-                    stop_loss_pct=None,
-                    stop_loss_distance=None,
-                )
-            if config.take_profit is not None and config.take_profit.mode != "strategy":
-                from domain.orders import TakeProfitTier
-
-                protection = replace(
-                    protection,
-                    take_profits=tuple(
-                        TakeProfitTier(level, fraction=1.0) for level, _ in state.targets
-                    ),
-                    take_profit_pct=None,
-                    take_profit_distance=None,
-                )
-            order = replace(order, protection=protection)
         new_position = state.position + direction * quantity
         increasing = state.position * direction >= 0 or quantity > abs(state.position)
         if state.entry_day != timestamp // DAY_MS:
@@ -556,14 +524,30 @@ def _at_price(  # noqa: C901
             quote, order.side, config.slippage_bps, order.limit_price
         )
         rejection = None
-        if increasing and order.resolve_protection_at_fill:
-            protection = (order.protection or OrderProtection()).at_entry_fill(
-                fill_price, direction, config.instrument, config.stop_loss, config.take_profit
+        stop = None
+        if increasing:
+            active = None
+            if state.position * direction > 0:
+                active = OrderProtection.from_active_levels(
+                    state.stop_price, state.targets, state.relative_stop, state.relative_target
+                )
+            average_entry = average_entry_after_fill(
+                state.position, state.average_entry, direction * quantity, fill_price
+            )
+            protection = order.protection_at_fill(
+                fill_price,
+                direction,
+                config.instrument,
+                config.stop_loss,
+                config.take_profit,
+                average_entry=average_entry,
+                active=active,
             )
             if isinstance(protection, str):
                 rejection = protection
             else:
                 order = replace(order, protection=protection)
+                stop = protection.stop_level(average_entry, direction)
         if increasing and config.instrument is not None and config.sizing is not None:
             spec = config.instrument
             equity = (
@@ -574,7 +558,6 @@ def _at_price(  # noqa: C901
             required = spec.notional(new_position, fill_price) / config.sizing.leverage
             equity -= config.commission.fee(quantity, fill_price, spec.contract_multiplier)
             equity -= direction * quantity * (fill_price - price) * spec.contract_multiplier
-            stop = order.protection.stop_price if order.protection else None
             invalid_stop = config.sizing.mode in ("risk", "equity_risk") and (
                 stop is None or direction * (fill_price - stop) <= 0
             )
@@ -613,7 +596,6 @@ def _at_price(  # noqa: C901
             ):
                 state.strategy_exit_at_ms = order.strategy_exit_at_ms
         if config.instrument is not None and increasing:
-            stop = order.protection.stop_price if order.protection else state.stop_price
             fill_price = fill.price
             risk_at_fill = (
                 (
@@ -745,12 +727,9 @@ def _fill(
     fees = config.commission.fee(quantity, price, multiplier)
     before = state.position
     state.position += direction * quantity
-    if before * direction >= 0:
-        state.average_entry = (abs(before) * state.average_entry + quantity * price) / abs(
-            state.position
-        )
-    elif before * state.position < 0:
-        state.average_entry = price
+    state.average_entry = average_entry_after_fill(
+        before, state.average_entry, direction * quantity, price
+    )
     if before == 0 or before * state.position < 0:
         state.entry_timestamp_ms = timestamp
     state.cash -= direction * quantity * price * multiplier + fees

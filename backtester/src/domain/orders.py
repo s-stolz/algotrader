@@ -50,6 +50,17 @@ def executable_fill_price(
     return min(price, limit) if side == OrderSide.BUY else max(price, limit)
 
 
+def average_entry_after_fill(
+    position: float, average_entry: float, signed_quantity: float, price: float
+) -> float:
+    remaining = position + signed_quantity
+    if position * signed_quantity > 0:
+        return (position * average_entry + signed_quantity * price) / remaining
+    if remaining == 0:
+        return 0.0
+    return average_entry if position * remaining > 0 else price
+
+
 @dataclass(frozen=True)
 class TakeProfitTier:
     price: float
@@ -79,42 +90,30 @@ class OrderProtection:
     stop_loss_ticks: int | None = None
     take_profit_ticks: int | None = None
 
-    def at_entry_fill(
-        self,
-        price: float,
-        direction: int,
-        instrument: InstrumentSpec | None,
-        stop_setting: ProtectionSetting | None,
-        target_setting: ProtectionSetting | None,
-    ) -> 'OrderProtection | Literal["invalid_stop", "invalid_target"]':
-        """Resolve captured feature distances and independent Setup choices on a fresh entry."""
-        stop = (
-            price - direction * self.stop_loss_distance
-            if self.stop_loss_distance is not None
-            else self.stop_price
-        )
-        target = (
-            price + direction * self.take_profit_distance
-            if self.take_profit_distance is not None
-            else None
-        )
+    def stop_level(self, price: float, direction: int) -> float | None:
         if self.stop_loss_pct is not None:
-            stop = price * (1 - direction * self.stop_loss_pct / 100)
-        if self.take_profit_pct is not None:
-            target = price * (1 + direction * self.take_profit_pct / 100)
-        tiers = self.take_profits
-        if stop_setting is not None and stop_setting.mode != "strategy":
-            stop = stop_setting.level(price, direction, instrument, stop=True)
-        if target_setting is not None and target_setting.mode != "strategy":
-            tiers = ()
-            target = target_setting.level(price, direction, instrument, stop=False)
-        if stop is not None and (not math.isfinite(stop) or stop <= 0):
-            return "invalid_stop"
-        if target is not None and (not math.isfinite(target) or target <= 0):
-            return "invalid_target"
-        return OrderProtection(
-            stop_price=stop,
-            take_profits=(TakeProfitTier(target, fraction=1.0),) if target is not None else tiers,
+            return price * (1 - direction * self.stop_loss_pct / 100)
+        if self.stop_loss_distance is not None:
+            return price - direction * self.stop_loss_distance
+        return self.stop_price
+
+    @classmethod
+    def from_active_levels(
+        cls,
+        stop: float | None,
+        targets: Iterable[tuple[float, float]],
+        stop_pct: float | None,
+        target_pct: float | None,
+    ) -> "OrderProtection":
+        return cls(
+            stop_price=stop if stop_pct is None else None,
+            stop_loss_pct=stop_pct,
+            take_profit_pct=target_pct,
+            take_profits=(
+                tuple(TakeProfitTier(level, quantity=qty) for level, qty in targets)
+                if target_pct is None
+                else ()
+            ),
         )
 
     def __post_init__(self) -> None:  # noqa: C901
@@ -209,6 +208,68 @@ class EntryOrder:
     @property
     def order_type(self) -> Literal["limit", "market", "stop_market"]:
         return "market" if self.market else "limit"
+
+    def protection_at_fill(
+        self,
+        fill_price: float,
+        direction: int,
+        instrument: InstrumentSpec | None,
+        stop_setting: ProtectionSetting | None,
+        target_setting: ProtectionSetting | None,
+        *,
+        average_entry: float,
+        active: "OrderProtection | None",
+    ) -> 'OrderProtection | Literal["invalid_stop", "invalid_target"]':
+        """Keep percentage rules relative to the net entry and fixed tiers at their live sizes."""
+        strategy = self.protection or active or OrderProtection()
+        distance_reference = fill_price if self.resolve_protection_at_fill else average_entry
+        setup_reference = fill_price if self.resolve_protection_at_fill else self.price
+        stop_pct = strategy.stop_loss_pct
+        target_pct = strategy.take_profit_pct
+        stop = strategy.stop_level(
+            average_entry if stop_pct is not None else distance_reference, direction
+        )
+        tiers = strategy.take_profits
+        target = None
+        if strategy.take_profit_distance is not None:
+            target = distance_reference + direction * strategy.take_profit_distance
+        if target_pct is not None:
+            target = average_entry * (1 + direction * target_pct / 100)
+        if stop_setting is not None and stop_setting.mode != "strategy":
+            stop_pct = None
+            if (
+                active is not None
+                and not self.resolve_protection_at_fill
+                and stop_setting.mode in ("ticks", "distance")
+            ):
+                stop = active.stop_price
+            else:
+                reference = average_entry if stop_setting.mode == "percent" else setup_reference
+                stop = stop_setting.level(reference, direction, instrument, stop=True)
+        if target_setting is not None and target_setting.mode != "strategy":
+            target_pct = None
+            tiers = ()
+            if (
+                active is not None
+                and not self.resolve_protection_at_fill
+                and target_setting.mode in ("ticks", "distance")
+            ):
+                target = active.take_profits[0].price if active.take_profits else None
+            else:
+                reference = average_entry if target_setting.mode == "percent" else setup_reference
+                target = target_setting.level(reference, direction, instrument, stop=False)
+        if stop is not None and (not math.isfinite(stop) or stop <= 0):
+            return "invalid_stop"
+        if target is not None and (not math.isfinite(target) or target <= 0):
+            return "invalid_target"
+        if target is not None and target_pct is None:
+            tiers = (TakeProfitTier(target, fraction=1.0),)
+        return OrderProtection(
+            stop_price=stop if stop_pct is None else None,
+            stop_loss_pct=stop_pct,
+            take_profit_pct=target_pct,
+            take_profits=tiers,
+        )
 
     def candle_trigger_price(self, quote_offset: float) -> float:
         return self.price - quote_offset if self.order_type == "limit" else self.price

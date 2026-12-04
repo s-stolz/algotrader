@@ -1,8 +1,16 @@
 import unittest
+from itertools import product
 from typing import Any, Iterator
 
 from domain.enums import OrderSide
-from domain.orders import LimitOrder, OrderAction, OrderCommand, OrderProtection, TakeProfitTier
+from domain.orders import (
+    LimitOrder,
+    OrderAction,
+    OrderCommand,
+    OrderProtection,
+    StopMarketOrder,
+    TakeProfitTier,
+)
 from domain.risk import InstrumentSpec, ProtectionMode, ProtectionSetting, SizingPolicy
 from engines.order_events import EventOrderConfig, EventOrderState, execute_order_event
 from execution.orders import OrderExecutionConfig, OrderExecutionState, execute_minute
@@ -141,6 +149,142 @@ class OrderRiskTests(unittest.TestCase):
             )
             self.assertEqual(state.position, 30)
             self.assertEqual(state.stop_price, 95)
+
+    def fill_order(self, config, state, execute, order, minute, price):
+        timestamp = minute * 60_000
+        state.command(OrderCommand(timestamp, OrderAction.SUBMIT, order.order_id, order))
+        return execute(
+            state, symbol="X", timestamp_ms=timestamp, prices=(price,) * 4, config=config
+        )
+
+    def test_percentage_exits_follow_weighted_fills_on_both_sides(self):
+        for kind, side, from_setup in product(
+            (LimitOrder, StopMarketOrder), (OrderSide.BUY, OrderSide.SELL), (False, True)
+        ):
+            setting = (
+                ProtectionSetting("percent", 10) if from_setup else ProtectionSetting("strategy")
+            )
+            protection = (
+                None if from_setup else OrderProtection(stop_loss_pct=10, take_profit_pct=10)
+            )
+            for config, state, execute in self.runtimes(
+                sizing=SizingPolicy("strategy"), stop_loss=setting, take_profit=setting
+            ):
+                with self.subTest(order=kind, side=side, setup=from_setup, engine=type(state)):
+                    state = self.fill_order(
+                        config,
+                        state,
+                        execute,
+                        kind("first", side, 100, 1, protection=protection),
+                        1,
+                        100,
+                    )
+                    # Gap through the order level to distinguish actual fills from requested prices.
+                    direction = 1 if side == OrderSide.BUY else -1
+                    limit_offset = direction if kind is LimitOrder else -direction
+                    price = 100 + 3 * direction
+                    state = self.fill_order(
+                        config, state, execute, kind("add", side, price + limit_offset, 2), 2, price
+                    )
+                    average = 100 + 2 * direction
+                    stop = average * (1 - 0.1 * direction)
+                    target = average * (1 + 0.1 * direction)
+                    self.assertEqual(state.average_entry, average)
+                    self.assertAlmostEqual(state.stop_price, stop)
+                    self.assertAlmostEqual(state.targets[0][0], target)
+                    self.assertEqual(state.targets[0][1], 3)
+                    self.assertAlmostEqual(state.fills[-1].stop_loss_price, stop)
+                    self.assertAlmostEqual(state.fills[-1].take_profit_price, target)
+                    self.assertAlmostEqual(
+                        state.events[-1]["risk_at_fill"], 2 * direction * (price - stop)
+                    )
+                    exit_price = stop - direction if from_setup else target + direction
+                    state = execute(
+                        state,
+                        symbol="X",
+                        timestamp_ms=180_000,
+                        prices=(exit_price,) * 4,
+                        config=config,
+                    )
+                    self.assertEqual((state.position, state.fills[-1].quantity), (0, 3))
+
+    def test_addition_inherits_only_remaining_strategy_tiers_and_the_fixed_stop(self):
+        for kind in (LimitOrder, StopMarketOrder):
+            for config, state, execute in self.runtimes(
+                sizing=SizingPolicy("strategy"), stop_loss=ProtectionSetting("strategy")
+            ):
+                with self.subTest(order=kind, engine=type(state)):
+                    bracket = OrderProtection(
+                        90, (TakeProfitTier(105, fraction=0.5), TakeProfitTier(110, fraction=0.5))
+                    )
+                    state = self.fill_order(
+                        config,
+                        state,
+                        execute,
+                        kind("first", OrderSide.BUY, 100, 4, protection=bracket),
+                        1,
+                        100,
+                    )
+                    state = execute(
+                        state, symbol="X", timestamp_ms=120_000, prices=(105,) * 4, config=config
+                    )
+                    self.assertEqual(state.position, 2)
+                    state = self.fill_order(
+                        config, state, execute, kind("add", OrderSide.BUY, 102, 3), 3, 102
+                    )
+                    self.assertEqual((state.stop_price, state.targets), (90, [(110, 2)]))
+                    state = execute(
+                        state, symbol="X", timestamp_ms=240_000, prices=(90,) * 4, config=config
+                    )
+                    self.assertEqual((state.position, state.fills[-1].quantity), (0, 5))
+
+    def test_setup_percent_and_strategy_protection_update_independently(self):
+        for config, state, execute in self.runtimes(
+            sizing=SizingPolicy("strategy"),
+            stop_loss=ProtectionSetting("percent", 10),
+            take_profit=ProtectionSetting("strategy"),
+        ):
+            first = OrderProtection(85, (TakeProfitTier(110, quantity=1),))
+            state = self.fill_order(
+                config,
+                state,
+                execute,
+                LimitOrder("first", OrderSide.BUY, 100, 1, protection=first),
+                1,
+                100,
+            )
+            state = self.fill_order(
+                config, state, execute, StopMarketOrder("add", OrderSide.BUY, 102, 1), 2, 102
+            )
+            self.assertAlmostEqual(state.stop_price, 90.9)
+            self.assertEqual(state.targets, [(110, 1)])
+            replacement = OrderProtection(80, (TakeProfitTier(120, quantity=2),))
+            state = self.fill_order(
+                config,
+                state,
+                execute,
+                LimitOrder("replace", OrderSide.BUY, 104, 1, protection=replacement),
+                3,
+                104,
+            )
+            self.assertAlmostEqual(state.stop_price, 91.8)
+            self.assertEqual(state.targets, [(120, 2)])
+
+    def test_risk_sized_add_can_use_an_existing_strategy_stop(self):
+        for config, state, execute in self.runtimes(stop_loss=ProtectionSetting("strategy")):
+            state = self.fill_order(
+                config,
+                state,
+                execute,
+                LimitOrder("first", OrderSide.BUY, 100, 1, protection=OrderProtection(90)),
+                1,
+                100,
+            )
+            state = self.fill_order(
+                config, state, execute, StopMarketOrder("add", OrderSide.BUY, 110, 1), 2, 110
+            )
+            self.assertEqual((state.position, state.stop_price), (15, 90))
+            self.assertEqual(state.events[-1]["risk_at_fill"], 100)
 
     def test_reduction_does_not_turn_into_a_reversal(self):
         for config, state, execute in self.runtimes():
