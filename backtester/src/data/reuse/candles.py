@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import NamedTuple, cast
+
 import numpy as np
 import pandas as pd
 from adapters.db_accessor import HistoricalBarDataAdapter
@@ -11,6 +13,17 @@ from data.reuse.planning import candle_group
 from data.reuse.shared import Entry, RunCache
 
 _FIELDS = ("open", "high", "low", "close", "volume")
+
+
+class CandleQuery(NamedTuple):
+    kind: str
+    start: int | None
+    end: int | None
+    limit: int | None
+
+
+def _query(entry: Entry) -> CandleQuery:
+    return cast(CandleQuery, entry.key)
 
 
 class CachedCandles:
@@ -32,7 +45,7 @@ class CachedCandles:
         kind = "range" if start_ms is not None and end_ms is not None and limit is None else "exact"
 
         def fetch(start: int | None, end: int | None, count: int | None = limit) -> pd.DataFrame:
-            key = (kind, start, end, count)
+            key = CandleQuery(kind, start, end, count)
             existing = self.cache.find(group, key)
             if existing is not None:
                 return self._frame(existing, symbol)
@@ -55,12 +68,12 @@ class CachedCandles:
         return self._range(group, symbol, timeframe, start_ms, end_ms, fetch)
 
     def _range(self, group, symbol, timeframe, start_ms, end_ms, fetch):
-        exact = self.cache.find(group, ("range", start_ms, end_ms, None))
+        exact = self.cache.find(group, CandleQuery("range", start_ms, end_ms, None))
         if exact is not None:
             return self._frame(exact, symbol)
         ranges = []
         for entry in self.cache.lease.entries:
-            if entry.group == group and entry.key[0] == "range":
+            if entry.group == group and _query(entry).kind == "range":
                 if timeframe != "M1" and entry.materialized is None and entry.shape[1]:
                     # Older accessors do not identify their chosen aggregate source.
                     continue
@@ -84,13 +97,13 @@ class CachedCandles:
     def _predecessors(self, group, symbol, timeframe, end, count, fetch):
         entries = [e for e in self.cache.lease.entries if e.group == group]
         for entry in entries:
-            kind, start, stop, limit = entry.key
+            query = _query(entry)
             if (
-                kind == "exact"
-                and start is None
-                and stop == end
-                and limit is not None
-                and limit >= count
+                query.kind == "exact"
+                and query.start is None
+                and query.end == end
+                and query.limit is not None
+                and query.limit >= count
             ):
                 return self._frame(entry, symbol).tail(count)
         # A count-based aggregate lookup can select a view row before the bounded history.
@@ -99,7 +112,10 @@ class CachedCandles:
         parts = []
         cursor = end
         remaining = count
-        spans = sorted((e for e in entries if e.key[0] == "range"), key=lambda e: -e.key[1])
+        spans = sorted(
+            (e for e in entries if _query(e).kind == "range"),
+            key=lambda e: -int(_query(e).start or 0),
+        )
         for entry in spans:
             left, right = _covered_range(entry, 0, cursor, timeframe)
             if right != cursor or left >= right:
@@ -136,10 +152,10 @@ class CachedCandles:
         values = self.cache.array(entry)
         timestamps = values[0].view(np.int64)
         # Raw aggregation can return the leading partial bucket before its requested start.
-        start = 0 if left is None or left == entry.key[1] else timestamps.searchsorted(left)
+        start = 0 if left is None or left == _query(entry).start else timestamps.searchsorted(left)
         stop = (
             len(timestamps)
-            if right is None or right == entry.key[2]
+            if right is None or right == _query(entry).end
             else timestamps.searchsorted(right)
         )
         values = values[:, start:stop]
@@ -165,7 +181,8 @@ def _join_ranges(parts, fetch) -> pd.DataFrame:
 
 
 def _covered_range(entry: Entry, start: int, end: int, timeframe: str) -> tuple[int, int]:
-    _, stored_start, stored_end, _ = entry.key
+    stored_start, stored_end = _query(entry).start, _query(entry).end
+    assert stored_start is not None and stored_end is not None
     left, right = max(stored_start, start), min(stored_end, end)
     if timeframe == "M1":
         return left, right
