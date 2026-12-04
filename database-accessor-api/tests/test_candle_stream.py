@@ -7,6 +7,36 @@ from app.candle_stream import BATCH_SIZE, candle_batches
 
 
 class CandleStreamTests(unittest.IsolatedAsyncioTestCase):
+    async def test_wire_batches_identify_view_rows_and_raw_fallback(self):
+        import json
+        from contextlib import asynccontextmanager
+
+        from app.candle_stream import candle_messages
+
+        class Result:
+            def __init__(self, rows):
+                self.rows = rows
+
+            async def partitions(self, size):
+                if self.rows:
+                    yield self.rows
+
+            close = AsyncMock()
+
+        for has_view_rows in (True, False):
+            row = SimpleNamespace(_mapping={"timestamp_ms": 0, "close": 1})
+
+            @asynccontextmanager
+            async def session():
+                results = [Result([row])] if has_view_rows else [Result([]), Result([row])]
+                yield SimpleNamespace(stream=AsyncMock(side_effect=results))
+
+            messages = [
+                json.loads(chunk) async for chunk in candle_messages(session, 1, 30, 0, 100)
+            ]
+            self.assertEqual(messages[0]["materialized"], has_view_rows)
+            self.assertEqual(messages[-1], {"type": "complete"})
+
     async def test_batches_yield_control_and_close_cursor_on_cancel(self):
         calls = []
 

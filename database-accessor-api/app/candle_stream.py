@@ -13,6 +13,12 @@ from sqlalchemy.exc import SQLAlchemyError
 BATCH_SIZE = 1024
 
 
+class CandleBatch(list):
+    def __init__(self, rows, *, materialized: bool):
+        super().__init__(dict(row._mapping) for row in rows)
+        self.materialized = materialized
+
+
 def candle_query(timeframe: int, *, aggregate: bool = False) -> str:
     fields = "open, high, low, close, volume"
     column = "timestamp_utc"
@@ -42,18 +48,20 @@ def candle_query(timeframe: int, *, aggregate: bool = False) -> str:
 async def candle_batches(session, symbol_id: int, timeframe: int, start_ms: int, end_ms: int):
     params = dict(symbol_id=symbol_id, timeframe=timeframe, start_ms=start_ms, end_ms=end_ms)
     aggregate = timeframe != 1 and timeframe not in CAGG_VIEW_BY_MINUTES
+    materialized = timeframe in CAGG_VIEW_BY_MINUTES
     try:
         result = await session.stream(text(candle_query(timeframe, aggregate=aggregate)), params)
     except SQLAlchemyError:
         if timeframe not in CAGG_VIEW_BY_MINUTES:
             raise
+        materialized = False
         await session.rollback()
         result = await session.stream(text(candle_query(timeframe, aggregate=True)), params)
     found = False
     try:
         async for rows in result.partitions(BATCH_SIZE):
             found = True
-            yield [dict(row._mapping) for row in rows]
+            yield CandleBatch(rows, materialized=materialized)
             await asyncio.sleep(0)
     finally:
         with CancelScope(shield=True):
@@ -62,7 +70,7 @@ async def candle_batches(session, symbol_id: int, timeframe: int, start_ms: int,
         result = await session.stream(text(candle_query(timeframe, aggregate=True)), params)
         try:
             async for rows in result.partitions(BATCH_SIZE):
-                yield [dict(row._mapping) for row in rows]
+                yield CandleBatch(rows, materialized=False)
                 await asyncio.sleep(0)
         finally:
             with CancelScope(shield=True):
@@ -75,5 +83,11 @@ async def candle_messages(session_factory, symbol_id, timeframe, start_ms, end_m
             candle_batches(session, symbol_id, timeframe, start_ms, end_ms)
         ) as batches:
             async for candles in batches:
-                yield json.dumps({"type": "candles", "candles": jsonable_encoder(candles)}) + "\n"
+                yield json.dumps(
+                    {
+                        "type": "candles",
+                        "materialized": candles.materialized,
+                        "candles": jsonable_encoder(candles),
+                    }
+                ) + "\n"
     yield '{"type":"complete"}\n'

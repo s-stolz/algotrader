@@ -47,6 +47,14 @@ reconnection, or producer resnapshot, refresh even if the WebSocket was already
 connected. The [request model](../../ingestion-service/app/history/models.py) and
 [browser decoder](../../frontend/src/types/historyDownloadContracts.ts) define the data exchanged.
 
+## Historical candle ranges
+
+The accessor selects stored aggregate-view rows when a requested timeframe and
+interval have them. Otherwise it buckets the underlying minute candles. Each
+nonempty streamed batch identifies whether it came from the view. A consumer
+joining partial reads must preserve this whole-range selection. An empty slice
+of a view-backed result can still contain minute history.
+
 ## Joining a live chart
 
 Transport timestamps use UTC epoch milliseconds. The chart converts to seconds
