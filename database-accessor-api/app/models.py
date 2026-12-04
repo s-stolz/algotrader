@@ -273,6 +273,19 @@ backtest_execution_slot = Table(
     ),
 )
 
+backtest_cache_workers = Table(
+    "backtest_cache_workers",
+    metadata,
+    Column(
+        "backtest_id",
+        String(36),
+        ForeignKey("backtests.backtest_id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("worker_id", String(36), nullable=False),
+    Column("through_ordinal", Integer, nullable=False),
+)
+
 backtest_queue_turns = Table(
     "backtest_queue_turns",
     metadata,

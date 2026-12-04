@@ -44,7 +44,7 @@ class _FakeLifecycleClient:
         self.execution_requests.append(("slot", None))
         return {"owner_token": None, "run_id": None, "fault_code": None, "fault_message": None}
 
-    def claim_backtest_execution(self, claim: dict) -> bool:
+    def claim_backtest_execution(self, claim: dict, *, report_deferral: bool = False) -> bool:
         self.execution_requests.append(("claim", claim))
         return True
 

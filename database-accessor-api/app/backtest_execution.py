@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from app.models import (
+    backtest_cache_workers,
     backtest_closed_trades,
     backtest_commands,
     backtest_events,
@@ -15,7 +16,7 @@ from app.models import (
     backtest_worker_heartbeats,
     backtests,
 )
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import DateTime, delete, func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 
@@ -217,7 +218,70 @@ async def _seed_claim_heartbeat(session, *, worker_id: str, owner_token: str) ->
     )
 
 
-async def claim(session, *, run_id: str, owner_token: str, started_at, worker_id: str) -> bool:
+class CacheWorkerPreferredError(Exception):
+    def __init__(self, retry_after_seconds: float):
+        self.retry_after_seconds = retry_after_seconds
+
+
+async def _claim_cache_worker(session, backtest_id, run, worker_id, stale_after_seconds):
+    preference = (
+        await session.execute(
+            select(
+                backtest_cache_workers.c.worker_id,
+                backtest_cache_workers.c.through_ordinal,
+                backtest_worker_heartbeats.c.heartbeat_at,
+                backtest_worker_heartbeats.c.fault_code,
+                func.clock_timestamp(type_=DateTime(timezone=True)).label("now"),
+            )
+            .select_from(
+                backtest_cache_workers.outerjoin(
+                    backtest_worker_heartbeats,
+                    backtest_worker_heartbeats.c.worker_id == backtest_cache_workers.c.worker_id,
+                )
+            )
+            .where(backtest_cache_workers.c.backtest_id == backtest_id)
+        )
+    ).one_or_none()
+    if preference and preference.through_ordinal >= run.run_ordinal:
+        if (
+            preference.worker_id != worker_id
+            and preference.heartbeat_at
+            and not preference.fault_code
+        ):
+            age = (preference.now - preference.heartbeat_at).total_seconds()
+            if age < stale_after_seconds:
+                raise CacheWorkerPreferredError(stale_after_seconds - age)
+    future = (run.request.get("input_reuse_until") or {}).values()
+    through = max(future, default=run.run_ordinal)
+    if preference and preference.worker_id == worker_id:
+        through = max(through, preference.through_ordinal)
+    if through > run.run_ordinal:
+        statement = pg_insert(backtest_cache_workers).values(
+            backtest_id=backtest_id, worker_id=worker_id, through_ordinal=through
+        )
+        await session.execute(
+            statement.on_conflict_do_update(
+                index_elements=[backtest_cache_workers.c.backtest_id],
+                set_={"worker_id": worker_id, "through_ordinal": through},
+            )
+        )
+    elif preference:
+        await session.execute(
+            delete(backtest_cache_workers).where(
+                backtest_cache_workers.c.backtest_id == backtest_id
+            )
+        )
+
+
+async def claim(
+    session,
+    *,
+    run_id: str,
+    owner_token: str,
+    started_at,
+    worker_id: str,
+    stale_after_seconds: float = 30.0,
+) -> bool:
     """Serialize global queue selection and slot ownership in one transaction."""
     try:
         slot = (
@@ -266,9 +330,9 @@ async def claim(session, *, run_id: str, owner_token: str, started_at, worker_id
         if backtest.status not in {"queued", "running"}:
             await session.rollback()
             return False
-        selected_run_id = (
+        selected_run = (
             await session.execute(
-                select(backtest_runs.c.run_id)
+                select(backtest_runs.c.run_id, backtest_runs.c.run_ordinal, backtest_runs.c.request)
                 .where(
                     backtest_runs.c.backtest_id == turn["backtest_id"],
                     backtest_runs.c.status == "queued",
@@ -276,10 +340,13 @@ async def claim(session, *, run_id: str, owner_token: str, started_at, worker_id
                 .order_by(backtest_runs.c.run_ordinal)
                 .limit(1)
             )
-        ).scalar_one_or_none()
-        if selected_run_id != run_id:
+        ).one_or_none()
+        if selected_run is None or selected_run.run_id != run_id:
             await session.rollback()
             return False
+        await _claim_cache_worker(
+            session, turn["backtest_id"], selected_run, worker_id, stale_after_seconds
+        )
         await session.execute(
             update(backtest_execution_slot)
             .where(backtest_execution_slot.c.slot_id == 1)

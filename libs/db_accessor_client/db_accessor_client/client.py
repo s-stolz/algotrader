@@ -10,7 +10,7 @@ import httpx
 import pandas as pd
 
 from .candle_stream import parse_candle_frame
-from .errors import DatabaseAccessorClientError
+from .errors import CacheWorkerPreferredError, DatabaseAccessorClientError
 from .timeframes import normalize_timeframe_code
 
 
@@ -394,8 +394,14 @@ class DatabaseAccessorClient(_BaseClient):
     def record_backtest_worker_heartbeat(self, heartbeat: dict[str, Any]) -> dict[str, Any]:
         return self._request("POST", "/backtest-execution/heartbeat", json=heartbeat)
 
-    def claim_backtest_execution(self, claim: dict[str, Any]) -> bool:
-        return _mutation_updated(self._request("POST", "/backtest-execution/claim", json=claim))
+    def claim_backtest_execution(
+        self, claim: dict[str, Any], *, report_deferral: bool = False
+    ) -> bool:
+        response = self._request("POST", "/backtest-execution/claim", json=claim)
+        updated = _mutation_updated(response)
+        if report_deferral and not updated and response.get("retry_after_seconds") is not None:
+            raise CacheWorkerPreferredError(float(response["retry_after_seconds"]))
+        return updated
 
     def settle_backtest_execution(self, settlement: dict[str, Any]) -> bool:
         return _mutation_updated(

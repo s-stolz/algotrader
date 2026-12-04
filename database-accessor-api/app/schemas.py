@@ -405,7 +405,12 @@ class BacktestRunMutationOut(BacktestContractModel):
     updated: bool
 
 
+class BacktestExecutionClaimOut(BacktestRunMutationOut):
+    retry_after_seconds: float | None = None
+
+
 class BacktestExecutionClaimIn(BacktestContractModel):
+    stale_after_seconds: float = Field(default=30.0, gt=0, allow_inf_nan=False)
     worker_id: str = Field(min_length=1)
     run_id: str
     owner_token: str

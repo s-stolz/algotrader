@@ -252,6 +252,23 @@ class TestBacktestWorker(unittest.TestCase):
 
         self.inbox.take.side_effect = take
 
+    def test_deferred_claim_retries_after_expiry_without_a_notification(self):
+        from db_accessor_client.errors import CacheWorkerPreferredError
+
+        queued = _queued_run("run-deferred", submitted_at_ms=1)
+        lifecycle = _FakeLifecycle([True])
+        claim = Mock(side_effect=[CacheWorkerPreferredError(0.01), True])
+        lifecycle.claim_execution = claim
+        worker = BacktestWorker(
+            inbox=self.inbox,
+            lifecycle=lifecycle,
+            repository=_FakeRunRepository([[queued], [queued]]),
+            child_executor=_FakeChildExecutor(_compact_result()),
+        )
+        worker._run_queue(lambda: claim.call_count >= 2)
+        self.assertEqual(claim.call_count, 2)
+        self.assertEqual(len(lifecycle.completions), 1)
+
     def test_saving_progress_precedes_durable_success_and_is_absent_on_failure(self):
         for outcome, expected in (
             (_compact_result(), ["loading_data", "saving"]),

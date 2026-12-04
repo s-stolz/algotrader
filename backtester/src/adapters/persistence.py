@@ -49,7 +49,9 @@ class BacktestLifecycleClient(Protocol):
 
     def get_backtest_execution_slot(self) -> Mapping[str, Any]: ...
 
-    def claim_backtest_execution(self, claim: dict[str, Any]) -> bool: ...
+    def claim_backtest_execution(
+        self, claim: dict[str, Any], *, report_deferral: bool = False
+    ) -> bool: ...
 
     def settle_backtest_execution(self, settlement: dict[str, Any]) -> bool: ...
 
@@ -177,8 +179,11 @@ class DatabaseAccessorQueueStateReader:
 class BacktestRunLifecyclePersistenceAdapter:
     """Maps canonical domain results to primitive durable lifecycle operations."""
 
-    def __init__(self, client: BacktestLifecycleClient | None = None) -> None:
+    def __init__(
+        self, client: BacktestLifecycleClient | None = None, *, stale_after_seconds: float = 30.0
+    ) -> None:
         self._client = client
+        self._stale_after_seconds = stale_after_seconds
 
     def execution_slot(self) -> Mapping[str, Any]:
         return self._call("get_backtest_execution_slot")
@@ -208,11 +213,13 @@ class BacktestRunLifecyclePersistenceAdapter:
             self._call(
                 "claim_backtest_execution",
                 {
+                    "stale_after_seconds": self._stale_after_seconds,
                     "worker_id": worker_id,
                     "run_id": run_id,
                     "owner_token": owner_token,
                     "started_at": _epoch_ms_to_utc_text(started_at_ms),
                 },
+                report_deferral=True,
             )
         )
 
@@ -289,12 +296,12 @@ class BacktestRunLifecyclePersistenceAdapter:
             )
         )
 
-    def _call(self, name: str, *args: Any) -> Any:
+    def _call(self, name: str, *args: Any, **kwargs: Any) -> Any:
         if self._client is not None:
-            return getattr(self._client, name)(*args)
+            return getattr(self._client, name)(*args, **kwargs)
         client_cls = _import_database_accessor_client()
         with client_cls() as client:
-            return getattr(client, name)(*args)
+            return getattr(client, name)(*args, **kwargs)
 
 
 def build_successful_completion_payload(

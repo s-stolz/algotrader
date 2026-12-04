@@ -34,7 +34,9 @@ WorkerFactory = Callable[[BacktesterConfig], WorkerRuntime]
 
 
 def build_worker(config: BacktesterConfig) -> BacktestWorker:
-    lifecycle = BacktestRunLifecyclePersistenceAdapter()
+    lifecycle = BacktestRunLifecyclePersistenceAdapter(
+        stale_after_seconds=config.worker_stale_after_seconds
+    )
     executor = ProcessBacktestChildExecutor()
 
     def pending(backtest_id: str) -> int | None:

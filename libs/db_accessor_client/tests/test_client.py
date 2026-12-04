@@ -297,6 +297,22 @@ class DatabaseAccessorClientTests(unittest.TestCase):
             ],
         )
 
+    def test_claim_can_report_cache_worker_retry_delay(self):
+        from db_accessor_client.errors import CacheWorkerPreferredError
+
+        with DatabaseAccessorClient() as client:
+            client.client = httpx.Client(
+                transport=httpx.MockTransport(
+                    lambda _: httpx.Response(
+                        200, json={"updated": False, "retry_after_seconds": 2.5}
+                    )
+                )
+            )
+            self.assertFalse(client.claim_backtest_execution({"run_id": "r"}))
+            with self.assertRaises(CacheWorkerPreferredError) as deferred:
+                client.claim_backtest_execution({"run_id": "r"}, report_deferral=True)
+            self.assertEqual(deferred.exception.retry_after_seconds, 2.5)
+
     def test_execution_slot_mutations_use_fenced_storage_routes(self) -> None:
         calls: list[tuple[str, str, dict | None]] = []
 

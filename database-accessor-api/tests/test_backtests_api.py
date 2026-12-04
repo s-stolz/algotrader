@@ -178,6 +178,58 @@ class BacktestRunApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests[0]["input_reuse_until"], {"shared-input": 1})
         self.assertNotIn("input_reuse_until", requests[1])
 
+    async def test_cache_worker_preference_preserves_turns_and_expires_on_stale_heartbeat(self):
+        _seed_execution_slot(self.session)
+        payload = self._backtest_payload(raw_count=3, member_count=3, excluded_count=0)
+        first = payload["members"][0]
+        for ordinal in (1, 2):
+            payload["members"].append(
+                {**first, "run_id": f"member-{ordinal+1}", "run_ordinal": ordinal}
+            )
+        first["request"] = {**first["request"], "input_reuse_until": {"candles": 2}}
+        await main.create_backtest(BacktestCreateIn(**payload), db=self.db)
+        await _seed_run(SeedRun(**_run_payload(run_id="independent")), db=self.db)
+
+        async def claim(run_id, worker):
+            return await main.claim_backtest_execution(
+                BacktestExecutionClaimIn(
+                    run_id=run_id,
+                    worker_id=worker,
+                    owner_token=run_id,
+                    started_at=payload["accepted_at"],
+                ),
+                db=self.db,
+            )
+
+        async def settle(run_id):
+            self.assertTrue(
+                await backtest_execution.settle(
+                    self.db,
+                    run_id=run_id,
+                    owner_token=run_id,
+                    terminal={
+                        "status": "failed",
+                        "error_code": "expected",
+                        "error_message": "test",
+                        "completed_at": payload["accepted_at"],
+                    },
+                )
+            )
+
+        self.assertEqual(await claim("member-1", "warm"), {"updated": True})
+        await settle("member-1")
+        self.assertEqual(await claim("member-2", "warm"), {"updated": False})
+        self.assertEqual(await claim("independent", "cold"), {"updated": True})
+        await settle("independent")
+        deferred = await claim("member-2", "cold")
+        self.assertFalse(deferred["updated"])
+        self.assertGreater(deferred["retry_after_seconds"], 0)
+        self.assertEqual(await claim("member-2", "warm"), {"updated": True})
+        await settle("member-2")
+        sqlite = cast(sqlite3.Connection, self.session.connection.connection.driver_connection)
+        sqlite.create_function("clock_timestamp", 0, lambda: "2100-01-01 00:00:00+00:00")
+        self.assertEqual(await claim("member-3", "cold"), {"updated": True})
+
     async def test_execution_controls_round_trip_through_storage_http(self):
         async def database():
             yield self.db

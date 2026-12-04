@@ -122,6 +122,52 @@ class BacktestPostgresTests(unittest.IsolatedAsyncioTestCase):
         assert result is not None
         return result
 
+    async def test_workers_racing_for_a_cache_consumer_preserve_affinity(self):
+        payload = self._payload("cached", "first")
+        first = payload["members"][0]
+        payload["members"].append({**first, "run_id": "consumer", "run_ordinal": 1})
+        payload.update(raw_count=2, member_count=2)
+        first["request"] = {**first["request"], "input_reuse_until": {"candles": 1}}
+        now = payload["accepted_at"]
+        async with self.sessions() as session:
+            await session.execute(text("DROP TABLE backtest_cache_workers"))
+            migration = ROOT / "timescaledb-init/migrations/V025__backtest_cache_workers.sql"
+            await session.execute(text(migration.read_text()))
+            await crud.create_backtest(session, payload)
+            self.assertTrue(
+                await backtest_execution.claim(
+                    session, run_id="first", owner_token="owner", started_at=now, worker_id="warm"
+                )
+            )
+            self.assertTrue(
+                await backtest_execution.settle(
+                    session,
+                    run_id="first",
+                    owner_token="owner",
+                    terminal={
+                        "status": "failed",
+                        "error_code": "expected",
+                        "error_message": "test",
+                        "completed_at": now,
+                    },
+                )
+            )
+
+        async def claim(worker):
+            async with self.sessions() as session:
+                try:
+                    return await backtest_execution.claim(
+                        session,
+                        run_id="consumer",
+                        owner_token=worker,
+                        started_at=now,
+                        worker_id=worker,
+                    )
+                except backtest_execution.CacheWorkerPreferredError:
+                    return False
+
+        self.assertEqual(await asyncio.gather(claim("cold"), claim("warm")), [False, True])
+
     async def test_rename_is_durable_and_changes_only_name(self) -> None:
         async with self.sessions() as session:
             await crud.create_backtest(session, self._payload("backtest", "member"))

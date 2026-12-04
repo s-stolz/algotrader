@@ -11,6 +11,7 @@ from typing import Any, Callable, Mapping, Protocol
 from uuid import uuid4
 
 from adapters.backtest_events import BacktestControlInbox, BacktestEventPublisher
+from db_accessor_client.errors import CacheWorkerPreferredError
 from domain.enums import BacktestRunStatus
 from domain.types import (
     BacktestRequestSnapshot,
@@ -123,6 +124,7 @@ class BacktestWorker:
         self._events = events
         self._pending_notifications: set[str] = set()
         self._active_run_id: str | None = None
+        self._retry_claim_at: float | None = None
         self._next_control_read = 0.0
         self._repository = repository
         self._lifecycle = lifecycle
@@ -140,6 +142,7 @@ class BacktestWorker:
     def run_once(self) -> bool:
         """Process one successfully claimed run, or report that the queue is idle."""
 
+        self._retry_claim_at = None
         while True:
             selected = self._repository.next_queued()
             if selected is None:
@@ -147,12 +150,16 @@ class BacktestWorker:
             if selected.status != BacktestRunStatus.QUEUED:
                 continue
             owner_token = str(uuid4())
-            claimed = self._lifecycle.claim_execution(
-                worker_id=self._worker_id,
-                run_id=selected.run_id,
-                owner_token=owner_token,
-                started_at_ms=self._now_ms(),
-            )
+            try:
+                claimed = self._lifecycle.claim_execution(
+                    worker_id=self._worker_id,
+                    run_id=selected.run_id,
+                    owner_token=owner_token,
+                    started_at_ms=self._now_ms(),
+                )
+            except CacheWorkerPreferredError as deferred:
+                self._retry_claim_at = monotonic() + deferred.retry_after_seconds
+                return False
             if not claimed:
                 slot = self._lifecycle.execution_slot()
                 if slot["fault_code"] is not None:
@@ -488,7 +495,8 @@ class BacktestWorker:
             self._pending_notifications.clear()
             if not processed:
                 while not should_stop() and not self._inbox.ready.wait(0.5):
-                    pass
+                    if self._retry_claim_at is not None and monotonic() >= self._retry_claim_at:
+                        break
 
     def _set_owner_token(self, owner_token: str | None) -> None:
         with self._owner_lock:

@@ -38,6 +38,11 @@ entries after confirmed child exit and releases them after the last planned
 consumer. Restart or insufficient capacity allows ordinary execution with fresh
 inputs. Historical reads remain independent database transactions.
 
+When a Run prepares inputs for later ordinals, its worker has first claim on
+those ordinals while its heartbeat is fresh. Other Backtests keep their queue
+turns. An available worker can claim the next eligible Run after the preferred
+worker faults or its heartbeat expires, and rebuild inputs on demand.
+
 ## Queue, cancellation, and recovery
 
 Each eligible Backtest gets a turn. A claim takes the earliest turn and the

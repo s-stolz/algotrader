@@ -27,6 +27,7 @@ from app.schemas import (
     BacktestCreateIn,
     BacktestEventOut,
     BacktestExecutionClaimIn,
+    BacktestExecutionClaimOut,
     BacktestExecutionFaultIn,
     BacktestExecutionReconcileIn,
     BacktestExecutionReconcileOut,
@@ -181,11 +182,18 @@ async def record_backtest_worker_heartbeat(
     return await backtest_execution.record_heartbeat(db, **heartbeat.model_dump())
 
 
-@app.post("/backtest-execution/claim", response_model=BacktestRunMutationOut)
+@app.post(
+    "/backtest-execution/claim",
+    response_model=BacktestExecutionClaimOut,
+    response_model_exclude_none=True,
+)
 async def claim_backtest_execution(
     claim: BacktestExecutionClaimIn, db: AsyncSession = Depends(get_db)
 ):
-    return {"updated": await backtest_execution.claim(db, **claim.model_dump())}
+    try:
+        return {"updated": await backtest_execution.claim(db, **claim.model_dump())}
+    except backtest_execution.CacheWorkerPreferredError as deferred:
+        return {"updated": False, "retry_after_seconds": deferred.retry_after_seconds}
 
 
 @app.post("/backtest-execution/settle", response_model=BacktestRunMutationOut)
