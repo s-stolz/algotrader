@@ -73,7 +73,7 @@ class OpeningRangeBreakoutTests(unittest.TestCase):
 
     def test_spread_affects_fill_but_only_candle_prices_trigger_a_breakout(self):
         range_bars = formation("10")
-        range_end = range_bars[-1]["timestamp_ms"] + 5 * 60_000
+        range_end = int(range_bars[-1]["timestamp_ms"]) + 5 * 60_000
         crossing = range_end + 60_000
         for side, edge, high, low, fill_price in (
             (OrderSide.BUY, 100, 100.05, 99.95, 100.04),
