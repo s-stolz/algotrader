@@ -17,6 +17,7 @@ from domain.orders import (
     OrderAction,
     OrderCommand,
     OrderProtection,
+    executable_fill_price,
 )
 from domain.risk import (
     CommissionPolicy,
@@ -387,7 +388,7 @@ def execute_order_event(  # noqa: C901
             timestamp_ms,
             side,
             abs(base.position),
-            opening + config.quote_offset(side),
+            executable_fill_price(opening + config.quote_offset(side), side, config.slippage_bps),
             config,
             reason=ExitReason.SIGNAL,
         )
@@ -551,11 +552,9 @@ def _at_price(  # noqa: C901
         if invalid:
             state.record(timestamp, key, "constraint_cancelled")
             continue
-        fill_price = quote * (1 + direction * config.slippage_bps / 10000)
-        if order.limit_price is not None:
-            fill_price = (
-                min(fill_price, order.price) if direction > 0 else max(fill_price, order.price)
-            )
+        fill_price = executable_fill_price(
+            quote, order.side, config.slippage_bps, order.limit_price
+        )
         rejection = None
         if increasing and order.resolve_protection_at_fill:
             protection = (order.protection or OrderProtection()).at_entry_fill(
@@ -591,10 +590,9 @@ def _at_price(  # noqa: C901
                     timestamp,
                     order.side,
                     abs(state.position),
-                    quote,
+                    fill_price,
                     config,
                     order_id=key,
-                    limit=order.limit_price,
                 )
             state.record(timestamp, key, rejection)
             continue
@@ -604,10 +602,9 @@ def _at_price(  # noqa: C901
             timestamp,
             order.side,
             quantity,
-            quote,
+            fill_price,
             config,
             order_id=key,
-            limit=order.limit_price,
         )
         if increasing:
             state.entries_today += 1
@@ -704,7 +701,7 @@ def _protect(
             timestamp,
             side,
             abs(state.position),
-            quote,
+            executable_fill_price(quote, side, config.slippage_bps),
             config,
             reason=ExitReason.STOP_LOSS,
         )
@@ -722,9 +719,8 @@ def _protect(
                 timestamp,
                 side,
                 min(quantity, abs(state.position)),
-                quote,
+                executable_fill_price(quote, side, config.slippage_bps, level),
                 config,
-                limit=level,
                 reason=ExitReason.TAKE_PROFIT,
                 take_profit_override=level,
             )
@@ -736,17 +732,13 @@ def _fill(
     timestamp: int,
     side: OrderSide,
     quantity: float,
-    raw_price: float,
+    price: float,
     config: EventOrderConfig,
-    limit: float | None = None,
     reason: ExitReason | None = None,
     take_profit_override: float | None = None,
     order_id: str | None = None,
 ) -> Fill:
     direction = 1 if side == OrderSide.BUY else -1
-    price = raw_price * (1 + direction * config.slippage_bps / 10_000)
-    if limit is not None:
-        price = min(price, limit) if direction > 0 else max(price, limit)
     if price <= 0:
         raise ValueError("Execution costs produced a nonpositive fill price")
     multiplier = config.instrument.contract_multiplier if config.instrument else 1.0
@@ -820,7 +812,7 @@ def _deplete(
             timestamp,
             side,
             abs(state.position),
-            price + config.quote_offset(side),
+            executable_fill_price(price + config.quote_offset(side), side, config.slippage_bps),
             config,
             reason=ExitReason.ACCOUNT_DEPLETED,
         )

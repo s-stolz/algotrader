@@ -40,6 +40,16 @@ class CandleQuotes:
         return self.ask_offset if side == OrderSide.BUY else self.bid_offset
 
 
+def executable_fill_price(
+    quote: float, side: OrderSide, slippage_bps: float, limit: float | None = None
+) -> float:
+    direction = 1 if side == OrderSide.BUY else -1
+    price = quote * (1 + direction * slippage_bps / 10_000)
+    if limit is None:
+        return price
+    return min(price, limit) if side == OrderSide.BUY else max(price, limit)
+
+
 @dataclass(frozen=True)
 class TakeProfitTier:
     price: float
