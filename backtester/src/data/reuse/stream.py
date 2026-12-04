@@ -24,17 +24,19 @@ def feature_stream(
     bars: pd.DataFrame,
     feature_bars: Mapping[str, pd.DataFrame] | None,
 ):
-    sources = needs_source_inputs(strategy)
+    uses_source_inputs = needs_source_inputs(strategy)
     cache = active_cache.get()
     if cache is None:
         return EventDrivenFeatureStream(
             strategy=strategy,
             symbol=symbol,
             timeframe=timeframe,
-            bars=bars if sources else None,
+            bars=bars if uses_source_inputs else None,
             feature_bars=feature_bars,
         )
-    return CachedFeatureStream(cache, strategy, symbol, timeframe, bars, feature_bars, sources)
+    return CachedFeatureStream(
+        cache, strategy, symbol, timeframe, bars, feature_bars, uses_source_inputs
+    )
 
 
 class CachedFeatureStream:
@@ -46,16 +48,18 @@ class CachedFeatureStream:
         timeframe: str,
         bars: pd.DataFrame,
         feature_bars: Mapping[str, pd.DataFrame] | None,
-        sources: bool,
+        uses_source_inputs: bool,
     ) -> None:
         self.cache = cache
-        self.sources = sources
+        self.uses_source_inputs = uses_source_inputs
         self.timestamps = bars["timestamp_ms"].to_numpy(dtype=np.int64)
         self.position = 0
         self.readers = {}
         self.writers = {}
         missing = []
-        series = FeatureSeries(cache, "source_update" if sources else "update", bars, feature_bars)
+        series = FeatureSeries(
+            cache, "source_update" if uses_source_inputs else "update", bars, feature_bars
+        )
         for item in strategy.indicator_requirements:
             identity = series.identity(item)
             entry = cache.find(*identity)
@@ -73,7 +77,7 @@ class CachedFeatureStream:
                 strategy=replace(strategy, indicator_requirements=(item,)),
                 symbol=symbol,
                 timeframe=timeframe,
-                bars=bars if sources else None,
+                bars=bars if uses_source_inputs else None,
                 feature_bars=feature_bars,
             )
             for item in missing
@@ -95,7 +99,7 @@ class CachedFeatureStream:
         if self.position == len(self.timestamps):
             self.cache.completed.extend(entry for entry, _ in self.writers.values())
         ready = all(np.isfinite(value) for value in values.values())
-        if self.sources:
+        if self.uses_source_inputs:
             features["indicators_available"] = float(ready)
         elif not ready:
             return None
