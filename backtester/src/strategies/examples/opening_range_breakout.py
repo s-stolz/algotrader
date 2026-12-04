@@ -2,7 +2,6 @@
 
 import re
 from typing import Annotated, Mapping, Sequence
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import numpy as np
 from domain.enums import OrderSide
@@ -18,13 +17,13 @@ def _validate_session(parameters: Mapping[str, object]) -> None:
     for name in ("start_time", "end_time", "close_time"):
         value = parameters[name]
         if not isinstance(value, str) or not re.fullmatch(
-            r"(?:[01][0-9]|2[0-3]):[0-5][0-9]|24:00", value
+            r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value
         ):
-            reject_combination(name, message="Enter a local time in HH:MM format")
+            reject_combination(name, message="Enter a UTC time in HH:MM format")
     if (
         not str(parameters["start_time"])
         < str(parameters["end_time"])
-        < str(parameters["close_time"])
+        < _cutoff(str(parameters["close_time"]))
     ):
         reject_combination(
             "start_time",
@@ -32,15 +31,15 @@ def _validate_session(parameters: Mapping[str, object]) -> None:
             "close_time",
             message="Range start, range end, and session cutoff must be in increasing order",
         )
-    try:
-        ZoneInfo(str(parameters["timezone"]))
-    except (ValueError, ZoneInfoNotFoundError):
-        reject_combination("timezone", message="Enter a valid IANA timezone")
+
+
+def _cutoff(clock: str) -> str:
+    return "24:00" if clock == "00:00" else clock
 
 
 @register_strategy(
     "opening_range_breakout",
-    1,
+    2,
     display_name="Opening Range Breakout",
     execution_mode="orders",
     provides=("stop_loss", "take_profit"),
@@ -48,25 +47,34 @@ def _validate_session(parameters: Mapping[str, object]) -> None:
 )
 def build_opening_range_breakout(
     *,
-    start_time: Annotated[str, ParameterInfo(display_name="Range start")] = "09:30",
-    end_time: Annotated[str, ParameterInfo(display_name="Range end")] = "10:00",
+    start_time: Annotated[
+        str, ParameterInfo(display_name="Range start (UTC)", input_format="time")
+    ] = "09:30",
+    end_time: Annotated[
+        str, ParameterInfo(display_name="Range end (UTC)", input_format="time")
+    ] = "10:00",
     close_time: Annotated[
         str,
         ParameterInfo(
-            display_name="Session cutoff",
-            description="Expire entries. Close open trades when take profit is Strategy-provided.",
+            display_name="Session cutoff (UTC)",
+            input_format="time",
+            description=(
+                "Pending entries expire at this time. With Strategy-provided take profit, an open "
+                "trade closes at the first executable open at or after the cutoff. Midnight "
+                "means the end of the session day."
+            ),
         ),
     ] = "16:00",
-    timezone: Annotated[str, ParameterInfo(display_name="Session timezone")] = "America/New_York",
 ) -> StrategyDefinition:
-    """Trade the first break one tick outside the completed range. The Strategy-provided
-    stop uses the opposite edge. Strategy-provided take profit exits at the session cutoff.
+    """Trade one tick outside the UTC opening range. The Strategy-provided stop uses the
+    opposite edge. Strategy-provided take profit exits at the session cutoff.
     """
-    _validate_session(
-        dict(start_time=start_time, end_time=end_time, close_time=close_time, timezone=timezone)
-    )
+    _validate_session(dict(start_time=start_time, end_time=end_time, close_time=close_time))
     parameters = dict(
-        start_time=start_time, end_time=end_time, extension_end_time=close_time, timezone=timezone
+        start_time=start_time,
+        end_time=end_time,
+        extension_end_time=_cutoff(close_time),
+        timezone="UTC",
     )
     outputs = ("range_high", "range_low", "range_end_ms", "extension_end_ms")
 

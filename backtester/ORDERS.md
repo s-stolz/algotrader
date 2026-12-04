@@ -1,18 +1,7 @@
 # Order-based backtests
 
-Set `execution.execution_mode` to `orders` and explicitly set `candle_quote` to
-`bid`, `ask`, or `mid`. Supply an `OrderStrategyModel` on the strategy definition.
-The `opening_range_breakout` example arms two stop-market orders one Market tick
-outside the completed 09:30–10:00 New York range. The first fill cancels the other
-entry. A missing formation candle or an open position at range completion skips
-that session. Range times, timezone, and the 16:00 cutoff are configurable.
-Choose a strategy timeframe whose candles align with both range boundaries.
-M1, M5, M15, and M30 all align with the default range.
-Pending entries expire at the cutoff. The Strategy-provided stop uses the
-opposite edge. Strategy-provided take profit closes at the first executable
-open at or after the cutoff, even after an overnight gap. A Setup percentage
-target replaces the timed exit and uses the actual fill as its reference. Existing strategies retain target-based,
-next-open execution unless order mode is selected.
+Order-mode runs use `execution.execution_mode="orders"` and require a
+`candle_quote` of `bid`, `ask`, or `mid`.
 
 ## Two clocks
 
@@ -25,7 +14,6 @@ alone cannot establish a candle's aggregation interval. No coarse fallback occur
 Commands carry the **close boundary**, not the strategy candle's opening timestamp.
 A decision at 10:10 first affects the minute opening at 10:10. Execution of the
 preceding minute happens before that decision. Monthly closes use calendar months.
-The breakout can use a formation candle closing exactly at the Run start.
 Earlier warmup candles supply indicators. Unfinished strategy candles do not
 produce commands. Array builders must use causal calculations, just as existing
 vectorized strategies must; sequential builders only receive the previous and

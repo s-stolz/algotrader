@@ -219,7 +219,7 @@ class TestBacktestPreviewRoutes(unittest.TestCase):
 
     def test_order_mode_preview_preserves_execution_assumptions(self) -> None:
         definition = _definition()
-        definition["strategy"] = {"strategy_id": "opening_range_breakout", "strategy_version": 1}
+        definition["strategy"] = {"strategy_id": "opening_range_breakout", "strategy_version": 2}
         definition["parameter_axes"] = {}
         definition["execution"].update(
             execution_mode="orders",

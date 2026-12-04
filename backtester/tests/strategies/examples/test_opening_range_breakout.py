@@ -1,8 +1,7 @@
 import unittest
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal
-from zoneinfo import ZoneInfo
 
 import pandas as pd
 from app.backtest_runner import run_backtest
@@ -12,11 +11,9 @@ from domain.risk import InstrumentSpec, ProtectionSetting, SizingPolicy
 from domain.types import BacktestRequest, ExecutionConfig, StrategyConfig
 
 
-def ny(day, clock):
-    local = datetime.fromisoformat(f"2025-03-{day}T{clock}").replace(
-        tzinfo=ZoneInfo("America/New_York")
-    )
-    return int(local.timestamp() * 1000)
+def utc_ms(day, clock):
+    timestamp = datetime.fromisoformat(f"2025-03-{day}T{clock}").replace(tzinfo=timezone.utc)
+    return int(timestamp.timestamp() * 1000)
 
 
 def candle(
@@ -26,7 +23,7 @@ def candle(
 
 
 def formation(day):
-    return [candle(ny(day, f"09:{minute}")) for minute in range(30, 60, 5)]
+    return [candle(utc_ms(day, f"09:{minute}")) for minute in range(30, 60, 5)]
 
 
 class OpeningRangeBreakoutTests(unittest.TestCase):
@@ -45,7 +42,7 @@ class OpeningRangeBreakoutTests(unittest.TestCase):
             timeframe="M5",
             start_ms=start_ms or strategy_bars[0]["timestamp_ms"],
             end_ms=minutes[-1]["timestamp_ms"] + 60000,
-            strategy=StrategyConfig("opening_range_breakout", parameters or {}, 1),
+            strategy=StrategyConfig("opening_range_breakout", parameters or {}, 2),
             execution=ExecutionConfig(
                 execution_mode="orders",
                 candle_quote=candle_quote,
@@ -93,25 +90,25 @@ class OpeningRangeBreakoutTests(unittest.TestCase):
                 self.assertEqual((fill.side, fill.timestamp_ms), (side, crossing))
                 self.assertAlmostEqual(fill.price, fill_price)
 
-    def test_strict_break_gap_and_timed_exit_across_dst(self):
+    def test_strict_break_gap_and_utc_exit_across_dst(self):
         for day in ("07", "10"):
             with self.subTest(day=day):
                 result = self.run_engines(
                     formation(day),
                     [
-                        candle(ny(day, "10:00")),
-                        candle(ny(day, "10:01"), 101, 101, 100, 100),
-                        candle(ny(day, "16:02"), 102, 102, 102, 102),
+                        candle(utc_ms(day, "10:00")),
+                        candle(utc_ms(day, "10:01"), 101, 101, 100, 100),
+                        candle(utc_ms(day, "16:02"), 102, 102, 102, 102),
                     ],
                 )
                 entry, exit_fill = result.fills
                 self.assertEqual(
                     (entry.timestamp_ms, entry.price, entry.stop_loss_price),
-                    (ny(day, "10:01"), 101, 98),
+                    (utc_ms(day, "10:01"), 101, 98),
                 )
                 self.assertEqual(
                     (exit_fill.timestamp_ms, exit_fill.price, exit_fill.exit_reason),
-                    (ny(day, "16:02"), 102, ExitReason.SIGNAL),
+                    (utc_ms(day, "16:02"), 102, ExitReason.SIGNAL),
                 )
                 events = result.diagnostics["order_events"]
                 self.assertEqual(
@@ -120,11 +117,22 @@ class OpeningRangeBreakoutTests(unittest.TestCase):
                 )
                 self.assertEqual(sum(e["outcome"] == "oco_cancelled" for e in events), 1)
 
+    def test_midnight_cutoff_closes_at_the_start_of_the_next_utc_day(self):
+        opening = utc_ms("10", "10:00")
+        cutoff = utc_ms("11", "00:00")
+        result = self.run_engines(
+            formation("10"),
+            [candle(opening, 101, 101, 101, 101), candle(cutoff, 102, 102, 102, 102)],
+            parameters={"close_time": "00:00"},
+        )
+        self.assertEqual([fill.timestamp_ms for fill in result.fills], [opening, cutoff])
+        self.assertEqual(result.fills[-1].exit_reason, ExitReason.SIGNAL)
+
     def test_first_post_range_minute_can_break_and_close_back_inside(self):
         result = self.run_engines(
             formation("10"),
-            [candle(ny("10", "10:00"), 99, 99.5, 97.99, 99)],
-            start_ms=ny("10", "10:00"),
+            [candle(utc_ms("10", "10:00"), 99, 99.5, 97.99, 99)],
+            start_ms=utc_ms("10", "10:00"),
             slippage_bps=10,
         )
         (entry,) = result.fills
@@ -136,10 +144,10 @@ class OpeningRangeBreakoutTests(unittest.TestCase):
         result = self.run_engines(
             formation("10") + formation("11"),
             [
-                candle(ny("10", "10:00"), 102, 102, 102, 102),
-                candle(ny("10", "16:00"), 102, 102, 102, 102),
-                candle(ny("11", "10:00"), 102, 109, 102, 108),
-                candle(ny("11", "10:01"), 99, 101, 96, 98),
+                candle(utc_ms("10", "10:00"), 102, 102, 102, 102),
+                candle(utc_ms("10", "16:00"), 102, 102, 102, 102),
+                candle(utc_ms("11", "10:00"), 102, 109, 102, 108),
+                candle(utc_ms("11", "10:01"), 99, 101, 96, 98),
             ],
             stop_loss=ProtectionSetting("percent", 2),
             take_profit=ProtectionSetting("percent", 5),
@@ -149,7 +157,7 @@ class OpeningRangeBreakoutTests(unittest.TestCase):
         self.assertAlmostEqual(entry.stop_loss_price, 99.96)
         self.assertAlmostEqual(entry.take_profit_price, 107.10)
         self.assertEqual(exit_fill.exit_reason, ExitReason.TAKE_PROFIT)
-        self.assertEqual(exit_fill.timestamp_ms, ny("11", "10:00"))
+        self.assertEqual(exit_fill.timestamp_ms, utc_ms("11", "10:00"))
         self.assertEqual(
             sum(
                 e["outcome"] == "position_open_ignored" for e in result.diagnostics["order_events"]
@@ -161,9 +169,9 @@ class OpeningRangeBreakoutTests(unittest.TestCase):
         result = self.run_engines(
             formation("10")[:2] + formation("10")[3:] + formation("11"),
             [
-                candle(ny("10", "10:00"), 99, 110, 90, 99),
-                candle(ny("11", "10:00")),
-                candle(ny("11", "10:18"), 99, 110, 90, 99),
+                candle(utc_ms("10", "10:00"), 99, 110, 90, 99),
+                candle(utc_ms("11", "10:00")),
+                candle(utc_ms("11", "10:18"), 99, 110, 90, 99),
             ],
             parameters={"close_time": "10:15"},
         )
@@ -174,11 +182,11 @@ class OpeningRangeBreakoutTests(unittest.TestCase):
                 for e in result.diagnostics["order_events"]
                 if e["outcome"] == "expired"
             ],
-            [ny("11", "10:15")] * 2,
+            [utc_ms("11", "10:15")] * 2,
         )
 
     def test_ambiguous_minute_uses_run_policy(self):
-        bars = [candle(ny("10", "10:00"), 99, 101, 97, 99)]
+        bars = [candle(utc_ms("10", "10:00"), 99, 101, 97, 99)]
         for policy in (IntrabarExecutionPolicy.CONSERVATIVE, IntrabarExecutionPolicy.OPTIMISTIC):
             result = self.run_engines(formation("10"), bars, intrabar_execution_policy=policy)
             self.assertEqual(len(result.trades), 1)

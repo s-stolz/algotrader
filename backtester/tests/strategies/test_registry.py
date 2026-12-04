@@ -28,6 +28,18 @@ class TestStrategyRegistry(unittest.TestCase):
         self.assertEqual(catalog["opening_range_breakout"]["execution_mode"], "orders")
         self.assertEqual(catalog["sma_crossover"]["execution_mode"], "targets")
 
+    def test_opening_range_session_parameter_metadata(self) -> None:
+        entry = next(
+            item for item in strategy_catalog() if item["strategy_id"] == "opening_range_breakout"
+        )
+        fields = cast(list[dict[str, object]], entry["parameters"])
+        self.assertEqual(
+            {field["name"]: field["input_format"] for field in fields if "input_format" in field},
+            {"start_time": "time", "end_time": "time", "close_time": "time"},
+        )
+        descriptions = {field["name"] for field in fields if field.get("description")}
+        self.assertIn("close_time", descriptions)
+
     def test_local_modules_are_discovered_without_importing_supporting_directories(self) -> None:
         strategy_catalog()
         package = importlib.import_module("strategies.custom")
