@@ -85,6 +85,10 @@ export function buildBacktestRequest(
           )) as Array<null | boolean | number | string>;
       } else if (parameter.type === 'str') {
         values = [...stringValues(parameter)];
+        if (parameter.input_format && values.includes(''))
+          throw new Error(
+            `Choose a time for ${parameter.display_name || parameter.name}.`,
+          );
       } else {
         values =
           input.valuesText === ''

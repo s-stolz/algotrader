@@ -113,6 +113,7 @@ export interface StrategyParameterSchema {
   exclusive_maximum?: boolean;
   choices?: Array<number | string>;
   description?: string;
+  input_format?: 'time';
   display_name?: string;
 }
 
@@ -164,6 +165,8 @@ function isStrategyParameterSchema(
     (!('exclusive_maximum' in value) ||
       (value.exclusive_maximum === true && isFiniteNumber(value.maximum))) &&
     (value.purpose === undefined || isSetupSource(value.purpose)) &&
+    (!('input_format' in value) ||
+      (value.type === 'str' && value.input_format === 'time')) &&
     (!('description' in value) || typeof value.description === 'string') &&
     (!('display_name' in value) || typeof value.display_name === 'string') &&
     (!('choices' in value) ||

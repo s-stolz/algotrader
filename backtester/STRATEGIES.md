@@ -11,9 +11,11 @@ version.
 Annotate every public builder parameter with `bool`, `int`, `float`, `str`, or
 `T | None`. Signature order is catalog and parameter order. A parameter with
 no default is required; a default is materialized into each accepted immutable
-request. Use `Annotated[T, ParameterInfo(...)]` only for numeric minimum/maximum,
-restricted numeric/string choices, descriptions, or display names. Boolean
-choices are implicit. Keep internal constants in the builder body, not in its
+request. Use `Annotated[T, ParameterInfo(...)]` for numeric bounds, restricted choices,
+display names, and descriptions. The Parameters tab shows descriptions in help
+popovers beside the field labels. For a local clock time stored as an `HH:mm`
+string, set `input_format="time"` to show a time picker.
+Boolean choices are implicit. Keep internal constants in the builder body, not in its
 signature. There is no second registry manifest to update.
 
 Order builders declare `execution_mode="orders"` on `register_strategy`; the

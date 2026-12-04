@@ -45,6 +45,7 @@ class ParameterInfo:
     description: str | None = None
     purpose: SetupPurpose | None = None
     display_name: str | None = None
+    input_format: Literal["time"] | None = None
 
 
 @dataclass(frozen=True)
@@ -260,6 +261,7 @@ def _parameter_schema(entry: RegisteredStrategy) -> list[dict[str, object]]:
             ("exclusive_maximum", metadata.exclusive_maximum or None),
             ("choices", list(metadata.choices) if metadata.choices is not None else None),
             ("description", metadata.description),
+            ("input_format", metadata.input_format),
             ("display_name", metadata.display_name),
             ("purpose", metadata.purpose),
         ):
@@ -306,6 +308,8 @@ def _parameter_type(
 def _validate_metadata(name: str, kind: str, metadata: ParameterInfo) -> None:
     if metadata.purpose is not None and metadata.purpose not in _ALL_SETUP_SOURCES:
         raise ValueError(f"Unknown parameter purpose for {name}")
+    if metadata.input_format is not None and (kind != "str" or metadata.input_format != "time"):
+        raise ValueError(f"Invalid parameter input format for {name}")
     _validate_bounds(name, metadata)
     if metadata.choices is None:
         return

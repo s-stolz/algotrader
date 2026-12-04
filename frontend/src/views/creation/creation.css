@@ -46,8 +46,13 @@
   border-bottom: 1px solid var(--design-color-border);
   min-width: 0;
 }
-:deep(.parameter-field > :not(.parameter-label):not(.parameter-mode)) {
+:deep(.parameter-field > :not(.parameter-heading):not(.parameter-mode)) {
   grid-column: 1 / -1;
+}
+:deep(.parameter-heading) {
+  display: flex;
+  align-items: center;
+  gap: var(--design-space-xs);
 }
 .creation-fields :deep(.parameter-label) {
   display: flex;

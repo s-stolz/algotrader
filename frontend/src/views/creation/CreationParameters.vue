@@ -15,16 +15,22 @@
         :key="parameter.name"
         class="parameter-field"
       >
-        <label
-          class="parameter-label"
-          :for="`parameter-${parameter.name}`"
-        >
-          <span
-            >{{ parameter.display_name || parameter.name
-            }}<span v-if="parameter.required"> *</span></span
+        <div class="parameter-heading">
+          <label
+            class="parameter-label"
+            :for="`parameter-${parameter.name}`"
           >
+            {{ parameter.display_name || parameter.name
+            }}<span v-if="parameter.required"> *</span>
+          </label>
+          <BacktestFieldHelp
+            v-if="parameter.description"
+            :label="parameter.display_name || parameter.name"
+          >
+            <p>{{ parameter.description }}</p>
+          </BacktestFieldHelp>
           <CreationParameterChange :name="parameter.name" />
-        </label>
+        </div>
         <BaseSelect
           v-if="!parameter.purpose"
           size="small"
@@ -70,6 +76,16 @@
             :min="parameter.minimum"
             :max="parameter.maximum"
             :precision="parameter.type === 'int' ? 0 : undefined"
+            :data-testid="`creation-param-${parameter.name}`"
+            @update:value="setParameter(parameter.name, $event)"
+          />
+          <CreationParameterTime
+            v-else-if="parameter.input_format"
+            :value="stringValue(parameter.name)"
+            :clearable="parameter.nullable"
+            :disabled="!parameterActive(parameter)"
+            :id="`parameter-${parameter.name}`"
+            :label="parameter.display_name || parameter.name"
             :data-testid="`creation-param-${parameter.name}`"
             @update:value="setParameter(parameter.name, $event)"
           />
@@ -126,7 +142,14 @@
               :key="index"
               class="string-value"
             >
+              <CreationParameterTime
+                v-if="parameter.input_format"
+                :value="value"
+                :label="`${parameter.display_name || parameter.name} value ${index + 1}`"
+                @update:value="stringValues(parameter)[index] = $event ?? ''"
+              />
               <n-input
+                v-else
                 class="string-value-input"
                 type="textarea"
                 :value="value"
@@ -145,9 +168,11 @@
               size="small"
               :data-testid="`selections-add-${parameter.name}`"
               @click="stringValues(parameter).push('')"
-              >Add string value</n-button
+              >{{
+                parameter.input_format ? 'Add time' : 'Add string value'
+              }}</n-button
             >
-            <small
+            <small v-if="!parameter.input_format"
               >Each field is one exact string. An empty field is an empty
               string.</small
             >
@@ -203,7 +228,6 @@
               :precision="parameter.type === 'int' ? 0 : undefined"
           /></label>
         </div>
-        <small v-if="parameter.description">{{ parameter.description }}</small>
         <small
           v-if="parameterError(parameter)"
           role="alert"
@@ -216,6 +240,8 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { StrategyParameterSchema } from '@/types/backtest/requests';
+import BacktestFieldHelp from '../BacktestFieldHelp.vue';
+import CreationParameterTime from './CreationParameterTime.vue';
 import CreationParameterChange from './CreationParameterChange.vue';
 import { NButton, NInput, NInputNumber } from 'naive-ui';
 import BaseSelect from '@/components/Common/BaseSelect.vue';
