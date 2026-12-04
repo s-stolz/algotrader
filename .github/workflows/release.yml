@@ -202,6 +202,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v5
         with:
           name: release-bundle
@@ -212,6 +214,11 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           notes="For a new installation, download [algotrader-${RELEASE_TAG}.zip](https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/algotrader-${RELEASE_TAG}.zip) for macOS, Windows, or Linux. Extract it and follow README.md. For an existing installation, follow the [upgrade guide](https://github.com/${GITHUB_REPOSITORY}/blob/${RELEASE_TAG}/release/docs/operations.md#upgrade), including the one-time download for v0.0.1 users."
+          ref="refs/tags/$RELEASE_TAG"
+          if [[ $(git cat-file -t "$ref") == tag ]]; then
+            annotation=$(git cat-file tag "$ref" | sed '1,/^$/d; /^-----BEGIN \(PGP\|SSH\|SIGNED MESSAGE\).*-----$/,$d')
+            notes="$annotation"$'\n\n'"$notes"
+          fi
           args=(--verify-tag --generate-notes --notes "$notes")
           if [[ "$RELEASE_TAG" == *-* ]]; then args+=(--prerelease); fi
           gh release create "$RELEASE_TAG" output/*.zip output/*.sha256 "${args[@]}"

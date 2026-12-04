@@ -3,13 +3,35 @@
 This guide is for maintainers. Users should follow the
 [installation guide](../README.md).
 
-Push `vMAJOR.MINOR.PATCH` or a prerelease such as `v0.2.0-alpha.1` for a commit
-contained in `main`. The workflow refuses tags outside main and refuses to
+After your changes reach `main`, run the release script
+from the repository root. Choose `patch`, `minor`, or `major`.
+
+```sh
+./scripts/release.sh patch --dry-run   # Preview the tag and commit
+./scripts/release.sh patch             # Edit optional notes, then push the tag
+./scripts/release.sh minor --notes 'Adds CSV export for backtest results.'
+```
+
+The script bumps the highest stable version tagged on `origin` and tags the
+fetched tip of `origin/main`. For a prerelease, manually push a tag such as
+`v0.2.0-alpha.1` for a commit contained in `main`.
+The workflow refuses tags outside main and refuses to
 replace an existing GitHub Release. It tests source, builds ARM64/AMD64 images,
 checks anonymous access, runs disposable image/storage smoke tests on native
 runners for both architectures, then publishes the ZIP and its checksum.
 
-Release notes identify `algotrader-VERSION.zip` as the installer for all supported
+In a terminal, the script opens a temporary Markdown file in your Git editor.
+For VS Code, run `GIT_EDITOR="code --wait" ./scripts/release.sh patch`.
+Save and close the file to publish your notes, or leave it empty to use only
+the default notes. Use `--notes 'text'` for automation or `--notes ''` to skip
+the editor. Without a terminal, the editor is skipped. A dry run always stops
+before editing or tagging.
+
+The script stores custom notes in an annotated Git tag. If its push fails,
+retry with `git push origin refs/tags/TAG`, substituting the tag printed by
+the script. The workflow places the annotation above the installation and
+upgrade instructions and asks GitHub to append its generated changelog.
+The notes identify `algotrader-VERSION.zip` as the installer for all supported
 platforms. The `.zip.sha256` asset verifies that download. GitHub automatically
 adds source archives; those are for working with the source checkout.
 
