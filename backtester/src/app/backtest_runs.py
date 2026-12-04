@@ -26,6 +26,7 @@ from domain.types import (
     BacktestRunRecord,
     BacktestTradeRecord,
 )
+from strategies.base import StrategyDefinition
 from strategies.registry import (
     InvalidParameterCombinationError,
     InvalidStrategyParameterError,
@@ -203,6 +204,10 @@ class BacktestRunService:
 
 
 def _validate_submission(request: BacktestRequest) -> BacktestRequest:
+    return validate_run_inputs(request)[0]
+
+
+def validate_run_inputs(request: BacktestRequest) -> tuple[BacktestRequest, StrategyDefinition]:
     _validate_request_shape(request)
     _validate_execution(request)
     return _validate_strategy(request)
@@ -247,7 +252,9 @@ def _validate_execution(request: BacktestRequest) -> None:
         raise InvalidBacktestRequestError("Unsupported execution configuration")
 
 
-def _validate_strategy(request: BacktestRequest) -> BacktestRequest:  # noqa: C901
+def _validate_strategy(  # noqa: C901
+    request: BacktestRequest,
+) -> tuple[BacktestRequest, StrategyDefinition]:
     if request.strategy.strategy_version is None:
         raise InvalidBacktestRequestError("strategy_version is required")
     try:
@@ -275,7 +282,7 @@ def _validate_strategy(request: BacktestRequest) -> BacktestRequest:  # noqa: C9
             raise InvalidBacktestRequestError(
                 "Target transforms cannot be used with explicit orders"
             )
-        return replace(request, strategy=resolved)
+        return replace(request, strategy=resolved), strategy
     if strategy.order_model is not None:
         raise InvalidBacktestRequestError("Order strategies require execution_mode=orders")
     sizing = request.execution.sizing
@@ -296,7 +303,7 @@ def _validate_strategy(request: BacktestRequest) -> BacktestRequest:  # noqa: C9
             )
     if not strategy.is_v1_parity_compatible:
         raise InvalidBacktestRequestError("Backtest requests require a v1 declarative bar strategy")
-    return replace(request, strategy=resolved)
+    return replace(request, strategy=resolved), strategy
 
 
 def _is_epoch_millisecond(value: object) -> bool:

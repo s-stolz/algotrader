@@ -76,7 +76,7 @@ class BacktestService:
             raise ValueError("submission_id must be a nonempty client-generated identity")
         # Expansion reads the current Market catalog, strategy version, constraints,
         # defaults, and limit. No client preview rows or token cross this boundary.
-        expanded = self._preview.expand(definition)
+        expanded = self._preview.expand(definition, plan_reuse=True)
         shared = dict(BacktestRequestSnapshot.from_request(definition.shared_request).payload)
         for key in ("symbols", "exchange", "timeframe"):
             shared.pop(key)

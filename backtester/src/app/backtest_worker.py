@@ -184,6 +184,8 @@ class BacktestWorker:
             if isinstance(self._child_executor, ProcessBacktestChildExecutor):
                 outcome = self._child_executor.execute(
                     selected.request_snapshot,
+                    backtest_id=selected.backtest_id,
+                    run_ordinal=selected.run_ordinal,
                     on_poll=lambda: self._control_cancellation(selected.run_id),
                     on_progress=lambda stage: self._publish_progress(selected.run_id, stage),
                     on_simulation=lambda processed, total: self._publish_simulation(
@@ -231,6 +233,17 @@ class BacktestWorker:
             return True
 
         compact_result = outcome
+        if outcome.reuse_counts is not None:
+            counts = outcome.reuse_counts
+            _LOGGER.info(
+                "Run input reuse: %d candle requests, %d cached candle ranges, "
+                "%d cached indicator outputs, %d capacity misses",
+                counts.candle_requests,
+                counts.candle_hits,
+                counts.indicator_hits,
+                counts.capacity_misses,
+                extra={"run_id": selected.run_id},
+            )
         self._publish_progress(selected.run_id, "saving")
         try:
             completed = self._lifecycle.settle_success(
@@ -455,6 +468,11 @@ class BacktestWorker:
             heartbeat_stop.set()
             if heartbeat_thread is not None and heartbeat_thread.is_alive():
                 heartbeat_thread.join()
+            if (
+                isinstance(self._child_executor, ProcessBacktestChildExecutor)
+                and self._operational_fault_code != "child_exit_unconfirmed"
+            ):
+                self._child_executor.input_cache.close()
             self._close_transports()
 
     def _close_transports(self) -> None:

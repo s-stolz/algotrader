@@ -37,15 +37,18 @@ def build_feature_frame(
             feature_bars=feature_bars or {},
         )
 
+    from data.reuse.features import batch_columns
+
     run_indicator = _import_indicator_runner()
-    feature_input = _build_indicator_input_frame(bars)
+    feature_input = None
     featured = bars.copy()
 
-    for requirement in indicator_requirements:
+    def calculate(requirement: IndicatorFeatureRequirement) -> np.ndarray:
+        nonlocal feature_input
         indicator_id = requirement.indicator_id
         params = dict(requirement.parameters)
-        output_column = requirement.feature_name
-
+        if feature_input is None:
+            feature_input = _build_indicator_input_frame(bars)
         result_df = run_indicator(indicator_id, feature_input, params)
         if result_df.empty:
             raise ValueError(f"Indicator '{indicator_id}' returned no rows")
@@ -55,12 +58,15 @@ def build_feature_frame(
             output_key=requirement.resolve_output_key(str(bars["symbol"].iloc[0])),
             indicator_id=indicator_id,
         )
-        feature_values = np.asarray(
+        return np.asarray(
             pd.to_numeric(result_df[resolved_key], errors="coerce"),
             dtype=np.float64,
         )
-        featured[output_column] = feature_values
 
+    for name, column in batch_columns(
+        "batch", bars, None, strategy.indicator_requirements, calculate
+    ):
+        featured[name] = column
     return featured
 
 

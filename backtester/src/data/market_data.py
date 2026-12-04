@@ -173,6 +173,36 @@ def load_market_data_bundle(
         raise ValueError("Market data requires exactly one traded symbol")
     symbol = str(request.symbols[0])
     adapter = data_adapter or DatabaseAccessorHistoricalDataAdapter.for_request(request)
+    sources, start, predecessor_count = source_history(request, strategy)
+    frames = {}
+    for source in sorted(sources):
+        resolved_exchange = exchange if exchange is not None else request.exchange
+        frame = adapter.fetch_bars(
+            symbol=source,
+            timeframe=request.timeframe,
+            exchange=resolved_exchange,
+            start_ms=start,
+            end_ms=int(request.end_ms),
+        )
+        if predecessor_count:
+            prior = adapter.fetch_bars(
+                symbol=source,
+                timeframe=request.timeframe,
+                exchange=resolved_exchange,
+                start_ms=None,
+                end_ms=start,
+                limit=predecessor_count,
+            )
+            frame = pd.concat([prior, frame], ignore_index=True)
+        frames[source] = frame
+    traded = normalize_bar_data(bars=frames[symbol], symbol=symbol)
+    return BacktestMarketData(traded_bars=traded, feature_bars=frames)
+
+
+def source_history(
+    request: BacktestRequest, strategy: StrategyDefinition
+) -> tuple[set[str], int, int]:
+    symbol = request.symbols[0]
     sources = {symbol}
     start = compute_fetch_start_ms(
         start_ms=int(request.start_ms),
@@ -198,26 +228,4 @@ def load_market_data_bundle(
                 ),
             )
         predecessor_count = max(predecessor_count, plan.predecessor_bars)
-    frames = {}
-    for source in sorted(sources):
-        resolved_exchange = exchange if exchange is not None else request.exchange
-        frame = adapter.fetch_bars(
-            symbol=source,
-            timeframe=request.timeframe,
-            exchange=resolved_exchange,
-            start_ms=start,
-            end_ms=int(request.end_ms),
-        )
-        if predecessor_count:
-            prior = adapter.fetch_bars(
-                symbol=source,
-                timeframe=request.timeframe,
-                exchange=resolved_exchange,
-                start_ms=None,
-                end_ms=start,
-                limit=predecessor_count,
-            )
-            frame = pd.concat([prior, frame], ignore_index=True)
-        frames[source] = frame
-    traded = normalize_bar_data(bars=frames[symbol], symbol=symbol)
-    return BacktestMarketData(traded_bars=traded, feature_bars=frames)
+    return sources, start, predecessor_count

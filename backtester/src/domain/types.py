@@ -520,7 +520,8 @@ def _backtest_request_from_payload(
     _validate_payload_fields(
         "Backtest request",
         payload,
-        _REQUEST_PAYLOAD_FIELDS | (set(payload) & {"market_min_move", "instrument"}),
+        _REQUEST_PAYLOAD_FIELDS
+        | (set(payload) & {"market_min_move", "instrument", "input_reuse_until"}),
     )
     strategy = _mapping_field(payload, "strategy")
     execution = _mapping_field(payload, "execution")

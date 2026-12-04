@@ -141,7 +141,12 @@ def _fetch_candle_frame(client: CandleSourceClient, kwargs: dict[str, Any]) -> p
     }
     # Exhaust the stream inside the client context, including its completion check.
     # Concatenate once to avoid repeatedly copying the accumulated history.
-    frames = [pd.DataFrame(batch) for batch in client.stream_candles(**stream_kwargs) if batch]
+    frames = []
+    for batch in client.stream_candles(**stream_kwargs):
+        if batch:
+            frame = pd.DataFrame(batch)
+            frame.attrs["materialized"] = getattr(batch, "materialized", None)
+            frames.append(frame)
     if not frames:
         return pd.DataFrame(columns=pd.Index(REQUIRED_CANDLE_COLUMNS))
     return pd.concat(frames, ignore_index=True)

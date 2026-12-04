@@ -263,6 +263,21 @@ class TestBacktestPreviewRoutes(unittest.TestCase):
         self.assertEqual(response.status_code, 422)
         self.assertIn("Session end at 10:02 UTC", response.json()["detail"]["message"])
 
+    def test_largest_sma_lookback_runs_first_with_stable_direction_ties(self):
+        definition = _definition()
+        definition.update(
+            strategy={"strategy_id": "sma_crossover", "strategy_version": 2},
+            markets=[1],
+            timeframes=["M1"],
+            parameter_axes={"slow_window": {"mode": "values", "values": [10, 50, 20]}},
+        )
+        response = self.client.post("/backtests/preview", json=definition)
+        self.assertEqual(response.status_code, 200, response.text)
+        rows = response.json()["candidates"]
+        self.assertEqual([r["parameters"]["slow_window"] for r in rows], [50, 50, 20, 20, 10, 10])
+        self.assertEqual([r["allowed_directions"] for r in rows], ["long_only", "short_only"] * 3)
+        self.assertEqual([r["run_ordinal"] for r in rows], list(range(6)))
+
     def test_complete_ordered_preview_and_no_history(self) -> None:
         response = self.client.post("/backtests/preview", json=_definition())
         self.assertEqual(response.status_code, 200, response.text)

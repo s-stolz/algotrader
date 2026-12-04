@@ -7,9 +7,9 @@ from typing import Any, Mapping, NoReturn
 
 import numpy as np
 import pandas as pd
-from data.feature_stream import EventDrivenFeatureStream
 from data.indicator_inputs import needs_source_inputs
 from data.normalization import normalize_bar_data
+from data.reuse.stream import feature_stream
 from domain.enums import (
     AllowedDirections,
     BacktestEngine,
@@ -92,11 +92,11 @@ def run_event_driven_backtest(  # noqa: C901
         from engines.sized_targets_event_driven import run_sized_targets
 
         model = strategy.require_v1_parity_model()
-        stream = EventDrivenFeatureStream(
+        stream = feature_stream(
             strategy=strategy,
             symbol=symbol,
             timeframe=request.timeframe,
-            bars=normalized if needs_source_inputs(strategy) else None,
+            bars=normalized,
             feature_bars=feature_bars,
         )
         boundaries = close_timestamps(normalized, request.timeframe)
@@ -258,11 +258,11 @@ def _run_event_driven_loop(
     feature_bars: Mapping[str, pd.DataFrame] | None = None,
 ) -> _SequentialRunResult:
     bar_model = strategy.require_v1_parity_model()
-    stream = EventDrivenFeatureStream(
+    stream = feature_stream(
         strategy=strategy,
         symbol=symbol,
         timeframe=request.timeframe,
-        bars=bars if needs_source_inputs(strategy) else None,
+        bars=bars,
         feature_bars=feature_bars,
     )
 

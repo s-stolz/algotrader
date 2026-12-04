@@ -9,6 +9,7 @@ from decimal import Decimal, InvalidOperation
 from itertools import product
 from typing import Any, Callable, Iterable, Mapping, TypeVar, cast
 
+from data.reuse.planning import RunInputs, plan_inputs
 from db_accessor_client import normalize_timeframe_code
 from domain.enums import AllowedDirections
 from domain.risk import InstrumentSpec, SizingPolicy
@@ -26,7 +27,7 @@ from app.backtest_runs import (
     InvalidBacktestRequestError,
     _validate_execution,
     _validate_request_shape,
-    _validate_submission,
+    validate_run_inputs,
 )
 
 T = TypeVar("T")
@@ -63,7 +64,9 @@ class BacktestPreviewService:
         self._markets = markets
         self.max_candidate_count = max_candidate_count
 
-    def expand(self, definition: BacktestDefinition) -> dict[str, object]:
+    def expand(
+        self, definition: BacktestDefinition, *, plan_reuse: bool = False
+    ) -> dict[str, object]:
         shared = definition.shared_request
         schema = _strategy_schema(definition)
         selected_markets, timeframes, directions = _selection_axes(definition, self._markets)
@@ -98,7 +101,7 @@ class BacktestPreviewService:
         _validate_request_shape(probe)
         _validate_execution(probe)
         candidates, ready_count = _candidate_rows(
-            shared, selected_markets, timeframes, parameter_axes, directions, schedules
+            shared, selected_markets, timeframes, parameter_axes, directions, schedules, plan_reuse
         )
         return {
             "max_backtest_candidate_count": self.max_candidate_count,
@@ -272,8 +275,10 @@ def _candidate_rows(
     parameter_axes: list[tuple[str, list[object]]],
     directions: list[str],
     schedules: list[DailyTradingSchedule | None],
+    plan_reuse: bool,
 ) -> tuple[list[dict[str, object]], int]:
     candidates: list[dict[str, object]] = []
+    plans: dict[int, RunInputs] = {}
     ready_count = 0
     last_exclusion = None
     axes = [markets, timeframes, *(values for _, values in parameter_axes), directions, schedules]
@@ -308,7 +313,7 @@ def _candidate_rows(
             **({"daily_schedule": asdict(schedule)} if schedule is not None else {}),
         }
         try:
-            resolved = _validate_submission(request)
+            resolved, strategy = validate_run_inputs(request)
         except InvalidParameterCombinationError as exc:
             last_exclusion = exc
             row.update(
@@ -318,6 +323,7 @@ def _candidate_rows(
                 }
             )
         else:
+            plans[ordinal] = plan_inputs(resolved, strategy)
             row.update(
                 {
                     "status": "ready",
@@ -333,7 +339,43 @@ def _candidate_rows(
         raise InvalidBacktestRequestError(
             f"Backtest has no Ready candidates. {last_exclusion}", fields=last_exclusion.fields
         )
+    order_candidates(candidates, plans, plan_reuse)
     return candidates, ready_count
+
+
+def order_candidates(
+    candidates: list[dict[str, object]], plans: dict[int, RunInputs], plan_reuse: bool
+) -> None:
+    # Preserve the selected market/timeframe order and the positions of excluded rows.
+    groups: dict[tuple[object, object], list[int]] = {}
+    for index, row in enumerate(candidates):
+        if index in plans:
+            market = cast(dict[str, object], row["market"])
+            groups.setdefault((market["symbol_id"], row["timeframe"]), []).append(index)
+    last_use: dict[str, int] = {}
+    ordered_plans = {}
+    ordinal = 0
+    for indices in groups.values():
+        ordered = sorted(indices, key=lambda i: (plans[i].history_start, -plans[i].predecessors))
+        rows = [candidates[i] for i in ordered]
+        for position, source, row in zip(indices, ordered, rows, strict=True):
+            candidates[position] = row
+            row.update(candidate_ordinal=position, run_ordinal=ordinal)
+            ordered_plans[position] = plans[source]
+            last_use.update(dict.fromkeys(plans[source].groups, ordinal))
+            ordinal += 1
+    if not plan_reuse:
+        return
+    for position, plan in ordered_plans.items():
+        row = candidates[position]
+        request = cast(dict[str, object], row["request"])
+        until = {
+            key: last_use[key]
+            for key in sorted(plan.groups)
+            if last_use[key] > cast(int, row["run_ordinal"])
+        }
+        if until:
+            request["input_reuse_until"] = until
 
 
 def _unique(values: Iterable[T]) -> list[T]:

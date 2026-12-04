@@ -8,7 +8,8 @@ import os
 import signal
 import sys
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 from multiprocessing import get_context
 from multiprocessing.connection import Connection
 from multiprocessing.process import BaseProcess
@@ -17,8 +18,10 @@ from time import perf_counter
 from time import sleep as default_sleep
 from typing import Callable, Literal, Protocol, cast
 
-from adapters.db_accessor import HistoricalBarDataAdapter
+from adapters.db_accessor import DatabaseAccessorHistoricalDataAdapter, HistoricalBarDataAdapter
 from data.normalization import HistoricalDataUnavailableError
+from data.reuse.candles import CachedCandles
+from data.reuse.shared import CacheLease, Entry, ReuseCounts, RunCache, active_cache
 from domain.progress import STAGES, ProgressStage, observe_progress
 from domain.types import BacktestRequest, BacktestRequestSnapshot, BacktestResult, Fill, Trade
 from strategies.registry import (
@@ -27,6 +30,7 @@ from strategies.registry import (
 )
 
 from app.backtest_runner import run_backtest_with_market_data
+from app.input_cache import WorkerInputCache
 
 _LOGGER = logging.getLogger("app.backtest_worker")
 _DEFAULT_FAILURE_CODE = "backtest_failed"
@@ -54,6 +58,8 @@ class CompactBacktestResult:
     diagnostics: dict[str, object]
     execution_duration_ms: int
     replay_descriptor: dict[str, object] | None = None
+    completed_inputs: tuple[Entry, ...] = ()
+    reuse_counts: ReuseCounts | None = None
 
     @classmethod
     def from_result(
@@ -115,11 +121,14 @@ class ProcessBacktestChildExecutor:
         ) = None,
     ) -> None:
         self._execute_fn = execute_fn or execute_backtest_child
+        self.input_cache = WorkerInputCache()
 
     def execute(
         self,
         snapshot: BacktestRequestSnapshot,
         *,
+        backtest_id: str | None = None,
+        run_ordinal: int = 0,
         on_poll: Callable[[], bool | None] | None = None,
         on_progress: Callable[[ProgressStage], None] | None = None,
         on_simulation: Callable[[int, int], None] | None = None,
@@ -130,33 +139,28 @@ class ProcessBacktestChildExecutor:
         cancel_requested = context.Event()
         # One writer, one reader, no locks or queues that cancellation could strand.
         progress = cast(ProgressCounter, context.RawValue(_SharedProgress, -1, 0, 0))
-        last_stage = -1
-        last_processed = -1
-
-        def poll() -> bool | None:
-            nonlocal last_stage, last_processed
-            index = progress.value
-            if 0 <= index < len(STAGES) and index > last_stage:
-                last_stage = index
-                if on_progress is not None:
-                    on_progress(STAGES[index])
-            if index == STAGES.index("simulating") and on_simulation is not None:
-                processed, total = progress.processed, progress.total
-                if total > 0 and processed > last_processed:
-                    last_processed = processed
-                    on_simulation(processed, total)
-            return on_poll() if on_poll is not None else None
+        poll = _observe_child(progress, on_progress, on_simulation, on_poll)
 
         parent, child = context.Pipe(duplex=False)
+        allocation = (
+            self.input_cache.begin(
+                backtest_id, run_ordinal, snapshot.payload.get("input_reuse_until", {})
+            )
+            if backtest_id is not None
+            else None
+        )
+        execute = self._execute_fn
+        if allocation is not None:
+            execute = partial(_with_input_cache, allocation.lease, execute)
+            allocation.start()
         process = context.Process(
-            target=_run_child, args=(child, self._execute_fn, snapshot, cancel_requested, progress)
+            target=_run_child, args=(child, execute, snapshot, cancel_requested, progress)
         )
         try:
             process.start()
             child.close()
             outcome = self._wait_for_child(process, parent, poll, cancel_requested)
             poll()
-            return outcome
         except ChildExitUnconfirmedError:
             raise
         except BaseException as exc:
@@ -166,8 +170,16 @@ class ProcessBacktestChildExecutor:
                 "Backtest supervisor interrupted before descendant exit was confirmed"
             ) from exc
         finally:
+            if allocation is not None:
+                allocation.disconnect()
             child.close()
             parent.close()
+
+        if allocation is not None:
+            allocation.finish(
+                outcome.completed_inputs if isinstance(outcome, CompactBacktestResult) else ()
+            )
+        return outcome
 
     def _wait_for_child(
         self,
@@ -198,6 +210,27 @@ class ProcessBacktestChildExecutor:
         if process.exitcode != 0 or not isinstance(outcome, _ReapedChildResult):
             raise ChildExitUnconfirmedError("Backtest supervisor exited without verified tree exit")
         return outcome.result
+
+
+def _observe_child(progress: ProgressCounter, on_progress, on_simulation, on_poll):
+    last_stage = -1
+    last_processed = -1
+
+    def poll() -> bool | None:
+        nonlocal last_stage, last_processed
+        index = progress.value
+        if 0 <= index < len(STAGES) and index > last_stage:
+            last_stage = index
+            if on_progress is not None:
+                on_progress(STAGES[index])
+        if index == STAGES.index("simulating") and on_simulation is not None:
+            processed, total = progress.processed, progress.total
+            if total > 0 and processed > last_processed:
+                last_processed = processed
+                on_simulation(processed, total)
+        return on_poll() if on_poll is not None else None
+
+    return poll
 
 
 class ChildExitUnconfirmedError(RuntimeError):
@@ -358,6 +391,21 @@ def _stop_child(process: BaseProcess) -> None:
         raise ChildExitUnconfirmedError("Backtest child exit could not be confirmed")
 
 
+def _with_input_cache(lease: CacheLease, execute, snapshot: BacktestRequestSnapshot):
+    cache = RunCache(lease, snapshot.to_request())
+    token = active_cache.set(cache)
+    try:
+        result = execute(snapshot)
+        if isinstance(result, CompactBacktestResult):
+            return replace(
+                result, completed_inputs=tuple(cache.completed), reuse_counts=cache.counts
+            )
+        return result
+    finally:
+        active_cache.reset(token)
+        cache.close()
+
+
 def execute_backtest_child(
     snapshot: BacktestRequestSnapshot,
     *,
@@ -371,6 +419,11 @@ def execute_backtest_child(
             raise StrategyVersionUnavailableError("strategy_version_unavailable")
         strategy = resolve_submitted_strategy(request.strategy)
         started_at = perf_counter()
+        cache = active_cache.get()
+        if cache is not None:
+            data_adapter = CachedCandles(
+                data_adapter or DatabaseAccessorHistoricalDataAdapter.for_request(request), cache
+            )
         result = run_backtest_with_market_data(
             request=request,
             strategy=strategy,

@@ -9,6 +9,7 @@ from indicator_engine import BatchEngine, HistoryPolicy, ParamGrid, UpdateEngine
 from strategies.base import IndicatorFeatureRequirement, StrategyDefinition
 
 from data.indicator_inputs import IndicatorInput, prepare_indicator_inputs
+from data.reuse.features import batch_columns
 
 
 def build_source_features(
@@ -22,7 +23,8 @@ def build_source_features(
         strategy.require_v1_parity_model()
     featured = bars.copy()
     available = np.ones(len(bars), dtype=bool)
-    for requirement in strategy.indicator_requirements:
+
+    def calculate(requirement: IndicatorFeatureRequirement) -> np.ndarray:
         values = {}
         for block in prepare_indicator_inputs(
             requirement=requirement,
@@ -60,7 +62,12 @@ def build_source_features(
                 .map(lambda t: values.get(int(t), np.nan))
                 .to_numpy(dtype=np.float64)
             )
-        featured[requirement.feature_name] = column
+        return column
+
+    for name, column in batch_columns(
+        "source_batch", bars, feature_bars, strategy.indicator_requirements, calculate
+    ):
+        featured[name] = column
         available &= np.isfinite(column)
     featured["indicators_available"] = available.astype(float)
     return featured

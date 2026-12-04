@@ -32,6 +32,22 @@ For development volumes that predate saved `metrics.profit_factor`, export any
 successful Runs you need with the old checkout before upgrading. The current API
 requires that field to read a successful Run, and migrations leave it unfilled.
 
+## Worker shared memory
+
+Set the Compose variable `BACKTESTER_CACHE_MIB` to configure the worker's input
+cache and container shared-memory size together. The initial default is 512 MiB.
+This capacity is separate from the worker process memory needed for simulation.
+The worker allocates entries on demand. The worker log for each successful
+cache-enabled Run reports candle requests, reused candle ranges, reused indicator
+outputs and capacity misses. Inspect the worker's `/dev/shm` usage when
+sizing a deployment. Apply a changed allocation when recreating the worker
+after active work has drained.
+
+For manual sizing with ten years of M1 data, compare fresh child processes for
+two Runs that share candles and indicator parameters but differ in execution
+rules. Record first-load time, time until a hit is usable, and peak worker and
+child memory. Compare each Run's results with its own uncached baseline.
+
 ## Recover a held or faulted slot
 
 1. Stop **all** workers. In Compose, verify every worker container’s process

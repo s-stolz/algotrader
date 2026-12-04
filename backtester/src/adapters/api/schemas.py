@@ -360,6 +360,7 @@ class StoredStrategyRequestSchema(ApiContractModel):
 
 
 class StoredBacktestRequestSchema(BacktestRunRequestSchema):
+    input_reuse_until: dict[str, int] | None = Field(default=None, exclude=True)
     instrument: InstrumentSchema | None = None
     strategy: StoredStrategyRequestSchema
     market_min_move: float | None = Field(default=None, gt=0)

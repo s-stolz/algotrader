@@ -7,7 +7,7 @@ import sys
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Protocol, Sequence
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from db_accessor_client import DatabaseAccessorClientError
 from domain.enums import BacktestRunStatus, ExitReason, OrderSide, TradeDirection
@@ -62,10 +62,15 @@ class DatabaseAccessorBacktestRunRepository:
     """Maps durable run domain records to the database-accessor client contract."""
 
     def __init__(
-        self, client: BacktestRunRepositoryClient | None = None, *, include_diagnostics: bool = True
+        self,
+        client: BacktestRunRepositoryClient | None = None,
+        *,
+        include_diagnostics: bool = True,
+        on_queue: Callable[[dict[str, int]], None] | None = None,
     ) -> None:
         self._client = client
         self._include_diagnostics = include_diagnostics
+        self._on_queue = on_queue
 
     def get(self, run_id: str) -> BacktestRunRecord | None:
         try:
@@ -100,6 +105,8 @@ class DatabaseAccessorBacktestRunRepository:
             with client_cls() as client:
                 state = client.get_backtest_queue_state()
         entries = state["queued_entries"]
+        if self._on_queue is not None:
+            self._on_queue({entry["backtest_id"]: entry["next_run_ordinal"] for entry in entries})
         if not entries:
             return None
         return self.get(str(entries[0]["run_id"]))

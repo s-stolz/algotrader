@@ -225,6 +225,7 @@ class BacktestExecutionPayload(BacktestContractModel):
 
 
 class BacktestRequestPayload(BacktestContractModel):
+    input_reuse_until: dict[str, int] | None = None
     instrument: InstrumentSchema | None = None
     symbols: list[str]
     exchange: str | None
@@ -243,6 +244,8 @@ class BacktestRequestPayload(BacktestContractModel):
     @model_serializer(mode="wrap")
     def serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         payload: dict[str, Any] = handler(self)
+        if self.input_reuse_until is None:
+            payload.pop("input_reuse_until", None)
         if self.instrument is None:
             payload.pop("instrument", None)
         if self.market_min_move is None:

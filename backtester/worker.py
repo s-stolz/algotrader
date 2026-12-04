@@ -19,8 +19,11 @@ from adapters.persistence import (  # noqa: E402
     BacktestRunLifecyclePersistenceAdapter,
     DatabaseAccessorBacktestRunRepository,
 )
+from app.backtest_child import ProcessBacktestChildExecutor  # noqa: E402
 from app.backtest_worker import BacktestWorker  # noqa: E402
 from app.config import BacktesterConfig  # noqa: E402
+from domain.enums import BacktestRunStatus  # noqa: E402
+from domain.types import BacktestRunQuery  # noqa: E402
 
 
 class WorkerRuntime(Protocol):
@@ -32,8 +35,21 @@ WorkerFactory = Callable[[BacktesterConfig], WorkerRuntime]
 
 def build_worker(config: BacktesterConfig) -> BacktestWorker:
     lifecycle = BacktestRunLifecyclePersistenceAdapter()
+    executor = ProcessBacktestChildExecutor()
+
+    def pending(backtest_id: str) -> int | None:
+        records = repository.list(
+            BacktestRunQuery(backtest_id=backtest_id, status=BacktestRunStatus.QUEUED)
+        )
+        return min((record.run_ordinal for record in records), default=None)
+
+    repository = DatabaseAccessorBacktestRunRepository(
+        include_diagnostics=False,
+        on_queue=lambda heads: executor.input_cache.reconcile(heads, pending),
+    )
     return BacktestWorker(
-        repository=DatabaseAccessorBacktestRunRepository(),
+        repository=repository,
+        child_executor=executor,
         lifecycle=lifecycle,
         inbox=BacktestControlInbox(),
         events=BacktestEventPublisher(),

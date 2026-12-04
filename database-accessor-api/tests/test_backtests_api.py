@@ -166,6 +166,18 @@ class BacktestRunApiTests(unittest.IsolatedAsyncioTestCase):
     def db(self) -> AsyncSession:
         return cast(AsyncSession, self.session)
 
+    async def test_worker_reuse_plan_survives_storage_and_legacy_requests_stay_unchanged(self):
+        payload = self._backtest_payload()
+        payload.update(raw_count=2, member_count=2, excluded_count=0)
+        first = payload["members"][0]
+        payload["members"].append({**first, "run_id": "member-2", "run_ordinal": 1})
+        first["request"] = {**first["request"], "input_reuse_until": {"shared-input": 1}}
+        await main.create_backtest(BacktestCreateIn(**payload), db=self.db)
+        records = await crud.list_backtest_members(self.db, "backtest-1")
+        requests = [BacktestRunOut(**record).model_dump()["request"] for record in records]
+        self.assertEqual(requests[0]["input_reuse_until"], {"shared-input": 1})
+        self.assertNotIn("input_reuse_until", requests[1])
+
     async def test_execution_controls_round_trip_through_storage_http(self):
         async def database():
             yield self.db

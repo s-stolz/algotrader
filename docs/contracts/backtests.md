@@ -20,6 +20,24 @@ an editable draft using today's catalog. It preserves applicable saved values
 and requires fresh acceptance. See [strategy authoring](../../backtester/STRATEGIES.md)
 and [why installations archive source](../adr/0008-strategy-source-revisions.md).
 
+## Input reuse within a Backtest
+
+Preview and acceptance order Runs by the selected Market and timeframe, then by
+earliest required history and predecessor count. Ties keep their original order.
+Planning uses the resolved strategy and indicator history requirements. The first
+Run needing a candle interval fetches it at its native timeframe through the
+database accessor. Later Runs reuse covered intervals, including empty intervals,
+and request missing history. Order Runs can also share their M1 execution candles.
+
+The worker shares immutable numeric inputs across child processes within one
+Backtest. An indicator hit requires the same calculation path, resolved parameters,
+output selection and ordered input history, including warmup and source candles.
+Incremental execution consumes cached values at the original candle timestamps.
+Simulation state and results belong to each Run. The worker publishes completed
+entries after confirmed child exit and releases them after the last planned
+consumer. Restart or insufficient capacity allows ordinary execution with fresh
+inputs. Historical reads remain independent database transactions.
+
 ## Queue, cancellation, and recovery
 
 Each eligible Backtest gets a turn. A claim takes the earliest turn and the
