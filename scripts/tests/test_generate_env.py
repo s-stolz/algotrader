@@ -43,6 +43,7 @@ class GeneratedEnvironmentPreservationTests(unittest.TestCase):
 
     def test_component_tuning_changes_only_its_runtime_variables(self) -> None:
         cases = (
+            ("services.backtester.worker.cache_mib", 128, "BACKTESTER_CACHE_MIB"),
             (
                 "services.backtester.worker.heartbeat.interval_seconds",
                 7.0,

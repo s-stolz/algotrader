@@ -34,8 +34,8 @@ requires that field to read a successful Run, and migrations leave it unfilled.
 
 ## Worker shared memory
 
-Set the Compose variable `BACKTESTER_CACHE_MIB` to configure the worker's input
-cache and container shared-memory size together. The initial default is 512 MiB.
+Set `services.backtester.worker.cache_mib` in your topology override and regenerate
+the environment with `make config` to size the worker cache and container shared memory together. The initial default is 512 MiB.
 This capacity is separate from the worker process memory needed for simulation.
 The worker allocates entries on demand. The worker log for each successful
 cache-enabled Run reports candle requests, reused candle ranges, reused indicator

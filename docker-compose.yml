@@ -67,9 +67,7 @@ services:
       start_period: 10s
 
   backtester-worker:
-    shm_size: ${BACKTESTER_CACHE_MIB:-512}m
-    environment:
-      BACKTESTER_CACHE_MIB: ${BACKTESTER_CACHE_MIB:-512}
+    shm_size: ${BACKTESTER_CACHE_MIB:?Run make config}m
     hostname: backtester-worker
     container_name: backtester-worker
     cpus: ${COMPOSE_BACKTESTER_WORKER_CPUS:?Run make config}

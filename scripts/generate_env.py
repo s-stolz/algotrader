@@ -298,6 +298,9 @@ def build_env(
     ingestion_batch_size = required(topology, "services.ingestion_service.consumer.batch_size")
     ingestion_block_ms = required(topology, "services.ingestion_service.consumer.block_ms")
 
+    cache_mib = required(topology, "services.backtester.worker.cache_mib")
+    if type(cache_mib) is not int or cache_mib < 0:
+        raise ValueError("services.backtester.worker.cache_mib must be a nonnegative integer")
     backtester_worker_heartbeat_interval = required(
         topology,
         "services.backtester.worker.heartbeat.interval_seconds",
@@ -352,6 +355,7 @@ def build_env(
         "BACKTESTER_API_PUBLISHED_PORT": stringify(backtester_published_port),
         "BACKTESTER_LOG_LEVEL": stringify(backtester_log_level),
         "BACKTESTER_LOG_FORMAT": stringify(backtester_log_format),
+        "BACKTESTER_CACHE_MIB": str(cache_mib),
         "BACKTESTER_WORKER_HEARTBEAT_INTERVAL_SECONDS": stringify(
             backtester_worker_heartbeat_interval
         ),

@@ -76,13 +76,12 @@ services:
       start_period: 10s
     stop_grace_period: 60s
   backtester-worker:
-    shm_size: ${BACKTESTER_CACHE_MIB:-512}m
+    shm_size: ${BACKTESTER_CACHE_MIB:?Run make config}m
     hostname: backtester-worker
     cpus: ${COMPOSE_BACKTESTER_WORKER_CPUS:?Run make config}
     mem_reservation: ${COMPOSE_BACKTESTER_WORKER_MEMORY_RESERVATION:?Run make config}
     image: ${IMAGE_BACKTESTER:?Use the release launcher}
     environment:
-      BACKTESTER_CACHE_MIB: ${BACKTESTER_CACHE_MIB:-512}
       STRATEGY_ARCHIVE_DIR: /strategy-archive
     volumes:
     - type: bind

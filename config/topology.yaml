@@ -41,6 +41,7 @@ services:
         cpus: 0.5
         memory_reservation_mb: 256
     worker:
+      cache_mib: 512
       resources:
         cpus: 1.0
         memory_reservation_mb: 1024
