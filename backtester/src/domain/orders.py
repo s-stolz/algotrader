@@ -210,10 +210,13 @@ class EntryOrder:
     def order_type(self) -> Literal["limit", "market", "stop_market"]:
         return "market" if self.market else "limit"
 
+    def candle_trigger_price(self, quote_offset: float) -> float:
+        return self.price - quote_offset if self.order_type == "limit" else self.price
+
     def matches(self, candle_price: float, quote_offset: float) -> bool:
         if self.order_type == "market":
             return True
-        level = self.price - quote_offset
+        level = self.candle_trigger_price(quote_offset)
         if self.order_type == "stop_market":
             return candle_price >= level if self.side == OrderSide.BUY else candle_price <= level
         return candle_price <= level if self.side == OrderSide.BUY else candle_price >= level

@@ -1,6 +1,7 @@
 import unittest
 from dataclasses import replace
 from datetime import datetime
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -29,7 +30,16 @@ def formation(day):
 
 
 class OpeningRangeBreakoutTests(unittest.TestCase):
-    def run_engines(self, strategy_bars, minutes, *, parameters=None, start_ms=None, **execution):
+    def run_engines(
+        self,
+        strategy_bars,
+        minutes,
+        *,
+        parameters=None,
+        start_ms=None,
+        candle_quote: Literal["bid", "ask", "mid"] = "bid",
+        **execution,
+    ):
         request = BacktestRequest(
             symbols=["X"],
             timeframe="M5",
@@ -38,7 +48,7 @@ class OpeningRangeBreakoutTests(unittest.TestCase):
             strategy=StrategyConfig("opening_range_breakout", parameters or {}, 1),
             execution=ExecutionConfig(
                 execution_mode="orders",
-                candle_quote="bid",
+                candle_quote=candle_quote,
                 sizing=SizingPolicy("units", 50, 1),
                 **execution,
             ),
@@ -60,6 +70,28 @@ class OpeningRangeBreakoutTests(unittest.TestCase):
             results[0].diagnostics["order_events"], results[1].diagnostics["order_events"]
         )
         return results[0]
+
+    def test_spread_affects_fill_but_only_candle_prices_trigger_a_breakout(self):
+        range_bars = formation("10")
+        range_end = range_bars[-1]["timestamp_ms"] + 5 * 60_000
+        crossing = range_end + 60_000
+        for side, edge, high, low, fill_price in (
+            (OrderSide.BUY, 100, 100.05, 99.95, 100.04),
+            (OrderSide.SELL, 98, 98.05, 97.95, 97.96),
+        ):
+            with self.subTest(side=side):
+                result = self.run_engines(
+                    range_bars,
+                    [
+                        candle(range_end, edge, edge, edge, edge),
+                        candle(crossing, edge, high, low, edge),
+                    ],
+                    spread=0.03,
+                    candle_quote="bid" if side == OrderSide.BUY else "ask",
+                )
+                (fill,) = result.fills
+                self.assertEqual((fill.side, fill.timestamp_ms), (side, crossing))
+                self.assertAlmostEqual(fill.price, fill_price)
 
     def test_strict_break_gap_and_timed_exit_across_dst(self):
         for day in ("07", "10"):

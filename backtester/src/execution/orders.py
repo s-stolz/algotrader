@@ -450,7 +450,7 @@ def _path(
     for end in path[1:]:
         while current != end and not state.depleted:
             levels = [
-                order.price - config.quote_offset(order.side)
+                order.candle_trigger_price(config.quote_offset(order.side))
                 for order in state.active.values()
                 if order.order_type != "market"
             ]

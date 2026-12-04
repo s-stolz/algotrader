@@ -93,9 +93,10 @@ price minus spread; for mid candles the offsets are half the spread. The quote
 convention is an explicit run assumption because the storage contract does not
 identify it. Buy limits match ask; sells match bid. Touches qualify, favorable
 opening gaps improve price, and adverse `slippage_bps` is bounded by a limit price.
-Buy stop-market entries trigger when the ask reaches or exceeds the trigger; sell
-stop-market entries trigger when the bid reaches or falls below it. A gap through
-the trigger fills at the executable open, with adverse slippage.
+A buy stop-market entry triggers when the stored candle price reaches or exceeds
+its level. A sell triggers when the candle price reaches or falls below its level.
+Buys fill at the executable ask and sells at the bid, including spread and adverse
+slippage. A gap through the trigger uses the opening price.
 Market-like stop/scheduled exits can slip beyond their trigger. Commission is charged per fill, either in basis points on notional or as half the round-turn rate times quantity in lots.
 
 `intrabar_execution_policy` is `conservative`, `optimistic`, or `error`. The legacy
