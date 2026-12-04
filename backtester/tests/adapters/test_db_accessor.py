@@ -1,8 +1,11 @@
+import json
 import unittest
 from unittest.mock import patch
 
+import httpx
 import pandas as pd
 from adapters.db_accessor import DatabaseAccessorHistoricalDataAdapter
+from db_accessor_client import DatabaseAccessorClient
 
 
 class _FakeClient:
@@ -21,6 +24,24 @@ class _FakeClient:
 
 
 class TestDatabaseAccessorHistoricalDataAdapter(unittest.TestCase):
+    def test_materialization_metadata_survives_the_http_client_and_adapter(self):
+        row = dict(timestamp_ms=0, open=1.0, high=2.0, low=1.0, close=2.0, volume=3.0)
+        for source in (True, False, None):
+            with self.subTest(source=source), DatabaseAccessorClient() as client:
+                batch = {"type": "candles", "candles": [row]}
+                if source is not None:
+                    batch["materialized"] = source
+                wire = json.dumps(batch) + '\n{"type":"complete"}\n'
+                client.client.close()
+                client.client = httpx.Client(
+                    transport=httpx.MockTransport(lambda _: httpx.Response(200, content=wire))
+                )
+                frame = DatabaseAccessorHistoricalDataAdapter(client).fetch_bars(
+                    symbol="TEST", timeframe="M30", start_ms=0, end_ms=1_800_000
+                )
+                self.assertIs(frame.attrs.get("materialized"), source)
+                self.assertEqual(frame.timestamp_ms.tolist(), [0])
+
     def test_empty_stream_returns_canonical_empty_frame(self) -> None:
         adapter = DatabaseAccessorHistoricalDataAdapter(client=_FakeClient(pd.DataFrame()))
         bars = adapter.fetch_bars(symbol="EURUSD", timeframe="M1", start_ms=0, end_ms=10)
