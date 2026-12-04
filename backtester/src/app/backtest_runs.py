@@ -7,6 +7,7 @@ from dataclasses import replace
 from typing import Protocol
 
 from adapters.db_accessor import DatabaseAccessorHistoricalDataAdapter, HistoricalBarDataAdapter
+from data.indicator_inputs import validate_session_timeframes
 from db_accessor_client import normalize_timeframe_code
 from domain.enums import (
     BacktestEngine,
@@ -259,6 +260,10 @@ def _validate_strategy(request: BacktestRequest) -> BacktestRequest:  # noqa: C9
         raise
     except ValueError as exc:
         raise InvalidBacktestRequestError(str(exc)) from exc
+    try:
+        validate_session_timeframes(strategy, request.timeframe, request.start_ms)
+    except ValueError as exc:
+        raise InvalidParameterCombinationError(("timeframes",), str(exc)) from exc
     if request.execution.execution_mode == "orders":
         if strategy.order_model is None:
             raise InvalidBacktestRequestError("Order execution requires an order strategy")

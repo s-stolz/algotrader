@@ -234,6 +234,35 @@ class TestBacktestPreviewRoutes(unittest.TestCase):
         self.assertEqual(ready[0]["request"]["execution"]["execution_mode"], "orders")
         self.assertEqual(ready[0]["request"]["execution"]["spread"], 0.0001)
 
+    def test_breakout_preview_checks_session_alignment_for_each_timeframe(self) -> None:
+        definition = _definition()
+        definition.update(
+            strategy={"strategy_id": "opening_range_breakout", "strategy_version": 2},
+            markets=[1],
+            timeframes=["M1", "M5"],
+            allowed_directions=["long_only"],
+            parameter_axes={
+                "start_time": {"mode": "constant", "value": "09:31"},
+                "close_time": {"mode": "constant", "value": "16:01"},
+            },
+        )
+        definition["execution"].update(execution_mode="orders", candle_quote="bid")
+        response = self.client.post("/backtests/preview", json=definition)
+        self.assertEqual(response.status_code, 200, response.text)
+        ready, excluded = response.json()["candidates"]
+        self.assertEqual((ready["status"], excluded["status"]), ("ready", "excluded"))
+        self.assertIn("Session start at 09:31 UTC", excluded["issues"][0]["message"])
+
+        definition["timeframes"] = ["M5"]
+        definition["parameter_axes"]["start_time"]["value"] = "09:30"
+        response = self.client.post("/backtests/preview", json=definition)
+        self.assertEqual(response.status_code, 200, response.text)
+
+        definition["parameter_axes"]["end_time"] = {"mode": "constant", "value": "10:02"}
+        response = self.client.post("/backtests/preview", json=definition)
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("Session end at 10:02 UTC", response.json()["detail"]["message"])
+
     def test_complete_ordered_preview_and_no_history(self) -> None:
         response = self.client.post("/backtests/preview", json=_definition())
         self.assertEqual(response.status_code, 200, response.text)

@@ -100,8 +100,6 @@ class BacktestPreviewService:
         candidates, ready_count = _candidate_rows(
             shared, selected_markets, timeframes, parameter_axes, directions, schedules
         )
-        if ready_count == 0:
-            raise InvalidBacktestRequestError("Backtest has no Ready candidates")
         return {
             "max_backtest_candidate_count": self.max_candidate_count,
             "normalized_selections": {
@@ -277,6 +275,7 @@ def _candidate_rows(
 ) -> tuple[list[dict[str, object]], int]:
     candidates: list[dict[str, object]] = []
     ready_count = 0
+    last_exclusion = None
     axes = [markets, timeframes, *(values for _, values in parameter_axes), directions, schedules]
     for ordinal, combination in enumerate(product(*axes)):
         market, timeframe, *tail = combination
@@ -311,6 +310,7 @@ def _candidate_rows(
         try:
             resolved = _validate_submission(request)
         except InvalidParameterCombinationError as exc:
+            last_exclusion = exc
             row.update(
                 {
                     "status": "excluded",
@@ -327,6 +327,12 @@ def _candidate_rows(
             )
             ready_count += 1
         candidates.append(row)
+    if ready_count == 0:
+        if last_exclusion is None:
+            raise InvalidBacktestRequestError("Backtest has no Ready candidates")
+        raise InvalidBacktestRequestError(
+            f"Backtest has no Ready candidates. {last_exclusion}", fields=last_exclusion.fields
+        )
     return candidates, ready_count
 
 

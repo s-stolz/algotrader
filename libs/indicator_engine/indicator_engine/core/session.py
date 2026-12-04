@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
-
 from zoneinfo import ZoneInfo
 
 
@@ -12,6 +11,15 @@ class SessionBounds:
     start_ms: int
     end_ms: int
     day_end_ms: int
+
+    def validate_candle_interval(self, interval_ms: int) -> None:
+        for label, boundary in (("start", self.start_ms), ("end", self.end_ms)):
+            if boundary % interval_ms:
+                clock = datetime.fromtimestamp(boundary / 1000, timezone.utc).strftime("%H:%M")
+                raise ValueError(
+                    f"Session {label} at {clock} UTC must align with "
+                    f"{interval_ms // 60_000}-minute candles"
+                )
 
 
 @dataclass(frozen=True)

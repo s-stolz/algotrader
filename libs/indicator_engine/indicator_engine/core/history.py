@@ -14,6 +14,11 @@ MAX_SEED_INFLUENCE = 1e-6
 UTC_DAY_MS = 86_400_000
 
 
+def validate_daily_interval(interval_ms: int) -> None:
+    if interval_ms <= 0 or UTC_DAY_MS % interval_ms:
+        raise ValueError("Daily anchored indicators require a timeframe dividing a UTC day")
+
+
 def seed_decay_bars(alpha: float) -> int:
     """Preceding updates needed to reduce initial seed influence to the shared tolerance."""
     if not 0 < MAX_SEED_INFLUENCE < 1:

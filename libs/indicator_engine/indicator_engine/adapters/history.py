@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 from ..core.bars import BarTensor
-from ..core.history import UTC_DAY_MS
+from ..core.history import validate_daily_interval
 from ..core.session import SessionWindow
 
 
@@ -25,8 +25,7 @@ def prepare_daily_inputs(
     predecessor_bars: int,
     session: SessionWindow | None = None,
 ) -> list[IndicatorInput]:
-    if interval > UTC_DAY_MS or UTC_DAY_MS % interval:
-        raise ValueError("Daily anchored indicators require a timeframe dividing a UTC day")
+    validate_daily_interval(interval)
     if np.any(timestamps % interval):
         raise ValueError("Daily anchored indicators require timeframe-aligned candles")
     window = session or SessionWindow()
@@ -39,8 +38,7 @@ def prepare_daily_inputs(
     inputs = []
     for bounds in sessions:
         start = bounds.day_start_ms
-        if bounds.start_ms % interval or bounds.end_ms % interval:
-            raise ValueError("Session boundaries must align with the candle timeframe")
+        bounds.validate_candle_interval(interval)
         end = min(bounds.day_end_ms, int(timestamps[-1]) + interval)
         grid_start = ((start + interval - 1) // interval) * interval
         grid = np.arange(grid_start, end, interval, dtype=np.int64)

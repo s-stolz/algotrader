@@ -7,6 +7,7 @@ import pandas as pd
 from db_accessor_client.timeframes import timeframe_to_minutes
 from indicator_engine import BarTensor, get_registry
 from indicator_engine.adapters.history import IndicatorInput, prepare_daily_inputs
+from indicator_engine.core.history import validate_daily_interval
 from strategies.base import IndicatorFeatureRequirement, StrategyDefinition
 
 
@@ -19,6 +20,19 @@ def needs_source_inputs(strategy: StrategyDefinition) -> bool:
         != "rolling"
         for item in strategy.indicator_requirements
     )
+
+
+def validate_session_timeframes(
+    strategy: StrategyDefinition, timeframe: str, start_ms: int
+) -> None:
+    registry = get_registry()
+    interval = timeframe_to_minutes(timeframe) * 60_000
+    for requirement in strategy.indicator_requirements:
+        spec = registry.get(requirement.indicator_id).spec
+        history = spec.resolve_input_history(dict(requirement.parameters))
+        if history.anchor != "rolling":
+            validate_daily_interval(interval)
+            history.session.bounds(start_ms).validate_candle_interval(interval)
 
 
 def prepare_indicator_inputs(
