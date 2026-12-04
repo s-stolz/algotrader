@@ -1,4 +1,8 @@
-import type { BacktestSelectionsDraft } from '@/types/backtesterContracts';
+import { effectiveProtection } from './strategySources';
+import type {
+  BacktestSelectionsDraft,
+  StrategyCatalogEntry,
+} from '@/types/backtesterContracts';
 import { dailyEntryLimitIssue } from '@/types/backtest/entryLimit';
 import { scheduleDraftIssues } from '@/types/backtest/schedule';
 import { TIMEFRAME_CODES } from '@/types/contracts';
@@ -10,6 +14,7 @@ export function setupIssues(
   selections: BacktestSelectionsDraft,
   strategyNeedsReview: boolean,
   missingMarkets: string[],
+  strategy?: StrategyCatalogEntry,
 ): Record<string, string> {
   const issues: Record<string, string> = {};
   const nameIssue = experimentNameIssue(draft.name);
@@ -55,7 +60,9 @@ export function setupIssues(
     )
       issues.sizing = 'Enter a positive sizing amount.';
     if (['risk', 'equity_risk'].includes(sizing.mode)) {
-      const stopMode = draft.execution.stop_loss?.mode ?? 'strategy';
+      const stopMode =
+        effectiveProtection(draft.execution, 'stop_loss', strategy)?.mode ??
+        'strategy';
       if (stopMode === 'none')
         issues.stop_loss =
           'Risk sizing requires an initial stop. ' +

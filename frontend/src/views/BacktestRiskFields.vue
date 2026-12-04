@@ -3,7 +3,10 @@ import { computed } from 'vue';
 import { NInputNumber } from 'naive-ui';
 import BacktestFieldHelp from './BacktestFieldHelp.vue';
 import BaseSelect from '@/components/Common/BaseSelect.vue';
-import { supportsStrategySource } from './creation/setup/strategySources';
+import {
+  effectiveProtection,
+  supportsStrategySource,
+} from './creation/setup/strategySources';
 import type {
   BacktestExecutionPayload,
   StrategyCatalogEntry,
@@ -214,7 +217,9 @@ function changeExit(
           >{{ errors[key] }}</span
         >
         <BaseSelect
-          :value="execution[key]?.mode ?? 'strategy'"
+          :value="
+            effectiveProtection(execution, key, strategy)?.mode ?? 'strategy'
+          "
           :options="sourceOptions(key)"
           :status="errors[key] ? 'error' : undefined"
           :input-props="{

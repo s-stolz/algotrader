@@ -43,7 +43,7 @@
           ><span>Value</span>
           <BaseSelect
             v-if="parameter.choices || parameter.type === 'bool'"
-            :disabled="!isParameterActive(draft.execution, parameter)"
+            :disabled="!parameterActive(parameter)"
             :id="`parameter-${parameter.name}`"
             :input-props="{
               'aria-label': parameter.display_name || parameter.name,
@@ -55,7 +55,7 @@
           />
           <n-input-number
             v-else-if="parameter.type === 'int' || parameter.type === 'float'"
-            :disabled="!isParameterActive(draft.execution, parameter)"
+            :disabled="!parameterActive(parameter)"
             :id="`parameter-${parameter.name}`"
             :input-props="{
               'aria-label': parameter.display_name || parameter.name,
@@ -75,7 +75,7 @@
           />
           <n-input
             v-else
-            :disabled="!isParameterActive(draft.execution, parameter)"
+            :disabled="!parameterActive(parameter)"
             :id="`parameter-${parameter.name}`"
             :input-props="{
               'aria-label': parameter.display_name || parameter.name,
@@ -98,7 +98,7 @@
             >
               <n-button
                 text
-                :disabled="!isParameterActive(draft.execution, parameter)"
+                :disabled="!parameterActive(parameter)"
                 :aria-label="`Clear ${parameter.display_name || parameter.name} to null`"
                 title="Clear to null"
                 @click="setParameter(parameter.name, null)"
@@ -248,10 +248,17 @@ const {
   setNumericValues,
   numericEntryValid,
 } = useCreation();
+function parameterActive(parameter: StrategyParameterSchema) {
+  return isParameterActive(
+    draft.value.execution,
+    parameter,
+    selectedStrategy.value,
+  );
+}
 function parameterError(
   parameter: StrategyParameterSchema,
 ): string | undefined {
-  if (!isParameterActive(draft.value.execution, parameter)) return;
+  if (!parameterActive(parameter)) return;
   const name = parameter.name;
   if (parameter.purpose === 'stop_loss' && previewStopError.value)
     return previewStopError.value;

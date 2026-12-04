@@ -18,6 +18,56 @@ vi.mock('@/api/backtesterClient', async (importOriginal) => ({
 
 describe('strategy-provided setup sources', () => {
   creationSetup();
+  it('restores breakout defaults and preserves explicit exit choices', async () => {
+    vi.mocked(fetchStrategyCatalog).mockResolvedValue([
+      {
+        ...strategyWithStopParameter,
+        strategy_id: 'macd_ema',
+        provides: [],
+        parameters: [],
+      },
+      {
+        ...strategyWithStopParameter,
+        strategy_id: 'opening_range_breakout',
+        execution_mode: 'orders',
+        provides: ['stop_loss', 'take_profit'],
+        parameters: [],
+      },
+    ]);
+    const wrapper = openDrawer();
+    await advancePreview();
+    const selects = wrapper.findAllComponents(NSelect);
+    const strategy = selects.find(
+      (item) => item.attributes('data-testid') === 'creation-strategy',
+    )!;
+    const stop = selects.find(
+      (item) => item.attributes('aria-label') === 'Stop-loss source',
+    )!;
+    const profit = selects.find(
+      (item) => item.attributes('aria-label') === 'Take-profit source',
+    )!;
+    const execution = () =>
+      vi.mocked(previewBacktest).mock.lastCall?.[0].execution;
+
+    expect(stop.props('value')).toBe('none');
+    expect(execution()?.stop_loss?.mode).toBe('none');
+    strategy.vm.$emit('update:value', 'opening_range_breakout');
+    await advancePreview();
+    expect(stop.props('value')).toBe('strategy');
+    expect(profit.props('value')).toBe('strategy');
+    expect(execution()?.stop_loss?.mode).toBe('strategy');
+    expect(execution()?.take_profit?.mode).toBe('strategy');
+
+    stop.vm.$emit('update:value', 'none');
+    profit.vm.$emit('update:value', 'percent');
+    strategy.vm.$emit('update:value', 'macd_ema');
+    await advancePreview();
+    strategy.vm.$emit('update:value', 'opening_range_breakout');
+    await advancePreview();
+    expect(stop.props('value')).toBe('none');
+    expect(execution()?.stop_loss?.mode).toBe('none');
+    expect(execution()?.take_profit).toEqual({ mode: 'percent', value: 1 });
+  });
   it('filters each source and retains compatible choices and parameter values', async () => {
     vi.mocked(fetchStrategyCatalog).mockResolvedValue([
       { ...strategyWithStopParameter, provides: ['stop_loss'] },

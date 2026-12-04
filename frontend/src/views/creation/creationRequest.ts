@@ -1,4 +1,5 @@
 import type { DailyTradingSchedule } from '@/types/backtest/schedule';
+import { effectiveProtection } from './setup/strategySources';
 import { setupIssues } from './setup/setupValidation';
 import type {
   BacktestRequestPayload,
@@ -44,13 +45,14 @@ export function buildBacktestRequest(
     selections,
     !selected || selected.strategy_version !== draft.strategy.strategy_version,
     missingMarkets,
+    selected,
   );
   const firstIssue = Object.values(issues)[0];
   if (firstIssue) throw new Error(firstIssue);
   if (!selected) throw new Error('Select a strategy.');
   const parameter_axes: Record<string, ParameterAxis> = {};
   for (const parameter of selected.parameters) {
-    if (!isParameterActive(draft.execution, parameter)) continue;
+    if (!isParameterActive(draft.execution, parameter, selected)) continue;
     const input = parameterInput(parameter);
     if (input.mode === 'constant' || parameter.purpose) {
       const value = draft.strategy.parameters[parameter.name];
@@ -119,6 +121,10 @@ export function buildBacktestRequest(
   } = draft;
   const execution = { ...shared.execution };
   execution.sizing ??= { mode: 'strategy', value: null, leverage: 1 };
+  for (const source of ['stop_loss', 'take_profit'] as const) {
+    const setting = effectiveProtection(execution, source, selected);
+    if (setting) execution[source] = setting;
+  }
   delete execution.daily_schedule;
   if (execution.execution_mode === 'orders') {
     execution.candle_quote ??= 'mid';

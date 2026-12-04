@@ -1,5 +1,8 @@
 import type { DraftRequest } from './creationRequest';
-import { usesStrategySource } from './setup/strategySources';
+import {
+  supportsStrategySource,
+  usesStrategySource,
+} from './setup/strategySources';
 import { normalizeExperimentName } from '@/types/backtesterContracts';
 import type { SelectOption } from 'naive-ui';
 import type {
@@ -51,8 +54,13 @@ export function parameterIssue(
 export function isParameterActive(
   execution: DraftRequest['execution'],
   parameter: StrategyParameterSchema,
+  strategy: StrategyCatalogEntry | undefined,
 ) {
-  return !parameter.purpose || usesStrategySource(execution, parameter.purpose);
+  return (
+    !parameter.purpose ||
+    (supportsStrategySource(strategy, parameter.purpose) &&
+      usesStrategySource(execution, parameter.purpose))
+  );
 }
 
 export function parameterModeOptions(

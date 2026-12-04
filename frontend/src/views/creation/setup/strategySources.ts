@@ -1,5 +1,6 @@
 import type {
   BacktestExecutionPayload,
+  ProtectionSetting,
   SetupSource,
   StrategyCatalogEntry,
 } from '@/types/backtest/requests';
@@ -17,7 +18,20 @@ export function usesStrategySource(
   return (execution[source]?.mode ?? 'strategy') === 'strategy';
 }
 
-export function reconcileStrategySources(
+export function effectiveProtection(
+  execution: BacktestExecutionPayload,
+  source: 'stop_loss' | 'take_profit',
+  strategy: StrategyCatalogEntry | undefined,
+): ProtectionSetting | undefined {
+  if (
+    usesStrategySource(execution, source) &&
+    !supportsStrategySource(strategy, source)
+  )
+    return { mode: 'none', value: null };
+  return execution[source];
+}
+
+export function reconcileStrategySizing(
   execution: BacktestExecutionPayload,
   strategy: StrategyCatalogEntry,
 ) {
@@ -30,13 +44,5 @@ export function reconcileStrategySources(
       value: 1,
       leverage: execution.sizing?.leverage ?? 1,
     };
-  }
-  for (const source of ['stop_loss', 'take_profit'] as const) {
-    if (
-      usesStrategySource(execution, source) &&
-      !supportsStrategySource(strategy, source)
-    ) {
-      execution[source] = { mode: 'none', value: null };
-    }
   }
 }

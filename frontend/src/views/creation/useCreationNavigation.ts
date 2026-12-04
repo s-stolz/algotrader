@@ -44,6 +44,7 @@ export function useCreationNavigation(inputs: NavigationInputs) {
       selections.value,
       strategyNeedsReview.value,
       missingMarkets.value,
+      selectedStrategy.value,
     ),
   );
   const setupErrors = computed(() =>
@@ -107,7 +108,14 @@ export function useCreationNavigation(inputs: NavigationInputs) {
       return false;
     }
     for (const parameter of selectedStrategy.value?.parameters ?? []) {
-      if (!isParameterActive(draft.value.execution, parameter)) continue;
+      if (
+        !isParameterActive(
+          draft.value.execution,
+          parameter,
+          selectedStrategy.value,
+        )
+      )
+        continue;
       if (parameterInput(parameter).mode !== 'constant') continue;
       const issue = parameterIssue(
         parameter,

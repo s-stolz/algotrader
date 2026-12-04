@@ -1,4 +1,4 @@
-import { reconcileStrategySources } from './setup/strategySources';
+import { reconcileStrategySizing } from './setup/strategySources';
 import { useCreationNavigation } from './useCreationNavigation';
 import { initialScheduleDraft } from '@/types/backtest/schedule';
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
@@ -81,7 +81,7 @@ export function useBacktestCreation(emit: CreationEvents) {
     [selectedStrategy, () => draft.value.execution],
     ([strategy]) => {
       if (!strategy) return;
-      reconcileStrategySources(draft.value.execution, strategy);
+      reconcileStrategySizing(draft.value.execution, strategy);
       draft.value.execution.execution_mode =
         strategy.execution_mode ?? 'targets';
       draft.value.execution.candle_quote ??= 'mid';
@@ -104,7 +104,8 @@ export function useBacktestCreation(emit: CreationEvents) {
     const selected = selectedStrategy.value;
     if (!selected) return [];
     return selected.parameters.flatMap((parameter) => {
-      if (!isParameterActive(draft.value.execution, parameter)) return [];
+      if (!isParameterActive(draft.value.execution, parameter, selected))
+        return [];
       const axis = selections.value.parameters[parameter.name];
       if (axis && axis.mode !== 'constant') {
         if (axis.mode === 'range')
