@@ -352,7 +352,7 @@ def order_candidates(
         if index in plans:
             market = cast(dict[str, object], row["market"])
             groups.setdefault((market["symbol_id"], row["timeframe"]), []).append(index)
-    last_use: dict[str, int] = {}
+    last_use: dict[tuple[object, ...], int] = {}
     ordered_plans = {}
     ordinal = 0
     for indices in groups.values():
@@ -362,7 +362,7 @@ def order_candidates(
             candidates[position] = row
             row.update(candidate_ordinal=position, run_ordinal=ordinal)
             ordered_plans[position] = plans[source]
-            last_use.update(dict.fromkeys(plans[source].groups, ordinal))
+            last_use.update(dict.fromkeys(plans[source].groups.values(), ordinal))
             ordinal += 1
     if not plan_reuse:
         return
@@ -370,9 +370,9 @@ def order_candidates(
         row = candidates[position]
         request = cast(dict[str, object], row["request"])
         until = {
-            key: last_use[key]
-            for key in sorted(plan.groups)
-            if last_use[key] > cast(int, row["run_ordinal"])
+            key: last_use[identity]
+            for key, identity in sorted(plan.groups.items())
+            if last_use[identity] > cast(int, row["run_ordinal"])
         }
         if until:
             request["input_reuse_until"] = until

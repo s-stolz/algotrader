@@ -39,13 +39,14 @@ def indicator_group(request: BacktestRequest, item: IndicatorFeatureRequirement)
 class RunInputs:
     history_start: int
     predecessors: int
-    groups: set[str]
+    groups: dict[str, tuple[object, ...]]
 
 
 def plan_inputs(request: BacktestRequest, strategy: StrategyDefinition) -> RunInputs:
     symbol = request.symbols[0]
     warmup = compute_required_warmup_bars(strategy)
-    if needs_source_inputs(strategy):
+    uses_source_inputs = needs_source_inputs(strategy)
+    if uses_source_inputs:
         from data.market_data import source_history
 
         sources, start, predecessors = source_history(request, strategy)
@@ -55,8 +56,11 @@ def plan_inputs(request: BacktestRequest, strategy: StrategyDefinition) -> RunIn
             start_ms=request.start_ms, timeframe=request.timeframe, warmup_bars=warmup
         )
         predecessors = warmup - 1
-    groups = {candle_group(request, source, request.timeframe) for source in sources}
+    candles = {candle_group(request, source, request.timeframe) for source in sources}
     if request.execution.execution_mode == "orders":
-        groups.add(candle_group(request, symbol, "M1"))
-    groups.update(indicator_group(request, item) for item in strategy.indicator_requirements)
+        candles.add(candle_group(request, symbol, "M1"))
+    groups: dict[str, tuple[object, ...]] = {group: (group,) for group in candles}
+    for item in strategy.indicator_requirements:
+        group = indicator_group(request, item)
+        groups[group] = (group, uses_source_inputs, start, predecessors, request.end_ms)
     return RunInputs(start, predecessors, groups)
