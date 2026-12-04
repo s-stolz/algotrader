@@ -96,16 +96,23 @@ class CachedCandles:
 
     def _predecessors(self, group, symbol, timeframe, end, count, fetch):
         entries = [e for e in self.cache.lease.entries if e.group == group]
-        for entry in entries:
-            query = _query(entry)
-            if (
-                query.kind == "exact"
-                and query.start is None
-                and query.end == end
-                and query.limit is not None
-                and query.limit >= count
-            ):
-                return self._frame(entry, symbol).tail(count)
+
+        def cached_tail(before, limit):
+            for entry in entries:
+                query = _query(entry)
+                if (
+                    query.kind == "exact"
+                    and query.start is None
+                    and query.end == before
+                    and query.limit is not None
+                    and (query.limit >= limit or entry.shape[1] < query.limit)
+                ):
+                    return self._frame(entry, symbol).tail(limit)
+            return None
+
+        tail = cached_tail(end, count)
+        if tail is not None:
+            return tail
         # A count-based aggregate lookup can select a view row before the bounded history.
         if timeframe != "M1":
             return fetch(None, end, count)
@@ -127,7 +134,8 @@ class CachedCandles:
             if not remaining:
                 break
         if remaining:
-            parts.append(fetch(None, cursor, remaining))
+            tail = cached_tail(cursor, remaining)
+            parts.append(tail if tail is not None else fetch(None, cursor, remaining))
         return parts[0] if len(parts) == 1 else pd.concat(reversed(parts), ignore_index=True)
 
     def _store(self, group: str, key: tuple, frame: pd.DataFrame) -> None:

@@ -66,3 +66,38 @@ class CachedCandleTests(unittest.TestCase):
         with run_cache(owner, 2, {}) as third:
             self.assertEqual(load(third, 0, 2), [0, 1])
         self.assertEqual(calls, [(1, 3), (0, 1), (1, 2)])
+
+    def test_shorter_warmup_uses_predecessors_before_cached_market_closure(self):
+        owner = WorkerInputCache()
+        group = candle_group(_request(), "AAPL", "M1")
+        minute = 60_000
+        calls = []
+
+        class Source:
+            def fetch_bars(self, *, start_ms, end_ms, limit=None, **kwargs):
+                calls.append((start_ms, end_ms, limit))
+                times = [
+                    i * minute
+                    for i in [3, 4, 5, 6, 7, 13, 14]
+                    if (start_ms is None or i * minute >= start_ms) and i * minute < end_ms
+                ]
+                if limit:
+                    times = times[-limit:]
+                return pd.DataFrame(
+                    dict(timestamp_ms=times, open=1.0, high=2.0, low=0.0, close=1.0, volume=1.0)
+                )
+
+        def load(cache, start, end, count=None):
+            return CachedCandles(Source(), cache).fetch_bars(
+                symbol="AAPL", timeframe="M1", start_ms=start, end_ms=end, limit=count
+            )
+
+        with run_cache(owner, 0, {group: 1}) as first:
+            load(first, None, 10 * minute, 5)
+            load(first, 10 * minute, 15 * minute)
+        with run_cache(owner, 1, {}) as second:
+            self.assertEqual(
+                list(load(second, None, 14 * minute, 3).timestamp_ms // minute), [6, 7, 13]
+            )
+            self.assertEqual(second.counts.candle_requests, 0)
+        self.assertEqual(len(calls), 2)
