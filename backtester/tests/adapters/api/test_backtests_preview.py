@@ -540,6 +540,12 @@ class TestBacktestPreviewRoutes(unittest.TestCase):
             self.assertEqual(
                 self.client.post("/backtests/preview", json=definition).status_code, 422
             )
+            definition["parameter_axes"] = {
+                "cutoff": {"mode": "values", "values": ["9:00", "12:00", None]}
+            }
+            invalid = self.client.post("/backtests/preview", json=definition)
+            self.assertEqual(invalid.status_code, 422)
+            self.assertEqual(invalid.json()["detail"]["fields"], ["cutoff"])
         self.assertEqual(self.repository.runs_by_id, {})
 
     def test_stale_version_and_unexpected_validator_failure(self) -> None:

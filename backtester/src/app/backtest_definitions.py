@@ -262,7 +262,9 @@ def _parameter_axes(
                 raise InvalidStrategyParameterError(name, f"Invalid input mode for {name}")
             values = _unique(validate_parameter_value(field, value) for value in raw_values)
             if field.get("input_format") == "time":
-                values.sort(key=lambda value: (value is None, str(value)))
+                values.sort(
+                    key=lambda value: 1440 if value is None else _parameter_minute(name, value)
+                )
             normalized[name] = {**selection, "values": values}
         axes.append((name, values))
     return axes, normalized
@@ -406,14 +408,18 @@ def _expand_parameter_range(
     return values, {key: axis[key] for key in keys}
 
 
-def _time_range_values(name: str, axis: Mapping[str, object]) -> list[object]:
+def _parameter_minute(name: str, value: object) -> int:
     try:
-        start = parse_clock_minute(axis.get("start"))
-        stop = parse_clock_minute(axis.get("stop"))
+        return parse_clock_minute(value)
     except ValueError as exc:
         raise InvalidStrategyParameterError(
             name, f"Enter a time in HH:MM format for {name}"
         ) from exc
+
+
+def _time_range_values(name: str, axis: Mapping[str, object]) -> list[object]:
+    start = _parameter_minute(name, axis.get("start"))
+    stop = _parameter_minute(name, axis.get("stop"))
     step = axis.get("step")
     unit = axis.get("unit")
     if type(step) is not int or step <= 0 or unit not in ("minutes", "hours"):
