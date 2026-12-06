@@ -19,8 +19,8 @@ import {
 } from './schedule';
 
 type TimeStepUnit = 'minutes' | 'hours';
-export type ParameterRange =
-  | { start: number; stop: number; step: number }
+export type ParameterRange<Numeric = number> =
+  | { start: Numeric; stop: Numeric; step: Numeric }
   | { start: string; stop: string; step: number; unit: TimeStepUnit };
 
 export type ParameterAxis =
@@ -100,7 +100,7 @@ export interface BacktestPreview {
       {
         mode: string;
         values: JsonValue[];
-        range?: ParameterRange;
+        range?: ParameterRange<number | string>;
       }
     >;
     allowed_directions: BacktestAllowedDirections[];
@@ -110,6 +110,60 @@ export interface BacktestPreview {
   ready_count: number;
   excluded_count: number;
   candidates: BacktestPreviewCandidate[];
+}
+
+function isRangeNumber(value: unknown): value is number | string {
+  return (
+    isFiniteNumber(value) ||
+    (typeof value === 'string' &&
+      value.trim() !== '' &&
+      Number.isFinite(Number(value)))
+  );
+}
+
+function isClockMinute(value: unknown): value is string {
+  return typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
+}
+
+function isParameterRange(
+  value: unknown,
+): value is ParameterRange<number | string> {
+  if (!isRecord(value)) return false;
+  const { start, stop, step } = value;
+  if ('unit' in value) {
+    return (
+      (value.unit === 'hours' || value.unit === 'minutes') &&
+      isClockMinute(start) &&
+      isClockMinute(stop) &&
+      isFiniteNumber(step) &&
+      Number.isInteger(step) &&
+      step > 0
+    );
+  }
+  return (
+    isRangeNumber(start) &&
+    isRangeNumber(stop) &&
+    isRangeNumber(step) &&
+    Number(start) <= Number(stop) &&
+    Number(step) > 0
+  );
+}
+
+export function isSavedParameterAxis(axis: unknown): boolean {
+  if (
+    !isRecord(axis) ||
+    !Array.isArray(axis.values) ||
+    axis.values.length === 0 ||
+    !axis.values.every(isJsonValue)
+  )
+    return false;
+  if (axis.mode === 'range') return isParameterRange(axis.range);
+  return (
+    (axis.mode === 'constant' ||
+      axis.mode === 'values' ||
+      axis.mode === 'default') &&
+    !('range' in axis)
+  );
 }
 
 export function isBacktestPreview(value: unknown): value is BacktestPreview {
@@ -128,12 +182,7 @@ export function isBacktestPreview(value: unknown): value is BacktestPreview {
     !value.normalized_selections.timeframes.every(isNonEmptyString) ||
     !isRecord(value.normalized_selections.parameters) ||
     !Object.values(value.normalized_selections.parameters).every(
-      (axis) =>
-        isRecord(axis) &&
-        typeof axis.mode === 'string' &&
-        Array.isArray(axis.values) &&
-        axis.values.length > 0 &&
-        axis.values.every(isJsonValue),
+      isSavedParameterAxis,
     ) ||
     !Array.isArray(value.normalized_selections.allowed_directions) ||
     !value.normalized_selections.allowed_directions.every(

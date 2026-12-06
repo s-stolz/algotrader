@@ -10,7 +10,11 @@ import {
   BACKTEST_ALLOWED_DIRECTIONS_SET,
   isStrategyCatalog,
 } from './requests';
-import { type BacktestPreview, isBacktestMarket } from './definitions';
+import {
+  type BacktestPreview,
+  isBacktestMarket,
+  isSavedParameterAxis,
+} from './definitions';
 import { isEpochMs, isOrdinal } from './validation';
 import { isDailyScheduleList } from './schedule';
 
@@ -142,7 +146,7 @@ export function isBacktest(value: unknown): value is Backtest {
     definition.normalized_selections.timeframes.every(isNonEmptyString) &&
     isRecord(definition.normalized_selections.parameters) &&
     Object.values(definition.normalized_selections.parameters).every(
-      isJsonObject,
+      isSavedParameterAxis,
     ) &&
     Array.isArray(definition.normalized_selections.allowed_directions) &&
     definition.normalized_selections.allowed_directions.every(

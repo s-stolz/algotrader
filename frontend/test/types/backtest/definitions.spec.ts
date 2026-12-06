@@ -36,6 +36,36 @@ function preview() {
     ],
   };
 }
+describe('saved parameter ranges', () => {
+  const clock = { start: '23:00', stop: '01:00', step: 1, unit: 'hours' };
+  it.each([
+    [clock, true],
+    [{ start: '1', stop: '3', step: '0.5' }, true],
+    ['broken range', false],
+    [undefined, false],
+    [{ ...clock, unit: null }, false],
+    [{ ...clock, unit: 'days' }, false],
+    [{ ...clock, start: '24:00' }, false],
+    [{ ...clock, step: 0.5 }, false],
+    [{ start: '23:00', stop: '01:00', step: 1 }, false],
+  ] as const)('checks range %j in preview and inspection', (range, valid) => {
+    const parameters = { input: { mode: 'range', values: [1, 2], range } };
+    const response = preview();
+    const selections = { ...response.normalized_selections, parameters };
+    expect(
+      isBacktestPreview({ ...response, normalized_selections: selections }),
+    ).toBe(valid);
+    expect(
+      isBacktest({
+        ...backtest,
+        accepted_definition: {
+          ...backtest.accepted_definition,
+          normalized_selections: selections,
+        },
+      }),
+    ).toBe(valid);
+  });
+});
 describe('daily schedule alternatives in transport', () => {
   it('validates preview selections and candidate schedules including excluded rows', () => {
     expect(isBacktestPreview(preview())).toBe(true);

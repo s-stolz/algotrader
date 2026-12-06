@@ -110,9 +110,9 @@ export function reuseBacktest(backtest: Backtest): ReuseDraft {
         ? values
         : values.filter((value) => value !== null),
       includeNull: !choiceInput && values.includes(null),
-      rangeStart: numericRange?.start ?? null,
-      rangeStop: numericRange?.stop ?? null,
-      rangeStep: numericRange?.step ?? null,
+      rangeStart: numericRange ? Number(numericRange.start) : null,
+      rangeStop: numericRange ? Number(numericRange.stop) : null,
+      rangeStep: numericRange ? Number(numericRange.step) : null,
       timeRange: timeRange && { ...timeRange },
     };
     if (mode === 'constant' && values.length)

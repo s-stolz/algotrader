@@ -186,7 +186,7 @@ import type { ParameterRange } from '@/types/backtest/definitions';
 import type { BacktestInspection } from './useBacktestInspection';
 import { scheduleLabel } from '@/types/backtest/schedule';
 const props = defineProps<{ inspection: BacktestInspection }>();
-function formatRangeStep(range: ParameterRange) {
+function formatRangeStep(range: ParameterRange<number | string>) {
   if (!('unit' in range)) return String(range.step);
   const unit = range.step === 1 ? range.unit.slice(0, -1) : range.unit;
   return `${range.step} ${unit}`;

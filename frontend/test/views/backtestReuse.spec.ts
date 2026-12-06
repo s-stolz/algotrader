@@ -153,7 +153,7 @@ describe('saved configuration reuse', () => {
               fast: {
                 mode: 'range',
                 values: [3, 5, 7],
-                range: { start: 3, stop: 7, step: 2 },
+                range: { start: '3', stop: 7, step: '2' },
               },
               slow: { mode: 'default', values: [10] },
               cutoff: {
