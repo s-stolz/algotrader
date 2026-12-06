@@ -1,9 +1,9 @@
 """Trade the first break of a completed session opening range."""
 
-import re
 from typing import Annotated, Mapping, Sequence
 
 import numpy as np
+from domain.clock import parse_clock_minute
 from domain.enums import OrderSide
 from domain.orders import OrderAction, OrderCommand, OrderProtection, StopMarketOrder
 from domain.types import FeatureMatrix
@@ -15,10 +15,9 @@ from strategies.registry import ParameterInfo, register_strategy, reject_combina
 
 def _validate_session(parameters: Mapping[str, object]) -> None:
     for name in ("start_time", "end_time", "close_time"):
-        value = parameters[name]
-        if not isinstance(value, str) or not re.fullmatch(
-            r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value
-        ):
+        try:
+            parse_clock_minute(parameters[name])
+        except ValueError:
             reject_combination(name, message="Enter a UTC time in HH:MM format")
     if (
         not str(parameters["start_time"])
