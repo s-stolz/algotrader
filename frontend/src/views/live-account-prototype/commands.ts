@@ -1,5 +1,4 @@
 import type { Account, Command, Exposure } from './accounts';
-import { format } from './accounts';
 
 export const waitingOnBroker = (command: Command) =>
   ['Pending', 'Outcome unknown'].includes(command.status);
@@ -47,9 +46,14 @@ export function submit(
         row.units -= units;
         row.pnl -= realized;
         account.balance += realized;
-        account.deals.unshift(
-          row.symbol + ' · Closed ' + format(units) + ' · ' + row.origin,
-        );
+        account.deals.unshift({
+          time: '09:42:18',
+          symbol: row.symbol,
+          side: row.side === 'Buy' ? 'Sell' : 'Buy',
+          units,
+          origin: 'Manual close',
+          position: row.id,
+        });
         account.positions = account.positions.filter(
           (position) => position.units > 0,
         );

@@ -1,385 +1,258 @@
 .drawer-prototype {
   height: 100%;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  position: relative;
-  --drawer-rule: 1px solid var(--design-color-border);
+  --rail-height: 48px;
   color: var(--design-color-body);
   background: var(--design-color-panel);
   font-family: var(--design-font-ui);
 }
-.split-region {
-  flex: 1;
-  min-height: 0;
-  position: relative;
-}
-.drawer-target,
-.account-drawer {
-  height: 100%;
-  min-height: 0;
-}
-.drawer-prototype .drawer-grip {
+.drawer-grip {
   height: 100%;
   display: grid;
   place-items: center;
   background: var(--design-color-border);
   cursor: ns-resize;
 }
-.drawer-grip span,
-.handle i {
-  width: 42px;
-  height: 3px;
-  border-radius: 3px;
+.drawer-grip span {
+  width: 40px;
+  height: 2px;
   background: var(--design-color-muted);
+  border-radius: 2px;
 }
 .drawer-grip:focus-visible {
-  outline: 2px solid var(--design-color-interactive);
-  outline-offset: -2px;
-}
-.account-drawer,
-.terminal-footer {
-  background: var(--design-color-panel);
-  color: var(--design-color-body);
-  font-size: var(--design-text-body);
-}
-.terminal-footer {
-  flex: none;
-  position: relative;
-  z-index: 12;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 38px;
-  padding: 0 12px;
-  border-top: var(--drawer-rule);
-}
-.terminal-footer button,
-.account-drawer button,
-.account-drawer select,
-.simulation-menu select,
-.account-drawer input[type='number'] {
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-}
-.terminal-footer button,
-.inner-tabs button,
-.collapse {
-  background: transparent;
-  border: 0;
-}
-.terminal-footer button,
-.inner-tabs button {
-  white-space: nowrap;
-  padding: 7px 12px;
-}
-.terminal-footer button:hover,
-.inner-tabs button:hover,
-.collapse:hover {
-  color: var(--design-color-interactive);
-  background: var(--design-color-hover);
-}
-.footer-tabs,
-.status-strip,
-.inner-tabs,
-.preview-switch {
-  display: flex;
-  align-items: stretch;
-}
-.footer-tabs,
-.status-strip,
-.inner-tabs {
-  overflow: auto;
-}
-.footer-tabs button,
-.inner-tabs button {
-  border-top: 2px solid transparent;
-}
-.footer-tabs button[aria-expanded='true'],
-.inner-tabs button[aria-pressed='true'] {
-  color: var(--design-color-interactive);
-  background: var(--design-color-fixed);
-  border-top-color: var(--design-color-interactive);
-}
-.preview-switch {
-  margin-left: auto;
-  align-items: center;
-  flex: none;
-  font-size: var(--design-text-secondary);
-  color: var(--design-color-muted);
-}
-.preview-switch button {
-  padding: 5px 7px;
-}
-.preview-switch button:first-child,
-.preview-switch button:last-child {
-  font-size: 18px;
-}
-.status-strip {
-  align-items: center;
-  gap: 16px;
-}
-.status-strip span {
-  white-space: nowrap;
-  color: var(--design-color-muted);
-}
-.status-strip .strip-account {
-  padding-left: 2px;
-}
-.strip-account .chevron {
-  margin-right: 8px;
-  color: var(--design-color-interactive);
-}
-.status-strip b {
-  font-weight: 500;
-  color: var(--design-color-body);
-  font-variant-numeric: tabular-nums;
+  outline: 1px solid var(--design-color-interactive);
 }
 .account-drawer {
   display: flex;
   flex-direction: column;
-}
-.drawer-page {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
+  height: 100%;
   min-height: 0;
+  overflow: hidden;
+  font-size: var(--design-text-body);
+}
+.drawer-rail {
+  box-sizing: border-box;
+  min-height: var(--rail-height);
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 0 12px 0 18px;
+  border-block: 1px solid var(--design-color-border);
+  background: var(--design-color-panel);
+}
+.drawer-tabs {
   min-width: 0;
+  flex: 1;
 }
-.drawer-heading {
+.drawer-tabs .n-tabs-nav-scroll-content {
+  min-width: max-content;
+}
+.rail-account,
+.history-tools,
+.history-tools label,
+.bot-summary,
+.review-line,
+.dialog-actions,
+.account-facts {
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 7px 18px;
-  border-bottom: var(--drawer-rule);
+  gap: 12px;
 }
-.drawer-heading h2,
-.account-drawer .bot h2 {
-  font-size: var(--design-text-heading);
-  font-weight: 500;
-  margin: 0;
+.rail-account {
+  margin-left: auto;
+  gap: 6px;
+  flex: none;
 }
-.drawer-heading label {
-  display: flex;
-  align-items: center;
+.account-trigger .n-button__content {
   gap: 8px;
 }
-.drawer-heading label span,
-.drawer-heading small,
-.account-drawer small,
-.valuation-line dt {
+.account-trigger .equity-label {
+  padding-left: 12px;
+  border-left: 1px solid var(--design-color-border);
   color: var(--design-color-muted);
-  font-size: var(--design-text-secondary);
 }
-.account-drawer select,
-.simulation-menu select,
-.account-drawer input[type='number'] {
-  background: var(--design-color-inset);
-  border: var(--drawer-rule);
-  border-radius: 5px;
-  padding: 4px 8px;
-  color-scheme: dark;
-}
-.collapse {
-  margin-left: auto;
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  font-size: 18px !important;
-}
-.valuation-line {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 6px 20px;
-  padding: 10px 18px;
-  border-bottom: var(--drawer-rule);
-  background: var(--design-color-inset);
-}
-.valuation-line dl {
-  margin: 0;
-  display: flex;
-  gap: 7px 22px;
-  flex-wrap: wrap;
-}
-.valuation-line dl div {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-}
-.valuation-line dd {
-  margin: 0;
+.account-trigger strong,
+.num,
+.account-totals dd {
   font-variant-numeric: tabular-nums;
 }
-.valuation-line > small {
-  margin-left: auto;
+.account-facts {
+  margin: 8px 0 14px;
+  color: var(--design-color-muted);
 }
-.history-scroll,
-.account-scroll {
+.drawer-scroll,
+.history-scroll {
   flex: 1;
   min-height: 0;
   overflow: auto;
 }
-.account-drawer .exposure small {
+.account-drawer table {
+  width: 100%;
+  text-align: left;
+}
+.account-drawer .n-table th,
+.account-drawer .n-table td {
+  padding: 8px 16px;
+}
+.account-drawer .n-table th {
+  color: var(--design-color-muted);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.account-drawer .n-table .num {
+  text-align: right;
+}
+.account-drawer .action-cell {
+  width: 40px;
+  text-align: right;
+}
+.account-drawer b,
+.account-trigger strong {
+  font-weight: 550;
+}
+.account-drawer small {
   display: block;
-}
-.exposure .gain {
-  color: var(--design-color-positive);
-}
-.exposure .loss {
-  color: var(--design-color-negative);
-}
-.account-drawer :is(.exposure, .bot) button {
-  background: var(--design-color-inset);
-  border: 1px solid var(--design-color-control-border);
-  border-radius: var(--design-radius-control);
-  padding: 4px 14px;
-}
-.account-drawer button:disabled {
-  color: var(--design-color-disabled-text);
-  opacity: 0.65;
-  cursor: default;
-}
-.account-drawer :is(.review, .results, .bot, .trade-empty, .notice) {
-  padding: 8px 18px;
-}
-.account-drawer .exposure > button {
-  margin: 7px 18px;
-}
-.account-drawer .review {
-  border-top: var(--drawer-rule);
-  display: grid;
-  gap: 7px;
-}
-.account-drawer .bot {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 20px;
-}
-.bot p,
-.results h3 {
-  margin: 0;
-}
-.bot :is(details, .review, .warn) {
-  flex-basis: 100%;
-}
-.bot details {
-  border-top: var(--drawer-rule);
-  padding-top: 8px;
-}
-.account-drawer summary {
-  cursor: pointer;
-}
-.account-drawer .notice,
-.bot .warn {
-  color: var(--design-color-warning);
-}
-.trade-empty a {
-  color: var(--design-color-interactive);
-}
-.inner-tabs {
-  border-bottom: var(--drawer-rule);
-}
-.variant-C .terminal-footer {
-  position: absolute;
-  inset: auto 0 0;
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  justify-content: center;
-  pointer-events: none;
-  background: transparent;
-}
-.variant-C .handle,
-.variant-C .preview-switch {
-  pointer-events: auto;
-  background: var(--design-color-fixed);
-  border: var(--drawer-rule);
-  border-radius: 12px 12px 0 0;
-}
-.variant-C .handle {
-  display: grid;
-  justify-items: center;
-  gap: 4px;
-  padding: 5px 18px 4px;
+  color: var(--design-color-muted);
   font-size: var(--design-text-secondary);
 }
-.variant-C .preview-switch {
-  position: absolute;
-  bottom: 0;
-  right: 12px;
+.account-drawer td small {
+  font-size: 11px;
 }
-.overlay-target {
-  position: absolute;
-  z-index: 8;
-  inset: auto 12px 32px;
-  height: clamp(170px, 35%, 400px);
-  background: var(--design-color-panel);
-  border: var(--drawer-rule);
-  border-radius: var(--design-radius-panel);
-  overflow: hidden;
-  box-shadow: var(--design-shadow-overlay);
+.account-drawer .gain {
+  color: var(--design-color-positive);
 }
-.drawer-C {
-  flex-direction: row;
+.account-drawer .loss {
+  color: var(--design-color-negative);
 }
-.drawer-C .inner-tabs {
-  min-width: 105px;
-  flex-direction: column;
-  border-right: var(--drawer-rule);
-  border-bottom: 0;
-}
-.drawer-C .inner-tabs button {
-  text-align: left;
-  border: 0;
-  border-left: 2px solid transparent;
-}
-.drawer-C .inner-tabs button[aria-pressed='true'] {
-  border-left-color: var(--design-color-interactive);
-}
-.simulation-menu {
-  position: absolute;
-  z-index: 15;
-  bottom: 100%;
-  right: 12px;
-  display: grid;
-  gap: 9px;
-  padding: 12px;
-  background: var(--design-color-fixed);
-  border: var(--drawer-rule);
-  box-shadow: var(--design-shadow-overlay);
-  pointer-events: auto;
-}
-.simulation-menu label {
+.account-totals {
   display: flex;
-  gap: 10px;
   align-items: center;
   justify-content: space-between;
+  gap: 16px;
+  flex: none;
+  padding: 7px 18px;
+  background: var(--design-color-inset);
+  border-top: 1px solid var(--design-color-border);
+  overflow: auto;
 }
-@media (max-width: 780px) {
-  .terminal-footer {
-    gap: 3px;
-    padding: 0 4px;
+.account-totals dl {
+  display: flex;
+  align-items: baseline;
+  gap: clamp(16px, 3vw, 48px);
+  margin: 0;
+}
+.account-totals dt {
+  font-size: 11px;
+  color: var(--design-color-muted);
+}
+.account-totals dd {
+  margin: 2px 0 0;
+  font-weight: 500;
+}
+.account-totals :is(dt, small) {
+  white-space: nowrap;
+}
+.command-results,
+.bot-history,
+.bot-summary,
+.history-tools,
+.notice {
+  padding: 10px 18px;
+}
+.command-results {
+  border-top: 1px solid var(--design-color-border);
+  color: var(--design-color-muted);
+}
+.command-results b {
+  margin-left: 8px;
+  color: var(--design-color-body);
+}
+.bot-summary {
+  gap: 18px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--design-color-border);
+}
+.bot-summary h3 {
+  margin: 0 0 3px;
+  font-size: 16px;
+  font-weight: 500;
+}
+.bot-account {
+  margin-left: auto;
+}
+.bot-history .n-list {
+  background: transparent;
+}
+.notice {
+  margin: 0;
+  color: var(--design-color-warning);
+}
+.drawer-empty {
+  margin: 20px auto;
+}
+.history-tools {
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--design-color-border);
+}
+.history-tools .base-select {
+  width: min(270px, 46%);
+}
+.history-tools label {
+  margin-left: auto;
+}
+.dialog-account {
+  margin: 0 0 14px;
+  color: var(--design-color-muted);
+}
+.review-line {
+  padding: 8px 0 12px;
+}
+.review-line span:last-child {
+  margin-left: auto;
+}
+.dialog-actions {
+  justify-content: flex-end;
+}
+@media (max-width: 740px) {
+  .drawer-prototype {
+    --rail-height: 84px;
   }
-  .footer-tabs button,
-  .inner-tabs button,
-  .status-strip button {
-    padding: 7px;
+  .drawer-rail {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    gap: 0;
+    padding: 0 8px;
   }
-  .drawer-heading {
-    gap: 6px;
-    flex-wrap: wrap;
+  .rail-account {
+    min-height: 36px;
+    margin-left: 0;
+    justify-content: space-between;
   }
-  .drawer-heading label span,
-  .status-strip > span:first-of-type {
-    display: none;
+  .drawer-tabs {
+    flex: auto;
   }
-  .status-strip {
-    gap: 5px;
+  .account-totals {
+    padding: 6px 10px;
   }
-  .drawer-C .inner-tabs {
-    min-width: 72px;
+  .bot-account {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 740px) {
+  .drawer-tabs .n-tabs-tab-pad {
+    width: 14px;
+  }
+  .account-drawer .drawer-scroll .n-table {
+    overflow: visible;
+  }
+  .account-drawer .n-table .action-cell {
+    position: sticky;
+    right: 0;
+    z-index: 1;
+    background: var(--design-color-panel);
+    box-shadow: -1px 0 var(--design-color-border);
+    padding-inline: 5px;
   }
 }

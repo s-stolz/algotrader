@@ -8,6 +8,7 @@ import { EXECUTION_LOG_PAGE_SIZE } from '@/types/backtest/executionLog';
 import { NPagination, NScrollbar, NSwitch } from 'naive-ui';
 import ExecutionLogTable from '@/components/Backtest/execution-log/ExecutionLogTable.vue';
 import { useExecutionLogStore } from '@/stores/executionLogStore';
+defineProps<{ externalControls?: boolean }>();
 const log = useExecutionLogStore();
 const router = useRouter();
 const navigation = useTradeNavigationStore();
@@ -30,7 +31,10 @@ const label = computed(() =>
     aria-label="Execution log"
     @keydown.esc.stop="log.isOpen = false"
   >
-    <header class="log-header">
+    <header
+      v-if="!externalControls"
+      class="log-header"
+    >
       <div class="log-identity"
         ><h2>Trades</h2><span>{{ label }}</span></div
       >

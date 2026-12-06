@@ -1,186 +1,229 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import {
+  NButton,
+  NIcon,
+  NModal,
+  NInputNumber,
+  NFormItem,
+  NEmpty,
+} from 'naive-ui';
+import CloseOutline from '@vicons/ionicons5/es/CloseOutline';
+import EllipsisHorizontal from '@vicons/ionicons5/es/EllipsisHorizontal';
 import BaseDataTable from '@/components/Common/BaseDataTable.vue';
-import type { Account, Exposure } from './accounts';
-import { format } from './accounts';
+import BaseSelect from '@/components/Common/BaseSelect.vue';
+import { type Account, type Exposure, format } from './accounts';
 import { submit, waitingOnBroker } from './commands';
-const props = defineProps<{ account: Account; outcome: string; tab: string }>();
-const tab = computed(() => props.tab);
-const selected = ref<string[]>([]);
-const reviewing = ref(false);
-const quantity = ref(0);
-const isOrder = computed(() => tab.value === 'Pending orders');
+const props = defineProps<{ account: Account; tab: string; outcome: string }>();
+const orders = computed(() => props.tab === 'Pending orders');
 const rows = computed(() =>
-  isOrder.value ? props.account.orders : props.account.positions,
+  orders.value ? props.account.orders : props.account.positions,
 );
+const action = computed(() => (orders.value ? 'Cancel' : 'Close'));
+const dialog = ref(false);
+const batch = ref(false);
+const ids = ref<string[]>([]);
+const units = ref<number | null>(null);
 const chosen = computed(() =>
-  rows.value.filter((row) => selected.value.includes(row.id)),
+  rows.value.filter((row) => ids.value.includes(row.id)),
 );
-const isPartial = computed(() => !isOrder.value && chosen.value.length === 1);
-const ready = computed(() =>
-  ['Ready', 'Checking ownership'].includes(props.account.connection),
+const quantityInput = computed(() => !orders.value && !batch.value);
+const results = computed(() =>
+  props.account.commands.filter((cmd) => cmd.action === action.value),
 );
-function locked(row: Exposure) {
+function uncertain(row: Exposure) {
   return (
-    !ready.value ||
-    props.account.commands.some(
-      (item) => item.id === row.id && waitingOnBroker(item),
-    ) ||
-    (props.account.connection === 'Checking ownership' &&
-      row.symbol === props.account.symbol)
+    props.account.connection === 'Checking ownership' &&
+    row.symbol === props.account.symbol
   );
 }
-function review() {
-  quantity.value = chosen.value[0]?.units ?? 0;
-  reviewing.value = true;
+function locked(row: Exposure) {
+  return (
+    !['Ready', 'Checking ownership'].includes(props.account.connection) ||
+    uncertain(row) ||
+    props.account.commands.some(
+      (cmd) => cmd.id === row.id && waitingOnBroker(cmd),
+    )
+  );
 }
+function review(row?: Exposure) {
+  batch.value = !row;
+  ids.value = row ? [row.id] : [];
+  units.value = row?.units ?? null;
+  dialog.value = true;
+}
+const permitted = computed(
+  () =>
+    chosen.value.length > 0 &&
+    chosen.value.length === ids.value.length &&
+    !chosen.value.some(locked) &&
+    (!quantityInput.value ||
+      (Number.isInteger(units.value) &&
+        Number(units.value) > 0 &&
+        Number(units.value) <= chosen.value[0].units)),
+);
 function confirm() {
-  if (!ready.value || chosen.value.some(locked)) return;
-  chosen.value.forEach((row, i) => {
-    const outcome =
+  if (!permitted.value) return;
+  chosen.value.forEach((row, i) =>
+    submit(
+      props.account,
+      row,
+      quantityInput.value ? Number(units.value) : row.units,
+      orders.value,
       props.outcome === 'Mixed'
         ? i % 2
           ? 'Reject'
           : 'Confirm'
-        : props.outcome;
-    submit(
-      props.account,
-      row,
-      isPartial.value ? quantity.value : row.units,
-      isOrder.value,
-      outcome,
-    );
-  });
-  selected.value = [];
-  reviewing.value = false;
+        : props.outcome,
+    ),
+  );
+  dialog.value = false;
 }
-watch([tab, () => props.account, () => props.account.connection], () => {
-  selected.value = [];
-  reviewing.value = false;
+watch([() => props.account, () => props.account.connection], () => {
+  dialog.value = false;
 });
 </script>
 <template>
-  <section class="block exposure">
-    <ul v-if="tab === 'Deals'"
-      ><li
-        v-for="(deal, i) in account.deals"
-        :key="i"
-        >{{ deal }}</li
-      ></ul
-    >
-    <template v-else>
-      <div class="scroll"
-        ><BaseDataTable
-          size="small"
-          :scroll-x="730"
-        >
-          <thead
-            ><tr
-              ><th></th><th>Instrument</th><th>Side</th><th>Units</th
-              ><th>Origin</th><th>Managed by</th
-              ><th v-if="!isOrder">P&amp;L</th></tr
-            ></thead
-          >
-          <tbody
-            ><tr
-              v-for="row in rows"
-              :key="row.id"
-            >
-              <td
-                ><input
-                  v-model="selected"
-                  type="checkbox"
-                  :value="row.id"
-                  :disabled="locked(row) || reviewing"
-                  :aria-label="'Select ' + row.id"
-              /></td>
-              <td
-                ><b>{{ row.symbol }}</b
-                ><small>{{ row.id }}</small></td
-              ><td>{{ row.side }}</td
-              ><td>{{ format(row.units) }}</td>
-              <td>{{
-                account.connection === 'Checking ownership' &&
-                row.symbol === account.symbol
-                  ? 'Checking attribution'
-                  : row.origin
-              }}</td>
-              <td>{{
-                account.connection === 'Checking ownership' &&
-                row.symbol === account.symbol
-                  ? 'Checking ownership'
-                  : row.manager
-              }}</td>
-              <td
-                v-if="!isOrder"
-                :class="row.pnl < 0 ? 'loss' : 'gain'"
-                >{{ format(row.pnl) }}</td
-              >
-            </tr></tbody
-          >
-        </BaseDataTable></div
+  <BaseDataTable
+    size="small"
+    :scroll-x="740"
+  >
+    <thead
+      ><tr
+        ><th>Instrument</th><th>{{ orders ? 'Order type' : 'Side' }}</th
+        ><th class="num">Units</th
+        ><th class="num">{{ orders ? 'Limit price' : 'Entry price' }}</th
+        ><th
+          v-if="!orders"
+          class="num"
+          >P&amp;L (USD)</th
+        ><th>Origin</th><th>Managed by</th>
+        <th class="action-cell"
+          ><n-button
+            quaternary
+            circle
+            size="tiny"
+            :disabled="rows.filter((r) => !locked(r)).length < 2"
+            :title="
+              orders ? 'Cancel multiple orders' : 'Close multiple positions'
+            "
+            :aria-label="
+              orders ? 'Cancel multiple orders' : 'Close multiple positions'
+            "
+            @click="review()"
+            ><template #icon
+              ><n-icon
+                :component="
+                  EllipsisHorizontal
+                " /></template></n-button></th></tr
+    ></thead>
+    <tbody
+      ><tr
+        v-for="row in rows"
+        :key="row.id"
       >
-      <p v-if="!rows.length"
-        >No {{ isOrder ? 'pending orders' : 'open positions' }}.</p
-      >
-      <button
-        v-if="!reviewing"
-        :disabled="!chosen.length || !ready || chosen.some(locked)"
-        @click="review"
-        >{{
-          isOrder ? 'Cancel selected orders' : 'Close selected positions'
-        }}</button
-      >
-      <form
-        v-else
-        class="review"
-        @submit.prevent="confirm"
-      >
-        <b
-          >Review {{ isOrder ? 'cancellation' : 'close' }} ·
-          {{ account.identity }}</b
+        <td
+          ><b>{{ row.symbol }}</b
+          ><small>{{ row.id }}</small></td
+        ><td>{{ row.side }}</td
+        ><td class="num">{{ format(row.units) }}</td
+        ><td class="num">{{
+          row.price.toFixed(row.symbol.endsWith('JPY') ? 3 : 5)
+        }}</td>
+        <td
+          v-if="!orders"
+          class="num"
+          :class="row.pnl < 0 ? 'loss' : 'gain'"
+          >{{ row.pnl > 0 ? '+' : '' }}{{ format(row.pnl) }}</td
         >
-        <div
-          v-for="row in chosen"
-          :key="row.id"
-          >{{ row.id }} · {{ row.symbol }} · {{ row.side }} ·
-          {{ format(isPartial ? quantity : row.units) }} units</div
-        >
-        <label v-if="isPartial"
-          >Units to close
-          <input
-            v-model.number="quantity"
-            type="number"
-            min="1"
-            :max="chosen[0].units"
-            step="1"
-            required
-        /></label>
-        <div
-          ><button
-            type="submit"
-            class="primary"
-            >Confirm {{ isOrder ? 'cancellation' : 'close' }}</button
-          >
-          <button
-            type="button"
-            @click="reviewing = false"
-            >Back</button
-          ></div
-        >
-      </form>
-    </template>
+        <td>{{ uncertain(row) ? 'Checking attribution' : row.origin }}</td
+        ><td>{{ uncertain(row) ? 'Checking ownership' : row.manager }}</td>
+        <td class="action-cell"
+          ><n-button
+            quaternary
+            circle
+            size="small"
+            :title="action + ' ' + row.symbol"
+            :aria-label="action + ' ' + row.id"
+            :disabled="locked(row)"
+            @click="review(row)"
+            ><template #icon
+              ><n-icon :component="CloseOutline" /></template></n-button
+        ></td> </tr
+    ></tbody>
+  </BaseDataTable>
+  <n-empty
+    v-if="!rows.length"
+    class="drawer-empty"
+    :description="orders ? 'No pending orders.' : 'No open positions.'"
+  />
+  <div
+    v-if="results.length"
+    class="command-results"
+    role="status"
+    ><div
+      v-for="(cmd, i) in results"
+      :key="i"
+      >{{ cmd.symbol }} · {{ cmd.id }} · {{ cmd.action }}
+      {{ format(cmd.units) }} <b>{{ cmd.status }}</b></div
+    ></div
+  >
+  <n-modal
+    v-model:show="dialog"
+    preset="card"
+    class="command-dialog"
+    :title="
+      orders
+        ? 'Cancel pending order' + (batch ? 's' : '')
+        : 'Close position' + (batch ? 's' : '')
+    "
+    :style="{ width: 'min(440px, 94vw)' }"
+  >
+    <p class="dialog-account">{{ account.identity }} · {{ account.mode }}</p>
+    <n-form-item
+      v-if="batch"
+      :label="orders ? 'Orders' : 'Positions'"
+      :show-feedback="false"
+      ><BaseSelect
+        v-model:value="ids"
+        multiple
+        :options="
+          rows.map((r) => ({
+            label: r.id + ' · ' + r.symbol,
+            value: r.id,
+            disabled: locked(r),
+          }))
+        "
+    /></n-form-item>
     <div
-      v-if="account.commands.length"
-      class="results"
-      role="status"
-      ><h3>Command results</h3
-      ><div
-        v-for="(cmd, i) in account.commands"
-        :key="i"
-        >{{ cmd.id }} · {{ cmd.action }} {{ format(cmd.units) }} ·
-        <b>{{ cmd.status }}</b></div
-      ></div
+      v-for="row in chosen"
+      :key="row.id"
+      class="review-line"
+      ><b>{{ row.symbol }}</b
+      ><span>{{ row.id }} · {{ row.side }}</span
+      ><span>{{ format(row.units) }} units</span></div
     >
-  </section>
+    <n-form-item
+      v-if="quantityInput && chosen.length"
+      label="Units to close"
+      :show-feedback="false"
+      ><n-input-number
+        v-model:value="units"
+        aria-label="Units to close"
+        :min="1"
+        :max="chosen[0].units"
+        :precision="0"
+    /></n-form-item>
+    <template #footer
+      ><div class="dialog-actions"
+        ><n-button @click="dialog = false">Back</n-button
+        ><n-button
+          type="primary"
+          :disabled="!permitted"
+          @click="confirm"
+          >{{ orders ? 'Confirm cancellation' : 'Confirm close' }}</n-button
+        ></div
+      ></template
+    >
+  </n-modal>
 </template>

@@ -53,6 +53,7 @@
         ></template>
         <template #2
           ><ExecutionLogPanel
+            :external-controls="!!prototypeLayout"
             v-if="hasOpenedExecutionLog"
             v-show="executionLog.consumesSpace"
         /></template>

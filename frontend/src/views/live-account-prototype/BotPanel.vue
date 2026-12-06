@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { ref, watch, computed } from 'vue';
 import type { Account } from './accounts';
+import { NButton, NModal, NCheckbox, NTag, NList, NListItem } from 'naive-ui';
 import { stop, hasUnsettledBotInstrumentCommand } from './commands';
 const props = defineProps<{ account: Account; outcome: string }>();
 const review = ref(false);
 const cancelEntries = ref(true);
-const history = ref(false);
+
 const exposures = computed(() =>
   [...props.account.positions, ...props.account.orders].filter(
     (row) => row.symbol === props.account.symbol,
@@ -23,7 +24,6 @@ const permitted = computed(
 );
 watch([() => props.account, () => props.account.connection], () => {
   review.value = false;
-  history.value = false;
 });
 function confirm() {
   if (!permitted.value) return;
@@ -46,96 +46,97 @@ function confirm() {
 }
 </script>
 <template>
-  <section class="block bot">
-    <h2>{{ account.bot }}</h2
-    ><p
-      ><strong class="status">{{
-        account.running ? 'Running' : 'Stopped'
-      }}</strong>
-      · Execution {{ String(account.run).padStart(2, '0') }}</p
+  <div class="bot-summary">
+    <div
+      ><h3>{{ account.bot }}</h3
+      ><small
+        >{{ account.symbol }} · 15 min · Execution
+        {{ String(account.run).padStart(2, '0') }}</small
+      ></div
     >
-    <small>Trading Account</small><b>{{ account.identity }}</b
-    ><p>{{ account.symbol }} · 15 min</p>
-    <p
-      v-if="account.connection === 'Checking ownership'"
-      class="warn"
-      >Checking ownership before strategy commands resume.</p
+    <n-tag
+      size="small"
+      :bordered="false"
+      :type="account.running ? 'success' : 'default'"
+      >{{ account.running ? 'Running' : 'Stopped' }}</n-tag
     >
-    <p
-      v-else-if="account.connection === 'Disconnected'"
-      class="warn"
-      >Connection lost. Commands held for reconciliation.</p
+    <div class="bot-account"
+      ><small>Trading account</small>{{ account.identity }}</div
     >
-    <p
-      v-else-if="account.waiting"
-      class="warn"
-      >Manual management. Waiting for the instrument to clear before the next
-      fresh signal.</p
-    >
-    <p
-      v-if="startBlocked"
-      class="warn"
-      >Start requires a flat instrument, zero pending orders and settled
-      commands.</p
-    >
-    <button
-      v-if="!review"
+    <n-button
+      size="small"
       :disabled="!permitted"
       @click="
         review = true;
         cancelEntries = true;
       "
-      >{{ account.running ? 'Stop Bot' : 'Start Bot' }}</button
+      >{{ account.running ? 'Stop Bot' : 'Start Bot' }}</n-button
     >
-    <div
-      v-else
-      class="review"
-      ><b
-        >{{ account.running ? 'Review Stop' : 'Review Start' }} ·
-        {{ account.identity }}</b
+  </div>
+  <p
+    v-if="account.connection === 'Checking ownership'"
+    class="notice"
+    >Checking ownership before strategy commands resume.</p
+  >
+  <p
+    v-else-if="account.waiting"
+    class="notice"
+    >Manual management. Waiting for the instrument to clear before the next
+    fresh signal.</p
+  >
+  <p
+    v-if="startBlocked"
+    class="notice"
+    >Start requires a flat instrument, zero pending orders and settled
+    commands.</p
+  >
+  <div class="bot-history"
+    ><small>Execution history</small
+    ><n-list size="small"
+      ><n-list-item
+        v-for="(event, i) in account.history"
+        :key="i"
+        >{{ event }}</n-list-item
+      ></n-list
+    ></div
+  >
+  <n-modal
+    v-model:show="review"
+    preset="card"
+    :title="account.running ? 'Stop Bot' : 'Start Bot'"
+    :style="{ width: 'min(440px, 94vw)' }"
+  >
+    <strong>{{ account.bot }}</strong
+    ><p>{{ account.identity }} · {{ account.symbol }} · 15 min</p>
+    <template v-if="account.running">
+      <p
+        >Active management ends.
+        {{
+          account.positions.filter((row) => row.manager === account.bot).length
+        }}
+        managed positions stay open with broker protections.</p
       >
-      <template v-if="account.running">
-        <p
-          >Active management ends.
-          {{
-            account.positions.filter((row) => row.manager === account.bot)
-              .length
-          }}
-          managed positions stay open with broker protections.</p
-        >
-        <label v-if="account.orders.some((row) => row.manager === account.bot)"
-          ><input
-            v-model="cancelEntries"
-            type="checkbox"
-          />
-          Cancel this execution’s pending entries</label
-        >
-        <p v-if="!cancelEntries">Retained entries can fill after Stop.</p>
-      </template>
-      <p v-else
-        >{{ account.symbol }} · 15 min · {{ account.bot }} v1 · 1% equity
-        sizing. Start a new execution and wait for a fresh signal.</p
+      <n-checkbox
+        v-if="account.orders.some((row) => row.manager === account.bot)"
+        v-model:checked="cancelEntries"
+        >Cancel this execution’s pending entries</n-checkbox
       >
-      <div
-        ><button
-          class="primary"
+      <p v-if="!cancelEntries">Retained entries can fill after Stop.</p>
+    </template>
+    <p v-else
+      >Strategy v1 · 1% equity sizing. Start a new execution and wait for a
+      fresh signal.</p
+    >
+    <template #footer
+      ><div class="dialog-actions"
+        ><n-button @click="review = false">Back</n-button
+        ><n-button
+          type="primary"
+          :disabled="!permitted"
           @click="confirm"
-          >{{ account.running ? 'Confirm Stop' : 'Confirm Start' }}</button
-        >
-        <button @click="review = false">Back</button></div
-      >
-    </div>
-    <details
-      :open="history"
-      @toggle="history = ($event.target as HTMLDetailsElement).open"
-      ><summary>Bot execution history</summary
-      ><ul
-        ><li
-          v-for="(event, i) in account.history"
-          :key="i"
-          >{{ event }}</li
-        ></ul
-      ></details
+          >{{ account.running ? 'Confirm Stop' : 'Confirm Start' }}</n-button
+        ></div
+      ></template
     >
-  </section>
+  </n-modal>
 </template>

@@ -1,4 +1,4 @@
-// Disposable fixtures for comparing three Account panel layouts on the Chart route.
+// Simulated trading accounts for the chart drawer prototype.
 export type Exposure = {
   id: string;
   symbol: string;
@@ -7,6 +7,7 @@ export type Exposure = {
   origin: string;
   manager: string;
   pnl: number;
+  price: number;
 };
 export type Command = {
   symbol: string;
@@ -27,6 +28,7 @@ export function sampleAccount(live: boolean) {
           side: 'Buy',
           units: 8000,
           pnl: 32,
+          price: 1.271,
           origin: 'External',
           manager: 'Manual',
         },
@@ -38,6 +40,7 @@ export function sampleAccount(live: boolean) {
           side: 'Buy',
           units: 12000,
           pnl: 84,
+          price: 1.0842,
           origin,
           manager: bot,
         },
@@ -47,6 +50,7 @@ export function sampleAccount(live: boolean) {
           side: 'Sell',
           units: 5000,
           pnl: -16,
+          price: 1.2705,
           origin: 'External',
           manager: 'Manual',
         },
@@ -56,6 +60,7 @@ export function sampleAccount(live: boolean) {
           side: 'Buy',
           units: 2000,
           pnl: 10,
+          price: 150.28,
           origin: 'Tokyo breakout · Execution 02',
           manager: 'Manual',
         },
@@ -65,6 +70,7 @@ export function sampleAccount(live: boolean) {
     : [
         {
           id: 'O-116',
+          price: 1.08,
           symbol: 'EUR/USD',
           side: 'Buy limit',
           units: 2000,
@@ -74,6 +80,7 @@ export function sampleAccount(live: boolean) {
         },
         {
           id: 'O-117',
+          price: 0.657,
           symbol: 'AUD/USD',
           side: 'Sell limit',
           units: 3000,
@@ -95,12 +102,14 @@ export function sampleAccount(live: boolean) {
     waiting: false,
     connection: 'Ready',
     commands: [] as Command[],
-    deals: live
-      ? ['GBP/USD · 8,000 bought · External']
-      : [
-          'EUR/USD · 12,000 bought · ' + origin,
-          'GBP/USD · 5,000 sold · External',
-        ],
+    deals: positions.map((row, i) => ({
+      time: ['09:41:06', '09:36:14', '09:24:50'][i],
+      symbol: row.symbol,
+      side: row.side,
+      units: row.units,
+      origin: row.origin,
+      position: row.id,
+    })),
     history: live
       ? ['Execution 02 · Stopped by user']
       : [
