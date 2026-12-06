@@ -42,7 +42,6 @@ function plot() {
   const dimension = {
     key: 'x',
     label: 'X',
-    numeric: true,
     options: [{ value: '1', label: '1' }],
   };
   const wrapper = mount(HeatmapPlot, {
@@ -69,7 +68,7 @@ describe('heatmap canvas font lifecycle', () => {
       `${designTokens.text.secondary} ${designTokens.font.ui}`,
     );
     await wrapper.setProps({
-      x: { key: 'x', label: 'Latest X', numeric: true, options: [] },
+      x: { key: 'x', label: 'Latest X', options: [] },
     });
     loaded.resolve();
     await flushPromises();

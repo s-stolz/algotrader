@@ -24,9 +24,9 @@ export function heatmapGrid(
   fixed: Record<string, string>,
   metric: HeatmapMetric,
 ): HeatmapCell[] {
-  const xd = snapshot.dimensions.find((field) => field.key === x);
-  const yd = snapshot.dimensions.find((field) => field.key === y);
-  if (!xd?.numeric || !yd?.numeric || xd === yd) return [];
+  const xd = snapshot.axes.find((field) => field.key === x);
+  const yd = snapshot.axes.find((field) => field.key === y);
+  if (!xd || !yd || xd === yd) return [];
   return yd.options.flatMap((yv, yi) =>
     xd.options.map((xv, xi) => {
       const inputs = { ...fixed, [x]: xv.value, [y]: yv.value };

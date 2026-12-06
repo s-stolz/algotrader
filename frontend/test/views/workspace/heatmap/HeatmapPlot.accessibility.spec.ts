@@ -12,7 +12,7 @@ vi.mock('vue-echarts', () => ({
 }));
 describe('heatmap hover accessibility', () => {
   it('announces exact tooltip content and clears stale descriptions', async () => {
-    const dimension = { key: 'x', label: 'X', numeric: true, options: [] };
+    const dimension = { key: 'x', label: 'X', options: [] };
     const wrapper = mount(HeatmapPlot, {
       props: {
         cells: [],

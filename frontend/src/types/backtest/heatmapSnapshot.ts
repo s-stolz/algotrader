@@ -7,7 +7,6 @@ export type DimensionValue = string | number | boolean | null;
 export type HeatmapDimension = {
   key: string;
   label: string;
-  numeric: boolean;
   options: { value: string; label: string }[];
 };
 export type HeatmapMember = {
@@ -17,6 +16,7 @@ export type HeatmapMember = {
 export type HeatmapSnapshot = {
   backtestId: string;
   dimensions: HeatmapDimension[];
+  axes: HeatmapDimension[];
   members: HeatmapMember[];
   byTuple: Map<string, HeatmapMember>;
 };
@@ -99,7 +99,7 @@ function dimension(
         right = JSON.parse(b.value);
       return left === null ? 1 : right === null ? -1 : left - right;
     });
-  return { key, label, numeric, options };
+  return { key, label, options };
 }
 
 // Historical meaning comes exclusively from the accepted schema/domains and requests.
@@ -116,7 +116,7 @@ export function adaptHeatmapSnapshot(
     Object.keys(saved.parameters).length !== schemas.length
   )
     throw new Error('Saved parameter schema and domains disagree.');
-  const dimensions = schemas.map((schema) => {
+  const parameters = schemas.map((schema) => {
     const values = saved.parameters[schema.name]?.values;
     if (
       !Array.isArray(values) ||
@@ -141,7 +141,8 @@ export function adaptHeatmapSnapshot(
           schedule.exit_minute_utc,
         ]);
   const schedules = saved.daily_schedules ?? [null];
-  dimensions.push(
+  const dimensions = [
+    ...parameters,
     dimension(
       'market',
       'Market',
@@ -174,7 +175,7 @@ export function adaptHeatmapSnapshot(
       false,
       schedules.map(scheduleLabel),
     ),
-  );
+  ];
   if (
     dimensions.reduce((count, field) => count * field.options.length, 1) !==
     backtest.raw_count
@@ -234,5 +235,11 @@ export function adaptHeatmapSnapshot(
     byTuple.set(key, member);
     return member;
   });
-  return { backtestId: backtest.backtest_id, dimensions, members, byTuple };
+  return {
+    backtestId: backtest.backtest_id,
+    dimensions,
+    axes: parameters.filter((field) => field.options.length > 1),
+    members,
+    byTuple,
+  };
 }

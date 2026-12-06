@@ -47,3 +47,58 @@ export function savedHeatmap() {
   });
   return { accepted, runs };
 }
+
+export function savedOpeningRangeHeatmap() {
+  const { accepted } = savedHeatmap();
+  const strategy = {
+    strategy_id: 'opening_range_breakout',
+    strategy_version: 2,
+  };
+  Object.assign(accepted, strategy);
+  accepted.strategy_metadata = {
+    ...strategy,
+    display_name: 'Opening Range Breakout',
+    execution_mode: 'orders',
+    parameters: [
+      ['start_time', 'Range start (UTC)'],
+      ['end_time', 'Range end (UTC)'],
+      ['close_time', 'Session cutoff (UTC)'],
+    ].map(([name, display_name]) => ({
+      name,
+      display_name,
+      type: 'str',
+      input_format: 'time',
+      nullable: false,
+      required: true,
+    })),
+  };
+  accepted.accepted_definition.normalized_selections.parameters = {
+    start_time: { mode: 'values', values: ['10:00', '09:30'] },
+    end_time: { mode: 'values', values: ['10:30', '09:45'] },
+    close_time: { mode: 'values', values: ['10:15', '00:00'] },
+  };
+  const runs = [
+    ['10:00', '10:30', '00:00'],
+    ['09:30', '10:30', '00:00'],
+    ['09:30', '09:45', '10:15'],
+    ['09:30', '09:45', '00:00'],
+  ].map(([start_time, end_time, close_time], index) => {
+    const run = member(index);
+    run.request.strategy = {
+      ...strategy,
+      parameters: { start_time, end_time, close_time },
+    };
+    run.status = 'succeeded';
+    run.metrics = { total_return_pct: index + 1, profit_factor: null };
+    return run;
+  });
+  accepted.raw_count = 8;
+  accepted.excluded_count = 4;
+  accepted.total_count =
+    accepted.member_count =
+    accepted.settled_count =
+    accepted.executed_count =
+    accepted.outcome_counts.succeeded =
+      runs.length;
+  return { accepted, runs };
+}

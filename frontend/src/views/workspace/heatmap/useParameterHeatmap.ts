@@ -40,12 +40,7 @@ export function useParameterHeatmap(
     },
     { immediate: true, flush: 'sync' },
   );
-  const axes = computed(
-    () =>
-      adapted.value.snapshot?.dimensions.filter(
-        (field) => field.numeric && field.options.length > 1,
-      ) ?? [],
-  );
+  const axes = computed(() => adapted.value.snapshot?.axes ?? []);
   const fixedDimensions = computed(
     () =>
       adapted.value.snapshot?.dimensions.filter(

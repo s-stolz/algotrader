@@ -11,7 +11,7 @@
       :message="adapted.error"
     />
     <p v-else-if="axes.length < 2"
-      >This Backtest has fewer than two varying numeric parameters.</p
+      >This Backtest has fewer than two varying strategy parameters.</p
     >
     <template v-else>
       <div class="controls">

@@ -2,7 +2,10 @@ import {
   setupWorkspaceTests,
   mountWorkspace,
 } from './backtestWorkspaceFixtures';
-import { savedHeatmap } from './workspace/heatmap/heatmapFixtures';
+import {
+  savedHeatmap,
+  savedOpeningRangeHeatmap,
+} from './workspace/heatmap/heatmapFixtures';
 import { flushPromises } from '@vue/test-utils';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -18,12 +21,73 @@ import BaseSelect from '@/components/Common/BaseSelect.vue';
 vi.mock('@/views/workspace/heatmap/HeatmapPlot.vue', () => ({
   default: {
     name: 'HeatmapPlot',
-    props: ['cells', 'selectedIds', 'bounds', 'pending'],
+    props: ['cells', 'x', 'y', 'selectedIds', 'bounds', 'pending'],
     template: '<div data-testid="heatmap-plot" />',
   },
 }));
 describe('production heatmap comparison integration', () => {
   setupWorkspaceTests();
+  it('plots opening range times and switches between session cutoffs', async () => {
+    const { accepted, runs } = savedOpeningRangeHeatmap();
+    vi.mocked(listBacktests).mockResolvedValue([accepted]);
+    vi.mocked(getBacktest).mockResolvedValue(accepted);
+    vi.mocked(listBacktestMembers).mockResolvedValue(runs);
+    const wrapper = mountWorkspace(true);
+    await flushPromises();
+    await wrapper
+      .get('[data-testid="workspace-backtest-backtest-1"]')
+      .trigger('click');
+    await flushPromises();
+    const heatmap = wrapper.getComponent(ParameterHeatmap);
+    const [x, y, metric] = heatmap.findAllComponents(BaseSelect);
+    expect(x.props('options')?.map((option) => option.label)).toEqual([
+      'Range start (UTC)',
+      'Range end (UTC)',
+      'Session cutoff (UTC)',
+    ]);
+    x.vm.$emit('update:value', 'parameter:start_time');
+    y.vm.$emit('update:value', 'parameter:end_time');
+    metric.vm.$emit('update:value', 'return');
+    await flushPromises();
+    const plot = heatmap.getComponent({ name: 'HeatmapPlot' });
+    expect(plot.props('x').options).toMatchObject([
+      { label: '10:00' },
+      { label: '09:30' },
+    ]);
+    expect(plot.props('y').options).toMatchObject([
+      { label: '10:30' },
+      { label: '09:45' },
+    ]);
+    expect(plot.props('cells')).toMatchObject([
+      { run: runs[0] },
+      { run: runs[1] },
+      { state: 'excluded' },
+      { run: runs[3] },
+    ]);
+    const fixed = heatmap.getComponent({ name: 'FixedInputsPopover' });
+    expect(fixed.props('fields')).toMatchObject([
+      {
+        label: 'Session cutoff (UTC)',
+        options: [{ label: '10:15' }, { label: '00:00' }],
+      },
+    ]);
+    fixed.vm.$emit('change', 'parameter:close_time', '"10:15"');
+    await flushPromises();
+    expect(plot.props('cells')).toMatchObject([
+      { state: 'excluded' },
+      { state: 'excluded' },
+      { state: 'excluded' },
+      { run: runs[2] },
+    ]);
+    fixed.vm.$emit('change', 'parameter:close_time', '"00:00"');
+    await heatmap.get('[aria-label="Swap axes"]').trigger('click');
+    expect(plot.props('cells')).toMatchObject([
+      { run: runs[0] },
+      { state: 'excluded' },
+      { run: runs[1] },
+      { run: runs[3] },
+    ]);
+  });
   it('synchronizes comparison toggles independently of trade reads', async () => {
     const { accepted, runs } = savedHeatmap();
     vi.mocked(listBacktests).mockResolvedValue([accepted]);

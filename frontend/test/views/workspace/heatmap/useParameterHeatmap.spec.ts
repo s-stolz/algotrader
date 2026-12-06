@@ -43,22 +43,61 @@ describe('heatmap controls', () => {
     expect(model.fixed.value['parameter:choice']).toBe('"1"');
     scope.stop();
   });
-  it('has no valid grid with fewer than two varying numeric axes', () => {
+  it.each(['str', 'bool'] as const)(
+    'plots a %s parameter against a numeric parameter',
+    (type) => {
+      const { accepted, runs } = savedHeatmap();
+      if (type === 'bool') {
+        accepted.strategy_metadata.parameters[2].type = 'bool';
+        accepted.accepted_definition.normalized_selections.parameters.choice.values =
+          [true, false];
+        runs.forEach((run) => {
+          run.request.strategy.parameters.choice =
+            run.request.strategy.parameters.choice === '1';
+        });
+      }
+      const scope = effectScope();
+      const model = scope.run(() =>
+        useParameterHeatmap(shallowRef({ backtest: accepted, runs })),
+      )!;
+      model.x.value = 'parameter:choice';
+      model.y.value = 'parameter:fast';
+      model.metric.value = 'return';
+      expect(
+        model.xDimension.value?.options.map((option) => option.label),
+      ).toEqual(type === 'bool' ? ['true', 'false'] : ['1', 'two']);
+      expect(
+        model.cells.value
+          .filter((cell) => cell.run)
+          .map((cell) => cell.run?.run_id),
+      ).toEqual([runs[1].run_id, runs[0].run_id]);
+      scope.stop();
+    },
+  );
+  it('keeps a varying candle timeframe fixed when only one strategy parameter varies', () => {
     const { accepted, runs } = savedHeatmap();
-    accepted.accepted_definition.normalized_selections.parameters.slow.values =
-      [20];
+    const selections = accepted.accepted_definition.normalized_selections;
+    selections.timeframes.push('H1');
+    selections.parameters.slow.values = [20];
+    selections.parameters.choice.values = ['1'];
     accepted.raw_count = 6;
     runs.forEach((run) => {
       run.request.strategy.parameters.slow = 20;
+      run.request.strategy.parameters.choice = '1';
     });
     const scope = effectScope();
     const model = scope.run(() =>
       useParameterHeatmap(shallowRef({ backtest: accepted, runs })),
     )!;
     expect(model.adapted.value.error).toBeNull();
-    expect(model.axes.value).toHaveLength(1);
+    expect(model.axes.value.map((field) => field.key)).toEqual([
+      'parameter:fast',
+    ]);
     model.x.value = 'parameter:fast';
-    model.y.value = 'parameter:slow';
+    expect(model.fixedDimensions.value.map((field) => field.key)).toEqual([
+      'timeframe',
+    ]);
+    model.y.value = 'timeframe';
     model.metric.value = 'return';
     expect(model.ready.value).toBe(false);
     expect(model.cells.value).toEqual([]);
