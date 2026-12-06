@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { effectScope, shallowRef } from 'vue';
+import { isBacktest } from '@/types/backtest/backtests';
 import { useParameterHeatmap } from '@/views/workspace/heatmap/useParameterHeatmap';
 import { savedHeatmap } from './heatmapFixtures';
 describe('heatmap controls', () => {
@@ -81,10 +82,12 @@ describe('heatmap controls', () => {
     selections.parameters.slow.values = [20];
     selections.parameters.choice.values = ['1'];
     accepted.raw_count = 6;
+    accepted.excluded_count = accepted.raw_count - runs.length;
     runs.forEach((run) => {
       run.request.strategy.parameters.slow = 20;
       run.request.strategy.parameters.choice = '1';
     });
+    expect(isBacktest(accepted)).toBe(true);
     const scope = effectScope();
     const model = scope.run(() =>
       useParameterHeatmap(shallowRef({ backtest: accepted, runs })),
