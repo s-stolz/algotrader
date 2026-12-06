@@ -83,7 +83,7 @@ const options = (items: string[]) =>
           ><BaseSelect
             v-model:value="outcome"
             size="small"
-            :options="options(['Confirm', 'Reject', 'Unknown', 'Mixed'])"
+            :options="options(['Confirm', 'Reject', 'Unknown'])"
         /></n-form-item>
         <n-button
           size="small"

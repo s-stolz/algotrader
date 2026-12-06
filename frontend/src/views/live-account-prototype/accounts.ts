@@ -93,6 +93,20 @@ export function sampleAccount(live: boolean) {
     identity: live ? 'Northbank · Live 8031' : 'Northbank · Demo 2048',
     mode: live ? 'Hedged' : 'Netted',
     bot,
+    strategy: live ? 'Opening Range Breakout' : 'SMA crossover',
+    version: 2,
+    timeframe: '15 min',
+    sizing: '1% of account equity',
+    parameters: live
+      ? [
+          { label: 'Range start (UTC)', value: '09:30' },
+          { label: 'Range end (UTC)', value: '10:00' },
+          { label: 'Session cutoff (UTC)', value: '16:00' },
+        ]
+      : [
+          { label: 'Fast SMA', value: '5 bars' },
+          { label: 'Slow SMA', value: '20 bars' },
+        ],
     symbol: live ? 'GBP/USD' : 'EUR/USD',
     balance: live ? 25000 : 10000,
     positions,

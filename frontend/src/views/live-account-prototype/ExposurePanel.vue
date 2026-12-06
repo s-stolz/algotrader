@@ -9,9 +9,7 @@ import {
   NEmpty,
 } from 'naive-ui';
 import CloseOutline from '@vicons/ionicons5/es/CloseOutline';
-import EllipsisHorizontal from '@vicons/ionicons5/es/EllipsisHorizontal';
 import BaseDataTable from '@/components/Common/BaseDataTable.vue';
-import BaseSelect from '@/components/Common/BaseSelect.vue';
 import { type Account, type Exposure, format } from './accounts';
 import { submit, waitingOnBroker } from './commands';
 const props = defineProps<{ account: Account; tab: string; outcome: string }>();
@@ -21,13 +19,11 @@ const rows = computed(() =>
 );
 const action = computed(() => (orders.value ? 'Cancel' : 'Close'));
 const dialog = ref(false);
-const batch = ref(false);
-const ids = ref<string[]>([]);
+const rowId = ref<string | null>(null);
 const units = ref<number | null>(null);
-const chosen = computed(() =>
-  rows.value.filter((row) => ids.value.includes(row.id)),
+const selected = computed(() =>
+  rows.value.find((row) => row.id === rowId.value),
 );
-const quantityInput = computed(() => !orders.value && !batch.value);
 const results = computed(() =>
   props.account.commands.filter((cmd) => cmd.action === action.value),
 );
@@ -46,36 +42,29 @@ function locked(row: Exposure) {
     )
   );
 }
-function review(row?: Exposure) {
-  batch.value = !row;
-  ids.value = row ? [row.id] : [];
-  units.value = row?.units ?? null;
+function review(row: Exposure) {
+  rowId.value = row.id;
+  units.value = row.units;
   dialog.value = true;
 }
 const permitted = computed(
   () =>
-    chosen.value.length > 0 &&
-    chosen.value.length === ids.value.length &&
-    !chosen.value.some(locked) &&
-    (!quantityInput.value ||
+    selected.value &&
+    !locked(selected.value) &&
+    (orders.value ||
       (Number.isInteger(units.value) &&
         Number(units.value) > 0 &&
-        Number(units.value) <= chosen.value[0].units)),
+        Number(units.value) <= selected.value.units)),
 );
 function confirm() {
-  if (!permitted.value) return;
-  chosen.value.forEach((row, i) =>
-    submit(
-      props.account,
-      row,
-      quantityInput.value ? Number(units.value) : row.units,
-      orders.value,
-      props.outcome === 'Mixed'
-        ? i % 2
-          ? 'Reject'
-          : 'Confirm'
-        : props.outcome,
-    ),
+  const row = selected.value;
+  if (!row || !permitted.value) return;
+  submit(
+    props.account,
+    row,
+    orders.value ? row.units : Number(units.value),
+    orders.value,
+    props.outcome,
   );
   dialog.value = false;
 }
@@ -98,24 +87,10 @@ watch([() => props.account, () => props.account.connection], () => {
           class="num"
           >P&amp;L (USD)</th
         ><th>Origin</th><th>Managed by</th>
-        <th class="action-cell"
-          ><n-button
-            quaternary
-            circle
-            size="tiny"
-            :disabled="rows.filter((r) => !locked(r)).length < 2"
-            :title="
-              orders ? 'Cancel multiple orders' : 'Close multiple positions'
-            "
-            :aria-label="
-              orders ? 'Cancel multiple orders' : 'Close multiple positions'
-            "
-            @click="review()"
-            ><template #icon
-              ><n-icon
-                :component="
-                  EllipsisHorizontal
-                " /></template></n-button></th></tr
+        <th
+          class="action-cell"
+          aria-label="Row action"
+        ></th></tr
     ></thead>
     <tbody
       ><tr
@@ -172,46 +147,26 @@ watch([() => props.account, () => props.account.connection], () => {
     v-model:show="dialog"
     preset="card"
     class="command-dialog"
-    :title="
-      orders
-        ? 'Cancel pending order' + (batch ? 's' : '')
-        : 'Close position' + (batch ? 's' : '')
-    "
+    :title="orders ? 'Cancel pending order' : 'Close position'"
     :style="{ width: 'min(440px, 94vw)' }"
   >
     <p class="dialog-account">{{ account.identity }} · {{ account.mode }}</p>
-    <n-form-item
-      v-if="batch"
-      :label="orders ? 'Orders' : 'Positions'"
-      :show-feedback="false"
-      ><BaseSelect
-        v-model:value="ids"
-        multiple
-        :options="
-          rows.map((r) => ({
-            label: r.id + ' · ' + r.symbol,
-            value: r.id,
-            disabled: locked(r),
-          }))
-        "
-    /></n-form-item>
     <div
-      v-for="row in chosen"
-      :key="row.id"
+      v-if="selected"
       class="review-line"
-      ><b>{{ row.symbol }}</b
-      ><span>{{ row.id }} · {{ row.side }}</span
-      ><span>{{ format(row.units) }} units</span></div
+      ><b>{{ selected.symbol }}</b
+      ><span>{{ selected.id }} · {{ selected.side }}</span
+      ><span>{{ format(selected.units) }} units</span></div
     >
     <n-form-item
-      v-if="quantityInput && chosen.length"
+      v-if="!orders && selected"
       label="Units to close"
       :show-feedback="false"
       ><n-input-number
         v-model:value="units"
         aria-label="Units to close"
         :min="1"
-        :max="chosen[0].units"
+        :max="selected.units"
         :precision="0"
     /></n-form-item>
     <template #footer

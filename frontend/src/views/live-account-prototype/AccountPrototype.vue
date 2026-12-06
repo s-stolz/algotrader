@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
-import { NButton, NIcon, NSplit, NTab, NTabs } from 'naive-ui';
+import { NButton, NButtonGroup, NIcon, NSplit } from 'naive-ui';
 import ChevronDownOutline from '@vicons/ionicons5/es/ChevronDownOutline';
 import ChevronUpOutline from '@vicons/ionicons5/es/ChevronUpOutline';
 import { useExecutionLogStore } from '@/stores/executionLogStore';
@@ -107,26 +107,24 @@ function resize(value: number | string) {
           @keydown.esc="close"
         >
           <header class="drawer-rail">
-            <n-tabs
+            <n-button-group
               class="drawer-tabs"
-              type="line"
-              size="medium"
-              :value="expanded ? section : ''"
-              @update:value="open"
+              size="small"
+              role="tablist"
+              aria-label="Drawer sections"
             >
-              <n-tab
+              <n-button
                 v-for="name in sections"
                 :key="name"
-                :name="name"
                 role="tab"
                 :aria-selected="expanded && section === name"
-                tabindex="0"
-                @click.capture.stop="toggle(name)"
-                @keydown.enter.prevent="toggle(name)"
-                @keydown.space.prevent="toggle(name)"
-                >{{ name }}</n-tab
+                :secondary="expanded && section === name"
+                :quaternary="!expanded || section !== name"
+                :type="expanded && section === name ? 'primary' : 'default'"
+                @click="toggle(name)"
+                >{{ name }}</n-button
               >
-            </n-tabs>
+            </n-button-group>
             <div class="rail-account">
               <AccountPicker
                 v-model:index="index"

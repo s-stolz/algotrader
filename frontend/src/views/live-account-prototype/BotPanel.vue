@@ -1,9 +1,17 @@
 <script setup lang="ts">
 import { ref, watch, computed } from 'vue';
 import type { Account } from './accounts';
-import { NButton, NModal, NCheckbox, NTag, NList, NListItem } from 'naive-ui';
+import {
+  NButton,
+  NModal,
+  NCheckbox,
+  NTag,
+  NDescriptions,
+  NDescriptionsItem,
+} from 'naive-ui';
 import { stop, hasUnsettledBotInstrumentCommand } from './commands';
 const props = defineProps<{ account: Account; outcome: string }>();
+const configurationOpen = ref(false);
 const review = ref(false);
 const cancelEntries = ref(true);
 
@@ -24,15 +32,12 @@ const permitted = computed(
 );
 watch([() => props.account, () => props.account.connection], () => {
   review.value = false;
+  configurationOpen.value = false;
 });
 function confirm() {
   if (!permitted.value) return;
   if (props.account.running)
-    stop(
-      props.account,
-      cancelEntries.value,
-      props.outcome === 'Mixed' ? 'Confirm' : props.outcome,
-    );
+    stop(props.account, cancelEntries.value, props.outcome);
   else {
     props.account.running = true;
     props.account.run++;
@@ -46,33 +51,44 @@ function confirm() {
 }
 </script>
 <template>
-  <div class="bot-summary">
-    <div
-      ><h3>{{ account.bot }}</h3
-      ><small
-        >{{ account.symbol }} · 15 min · Execution
-        {{ String(account.run).padStart(2, '0') }}</small
-      ></div
-    >
-    <n-tag
-      size="small"
-      :bordered="false"
-      :type="account.running ? 'success' : 'default'"
-      >{{ account.running ? 'Running' : 'Stopped' }}</n-tag
-    >
-    <div class="bot-account"
-      ><small>Trading account</small>{{ account.identity }}</div
-    >
-    <n-button
-      size="small"
-      :disabled="!permitted"
-      @click="
-        review = true;
-        cancelEntries = true;
-      "
-      >{{ account.running ? 'Stop Bot' : 'Start Bot' }}</n-button
-    >
-  </div>
+  <section class="bot-overview">
+    <div class="bot-summary">
+      <h3>{{ account.bot }}</h3>
+      <n-tag
+        size="small"
+        :bordered="false"
+        :type="account.running ? 'success' : 'default'"
+        >{{ account.running ? 'Running' : 'Stopped' }}</n-tag
+      >
+      <div class="bot-actions">
+        <n-button
+          size="small"
+          @click="configurationOpen = true"
+          >View configuration</n-button
+        >
+        <n-button
+          size="small"
+          :disabled="!permitted"
+          @click="
+            review = true;
+            cancelEntries = true;
+          "
+          >{{ account.running ? 'Stop Bot' : 'Start Bot' }}</n-button
+        >
+      </div>
+    </div>
+    <dl class="bot-facts">
+      <div
+        ><dt>Trading account</dt><dd>{{ account.identity }}</dd></div
+      >
+      <div
+        ><dt>Instrument</dt><dd>{{ account.symbol }}</dd></div
+      >
+      <div
+        ><dt>Timeframe</dt><dd>{{ account.timeframe }}</dd></div
+      >
+    </dl>
+  </section>
   <p
     v-if="account.connection === 'Checking ownership'"
     class="notice"
@@ -90,16 +106,42 @@ function confirm() {
     >Start requires a flat instrument, zero pending orders and settled
     commands.</p
   >
-  <div class="bot-history"
-    ><small>Execution history</small
-    ><n-list size="small"
-      ><n-list-item
-        v-for="(event, i) in account.history"
-        :key="i"
-        >{{ event }}</n-list-item
-      ></n-list
-    ></div
+  <n-modal
+    v-model:show="configurationOpen"
+    preset="card"
+    title="Bot configuration"
+    :style="{ width: 'min(490px, 94vw)' }"
   >
+    <n-descriptions
+      :column="1"
+      label-placement="left"
+      bordered
+      size="small"
+    >
+      <n-descriptions-item label="Bot">{{ account.bot }}</n-descriptions-item>
+      <n-descriptions-item label="Trading account"
+        >{{ account.identity }} · {{ account.mode }}</n-descriptions-item
+      >
+      <n-descriptions-item label="Instrument">{{
+        account.symbol
+      }}</n-descriptions-item>
+      <n-descriptions-item label="Timeframe">{{
+        account.timeframe
+      }}</n-descriptions-item>
+      <n-descriptions-item label="Strategy"
+        >{{ account.strategy }} · v{{ account.version }}</n-descriptions-item
+      >
+      <n-descriptions-item
+        v-for="param in account.parameters"
+        :key="param.label"
+        :label="param.label"
+        >{{ param.value }}</n-descriptions-item
+      >
+      <n-descriptions-item label="Sizing">{{
+        account.sizing
+      }}</n-descriptions-item>
+    </n-descriptions>
+  </n-modal>
   <n-modal
     v-model:show="review"
     preset="card"
@@ -107,7 +149,10 @@ function confirm() {
     :style="{ width: 'min(440px, 94vw)' }"
   >
     <strong>{{ account.bot }}</strong
-    ><p>{{ account.identity }} · {{ account.symbol }} · 15 min</p>
+    ><p
+      >{{ account.identity }} · {{ account.symbol }} ·
+      {{ account.timeframe }}</p
+    >
     <template v-if="account.running">
       <p
         >Active management ends.
@@ -124,8 +169,8 @@ function confirm() {
       <p v-if="!cancelEntries">Retained entries can fill after Stop.</p>
     </template>
     <p v-else
-      >Strategy v1 · 1% equity sizing. Start a new execution and wait for a
-      fresh signal.</p
+      >{{ account.strategy }} v{{ account.version }} · {{ account.sizing }}.
+      Start a new execution and wait for a fresh signal.</p
     >
     <template #footer
       ><div class="dialog-actions"
