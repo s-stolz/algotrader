@@ -19,9 +19,41 @@ export type Command = {
   units: number;
 };
 
+function sampleBot(name: string, symbol: string, crossover: boolean) {
+  return {
+    name,
+    symbol,
+    strategy: crossover ? 'SMA crossover' : 'Opening Range Breakout',
+    version: 2,
+    timeframe: '15 min',
+    sizing: '1% of account equity',
+    parameters: crossover
+      ? [
+          { label: 'Fast SMA', value: '5 bars' },
+          { label: 'Slow SMA', value: '20 bars' },
+        ]
+      : [
+          { label: 'Range start (UTC)', value: '09:30' },
+          { label: 'Range end (UTC)', value: '10:00' },
+          { label: 'Session cutoff (UTC)', value: '16:00' },
+        ],
+    running: crossover,
+    run: crossover ? 4 : 2,
+    waiting: false,
+    history: crossover
+      ? [
+          'Execution 04 · EUR/USD buy filled · P-291',
+          'Execution 04 · Fast average crossed above slow · Equity used $10,000',
+        ]
+      : ['Execution 02 · Stopped by user'],
+  };
+}
+export type Bot = ReturnType<typeof sampleBot>;
 export function sampleAccount(live: boolean) {
-  const bot = live ? 'Opening range' : 'London crossover';
-  const origin = bot + ' · Execution 04';
+  const primary = live
+    ? sampleBot('Opening range', 'GBP/USD', false)
+    : sampleBot('London crossover', 'EUR/USD', true);
+  const origin = primary.name + ' · Execution 04';
   const positions: Exposure[] = live
     ? [
         {
@@ -44,7 +76,7 @@ export function sampleAccount(live: boolean) {
           pnl: 84,
           price: 1.0842,
           origin,
-          manager: bot,
+          manager: primary.name,
         },
         {
           id: 'P-284',
@@ -78,7 +110,7 @@ export function sampleAccount(live: boolean) {
           units: 2000,
           pnl: 0,
           origin,
-          manager: bot,
+          manager: primary.name,
         },
         {
           id: 'O-117',
@@ -94,28 +126,13 @@ export function sampleAccount(live: boolean) {
   return {
     identity: live ? 'Northbank · Live 8031' : 'Northbank · Demo 2048',
     mode: live ? 'Hedged' : 'Netted',
-    bot,
-    strategy: live ? 'Opening Range Breakout' : 'SMA crossover',
-    version: 2,
-    timeframe: '15 min',
-    sizing: '1% of account equity',
-    parameters: live
-      ? [
-          { label: 'Range start (UTC)', value: '09:30' },
-          { label: 'Range end (UTC)', value: '10:00' },
-          { label: 'Session cutoff (UTC)', value: '16:00' },
-        ]
-      : [
-          { label: 'Fast SMA', value: '5 bars' },
-          { label: 'Slow SMA', value: '20 bars' },
-        ],
-    symbol: live ? 'GBP/USD' : 'EUR/USD',
+    bots: live
+      ? [primary]
+      : [primary, sampleBot('New York breakout', 'USD/CAD', false)],
+    recoverySymbol: primary.symbol,
     balance: live ? 25000 : 10000,
     positions,
     orders,
-    running: !live,
-    run: live ? 2 : 4,
-    waiting: false,
     connection: 'Ready' as ConnectionState,
     commands: [] as Command[],
     deals: positions.map((row, i) => ({
@@ -126,12 +143,6 @@ export function sampleAccount(live: boolean) {
       origin: row.origin,
       position: row.id,
     })),
-    history: live
-      ? ['Execution 02 · Stopped by user']
-      : [
-          'Execution 04 · EUR/USD buy filled · P-291',
-          'Execution 04 · Fast average crossed above slow · Equity used $10,000',
-        ],
   };
 }
 export type Account = ReturnType<typeof sampleAccount>;

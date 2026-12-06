@@ -1,20 +1,25 @@
-import type { Account, Command, Exposure } from './accounts';
+import type { Account, Bot, Command, Exposure } from './accounts';
 
 export const waitingOnBroker = (command: Command) =>
   ['Pending', 'Outcome unknown'].includes(command.status);
 
-export function hasUnsettledBotInstrumentCommand(account: Account) {
+export function hasUnsettledBotInstrumentCommand(
+  account: Account,
+  symbol: string,
+) {
   return account.commands.some(
-    (command) => command.symbol === account.symbol && waitingOnBroker(command),
+    (command) => command.symbol === symbol && waitingOnBroker(command),
   );
 }
 
 function reconcileWait(account: Account) {
-  const exposed = [...account.positions, ...account.orders].some(
-    (row) => row.symbol === account.symbol,
-  );
-  if (!exposed && !hasUnsettledBotInstrumentCommand(account))
-    account.waiting = false;
+  for (const bot of account.bots.filter((bot) => bot.waiting)) {
+    const exposed = [...account.positions, ...account.orders].some(
+      (row) => row.symbol === bot.symbol,
+    );
+    if (!exposed && !hasUnsettledBotInstrumentCommand(account, bot.symbol))
+      bot.waiting = false;
+  }
 }
 
 export function submit(
@@ -57,15 +62,14 @@ export function submit(
         account.positions = account.positions.filter(
           (position) => position.units > 0,
         );
-        if (
-          row.symbol === account.symbol &&
-          account.mode === 'Netted' &&
-          account.running
-        ) {
+        const activeBot = account.bots.find(
+          (bot) => bot.symbol === row.symbol && bot.running,
+        );
+        if (activeBot && account.mode === 'Netted') {
           row.manager = 'Manual';
-          account.waiting = true;
+          activeBot.waiting = true;
           for (const order of account.orders.filter(
-            (order) => order.manager === account.bot,
+            (order) => order.manager === activeBot.name,
           )) {
             if (
               !account.commands.some(
@@ -77,8 +81,11 @@ export function submit(
           }
         }
       }
-      if (row.origin.startsWith(account.bot)) {
-        account.history.unshift(
+      const originBot = account.bots.find((bot) =>
+        row.origin.startsWith(bot.name + ' · '),
+      );
+      if (originBot) {
+        originBot.history.unshift(
           row.origin + ' · ' + command.action + ' confirmed · ' + row.id,
         );
       }
@@ -91,18 +98,19 @@ export function submit(
 
 export function stop(
   account: Account,
+  bot: Bot,
   cancelEntries: boolean,
   outcome: string,
 ) {
-  account.running = false;
-  account.waiting = false;
-  account.history.unshift('Execution ' + account.run + ' · Stopped by user');
+  bot.running = false;
+  bot.waiting = false;
+  bot.history.unshift('Execution ' + bot.run + ' · Stopped by user');
   for (const position of account.positions.filter(
-    (row) => row.manager === account.bot,
+    (row) => row.manager === bot.name,
   ))
     position.manager = 'Manual';
   for (const order of account.orders.filter(
-    (row) => row.manager === account.bot,
+    (row) => row.manager === bot.name,
   )) {
     order.manager = 'Manual';
     if (

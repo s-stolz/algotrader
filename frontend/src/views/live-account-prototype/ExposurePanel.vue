@@ -30,7 +30,7 @@ const results = computed(() =>
 function uncertain(row: Exposure) {
   return (
     props.account.connection === 'Checking ownership' &&
-    row.symbol === props.account.symbol
+    row.symbol === props.account.recoverySymbol
   );
 }
 function locked(row: Exposure) {

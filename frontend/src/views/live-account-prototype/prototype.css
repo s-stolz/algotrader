@@ -50,7 +50,6 @@
 .rail-account,
 .history-tools,
 .history-tools label,
-.bot-summary,
 .review-line,
 .dialog-actions,
 .account-facts {
@@ -153,7 +152,6 @@
   white-space: nowrap;
 }
 .command-results,
-.bot-overview,
 .history-tools,
 .notice {
   padding: 10px 18px;
@@ -166,35 +164,25 @@
   margin-left: 8px;
   color: var(--design-color-body);
 }
-.bot-overview {
-  max-width: 800px;
-}
-.bot-summary {
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.bot-summary h3 {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 550;
-}
+.bot-states,
 .bot-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
-  margin-left: auto;
 }
-.bot-facts {
-  margin: 15px 0 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 9px 36px;
+.bot-actions {
+  justify-content: flex-end;
+  white-space: nowrap;
 }
-.bot-facts dt {
-  color: var(--design-color-muted);
-  font-size: var(--design-text-secondary);
+.account-drawer .bot-action-cell {
+  text-align: right;
+  width: 1%;
 }
-.bot-facts dd {
-  margin: 3px 0 0;
+.bot-actions .n-button:last-child {
+  min-width: 76px;
+}
+.account-drawer .bot-name {
+  min-width: 130px;
 }
 .notice {
   margin: 0;
@@ -246,9 +234,6 @@
   }
   .account-totals {
     padding: 6px 10px;
-  }
-  .bot-actions {
-    margin-left: 0;
   }
 }
 
@@ -315,5 +300,84 @@
   }
   .account-trigger .equity-label {
     padding-left: 5px;
+  }
+}
+
+@media (max-width: 660px) {
+  .bot-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .bot-table :is(table, tbody) {
+    display: block;
+  }
+  .bot-table tbody tr {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    grid-template-areas: 'name name status' 'instrument timeframe actions';
+    align-items: center;
+    gap: 8px;
+    padding: 12px 8px;
+    border-bottom: 1px solid var(--design-color-border);
+  }
+  .account-drawer .bot-table .n-table td {
+    width: auto;
+    padding: 0;
+    border: 0;
+  }
+  .bot-table .bot-name {
+    grid-area: name;
+  }
+  .bot-table .bot-status {
+    grid-area: status;
+    justify-self: end;
+  }
+  .bot-table .bot-instrument {
+    grid-area: instrument;
+  }
+  .bot-table .bot-timeframe {
+    grid-area: timeframe;
+  }
+  .bot-table .bot-action-cell {
+    grid-area: actions;
+  }
+  .bot-states {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .bot-actions {
+    gap: 4px;
+  }
+  .bot-actions .n-button {
+    padding-inline: 7px;
+  }
+  .bot-actions .n-button:last-child {
+    min-width: 0;
+  }
+}
+@media (max-width: 660px) {
+  .drawer-prototype .drawer-menu {
+    overflow-x: auto;
+  }
+  .drawer-menu .n-menu-item {
+    flex: 1 0 auto;
+  }
+  .drawer-menu .n-menu-item-content {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 2px;
+    padding: 2px 3px !important;
+  }
+  .drawer-menu .n-menu-item-content__icon {
+    margin: 0 !important;
+  }
+  .drawer-menu .n-menu-item-content-header {
+    font-size: 12px;
+    line-height: 1.2;
   }
 }

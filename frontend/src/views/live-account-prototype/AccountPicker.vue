@@ -29,17 +29,16 @@ const states = {
   Disconnected: {
     tone: 'error',
     detail:
-      'Last account snapshot at 09:42:18 UTC. Values are stale and trading controls are unavailable until reconnection.',
+      'Last snapshot at 09:42:18 UTC. Values are stale and trading controls are disabled.',
   },
   'Monitoring only': {
     tone: 'info',
-    detail:
-      'This account can be viewed. Trading permission is required to start a Bot, close a position or cancel an order.',
+    detail: 'View access only. Trading controls require trading permission.',
   },
   'Checking ownership': {
     tone: 'warning',
     detail:
-      'Account values are current. Bot ownership is being reconciled before affected commands can resume.',
+      'Account values are current. Affected commands wait for ownership checks.',
   },
 } as const;
 </script>
