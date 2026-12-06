@@ -14,17 +14,6 @@ defineProps<{ account: Account; section: string; outcome: string }>();
     v-else
     class="drawer-scroll"
   >
-    <p
-      v-if="account.connection === 'Disconnected'"
-      class="notice"
-      >Disconnected · Last snapshot at 09:42:18 UTC. Trading controls are
-      unavailable.</p
-    >
-    <p
-      v-else-if="account.connection === 'Monitoring only'"
-      class="notice"
-      >Monitoring only · Trading permission is required for account actions.</p
-    >
     <BotPanel
       v-if="section === 'Bot'"
       :account="account"

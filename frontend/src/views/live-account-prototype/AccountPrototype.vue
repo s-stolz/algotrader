@@ -1,7 +1,13 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, h, reactive, ref, watch, type Component } from 'vue';
 import { useRoute } from 'vue-router';
-import { NButton, NButtonGroup, NIcon, NSplit } from 'naive-ui';
+import { NButton, NMenu, NIcon, NSplit } from 'naive-ui';
+import type { MenuOption } from 'naive-ui';
+import BriefcaseOutline from '@vicons/ionicons5/es/BriefcaseOutline';
+import TimeOutline from '@vicons/ionicons5/es/TimeOutline';
+import SwapHorizontalOutline from '@vicons/ionicons5/es/SwapHorizontalOutline';
+import HardwareChipOutline from '@vicons/ionicons5/es/HardwareChipOutline';
+import BarChartOutline from '@vicons/ionicons5/es/BarChartOutline';
 import ChevronDownOutline from '@vicons/ionicons5/es/ChevronDownOutline';
 import ChevronUpOutline from '@vicons/ionicons5/es/ChevronUpOutline';
 import { useExecutionLogStore } from '@/stores/executionLogStore';
@@ -17,9 +23,49 @@ const accounts = reactive([sampleAccount(false), sampleAccount(true)]);
 const index = ref(0);
 const account = computed(() => accounts[index.value]);
 const outcome = ref('Confirm');
-const sections = ['Positions', 'Pending orders', 'Deals', 'Bot', 'Trades'];
+function menuOption(label: string, icon: Component) {
+  return { key: label, label, icon: () => h(NIcon, { component: icon }) };
+}
+const menu = [
+  menuOption('Positions', BriefcaseOutline),
+  menuOption('Pending orders', TimeOutline),
+  menuOption('Deals', SwapHorizontalOutline),
+  menuOption('Bot', HardwareChipOutline),
+  menuOption('Trades', BarChartOutline),
+];
+function menuNode(option: MenuOption) {
+  return {
+    tabindex: 0,
+    'data-section': String(option.key),
+    'aria-expanded':
+      expanded.value && section.value === option.key ? 'true' : 'false',
+  } as const;
+}
+function menuKey(event: KeyboardEvent) {
+  const item = (event.target as HTMLElement).closest<HTMLElement>(
+    '[data-section]',
+  );
+  if (!item?.dataset.section) return;
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    toggle(item.dataset.section);
+  } else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+    event.preventDefault();
+    const items = Array.from(
+      (event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>(
+        '[data-section]',
+      ),
+    );
+    items[
+      (items.indexOf(item) +
+        (event.key === 'ArrowRight' ? 1 : -1) +
+        items.length) %
+        items.length
+    ].focus();
+  }
+}
 const section = ref(
-  sections.includes(String(route.query.drawer))
+  menu.some((item) => item.key === route.query.drawer)
     ? String(route.query.drawer)
     : 'Positions',
 );
@@ -107,24 +153,17 @@ function resize(value: number | string) {
           @keydown.esc="close"
         >
           <header class="drawer-rail">
-            <n-button-group
-              class="drawer-tabs"
-              size="small"
-              role="tablist"
+            <n-menu
+              mode="horizontal"
+              class="drawer-menu"
               aria-label="Drawer sections"
-            >
-              <n-button
-                v-for="name in sections"
-                :key="name"
-                role="tab"
-                :aria-selected="expanded && section === name"
-                :secondary="expanded && section === name"
-                :quaternary="!expanded || section !== name"
-                :type="expanded && section === name ? 'primary' : 'default'"
-                @click="toggle(name)"
-                >{{ name }}</n-button
-              >
-            </n-button-group>
+              :options="menu"
+              :icon-size="16"
+              :value="expanded ? section : null"
+              :node-props="menuNode"
+              @keydown="menuKey"
+              @update:value="toggle"
+            />
             <div class="rail-account">
               <AccountPicker
                 v-model:index="index"

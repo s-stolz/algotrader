@@ -1,4 +1,6 @@
 // Simulated trading accounts for the chart drawer prototype.
+export type ConnectionState =
+  'Ready' | 'Disconnected' | 'Monitoring only' | 'Checking ownership';
 export type Exposure = {
   id: string;
   symbol: string;
@@ -114,7 +116,7 @@ export function sampleAccount(live: boolean) {
     running: !live,
     run: live ? 2 : 4,
     waiting: false,
-    connection: 'Ready',
+    connection: 'Ready' as ConnectionState,
     commands: [] as Command[],
     deals: positions.map((row, i) => ({
       time: ['09:41:06', '09:36:14', '09:24:50'][i],
