@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from dateutil.tz import datetime_exists
+
 
 @dataclass(frozen=True)
 class SessionBounds:
@@ -47,11 +49,6 @@ class SessionWindow:
 def _local_timestamp(day: date, minute: int, zone: ZoneInfo, validate: bool = False) -> int:
     wall_time = datetime.combine(day, time.min) + timedelta(minutes=minute)
     local = wall_time.replace(tzinfo=zone, fold=0)
-    timestamp = int(local.timestamp() * 1000)
-    if validate:
-        restored = datetime.fromtimestamp(timestamp / 1000, timezone.utc).astimezone(zone)
-        if restored.replace(tzinfo=None) != wall_time:
-            raise ValueError(
-                f"Session boundary {wall_time.isoformat()} does not exist in {zone.key}"
-            )
-    return timestamp
+    if validate and not datetime_exists(local):
+        raise ValueError(f"Session boundary {wall_time.isoformat()} does not exist in {zone.key}")
+    return int(local.timestamp() * 1000)
