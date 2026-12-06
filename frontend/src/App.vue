@@ -1,7 +1,8 @@
 <template>
   <DesignScope>
     <div class="app-split-workspace">
-      <n-split
+      <component
+        :is="prototypeLayout || normalSplit"
         direction="vertical"
         :size="executionLog.consumesSpace ? executionLog.splitSize : 1"
         :disabled="!executionLog.consumesSpace"
@@ -12,7 +13,7 @@
       >
         <template #1>
           <div class="primary-workspace">
-            <WorkspaceNavigation>
+            <WorkspaceNavigation :has-bottom-trades="!!prototypeLayout">
               <router-view v-slot="{ Component }">
                 <keep-alive>
                   <component :is="Component" />
@@ -55,13 +56,14 @@
             v-if="hasOpenedExecutionLog"
             v-show="executionLog.consumesSpace"
         /></template>
-      </n-split>
+      </component>
     </div>
   </DesignScope>
 </template>
 
 <script lang="ts">
 import {
+  computed,
   defineAsyncComponent,
   defineComponent,
   provide,
@@ -69,11 +71,19 @@ import {
   watch,
 } from 'vue';
 import { refreshBacktestActivityKey } from '@/components/Backtest/activity/activityContext';
+import { useRoute } from 'vue-router';
+import { isDrawerVariant } from './views/live-account-prototype/variants';
 import { NSplit } from 'naive-ui';
 import { useExecutionLogStore } from '@/stores/executionLogStore';
 import DesignScope from '@/components/Common/DesignScope.vue';
 import WorkspaceNavigation from '@/components/Workspace/WorkspaceNavigation.vue';
 import { wsService } from './utils/websocketService';
+
+const PrototypeDrawer = import.meta.env.DEV
+  ? defineAsyncComponent(
+      () => import('./views/live-account-prototype/AccountPrototype.vue'),
+    )
+  : null;
 
 const BacktestActivity = defineAsyncComponent(
   () => import('@/components/Backtest/activity/BacktestActivity.vue'),
@@ -89,12 +99,15 @@ export default defineComponent({
   components: {
     DesignScope,
     BacktestActivity,
-    NSplit,
     ExecutionLogPanel,
     WorkspaceNavigation,
   },
 
   setup() {
+    const route = useRoute();
+    const prototypeLayout = computed(() =>
+      isDrawerVariant(route.query?.variant) ? PrototypeDrawer : null,
+    );
     const activity = ref<InstanceType<typeof BacktestActivity> | null>(null);
     provide(refreshBacktestActivityKey, () => {
       void activity.value?.refresh();
@@ -108,7 +121,13 @@ export default defineComponent({
       },
       { immediate: true },
     );
-    return { executionLog, activity, hasOpenedExecutionLog };
+    return {
+      executionLog,
+      activity,
+      hasOpenedExecutionLog,
+      prototypeLayout,
+      normalSplit: NSplit,
+    };
   },
 
   beforeUnmount() {

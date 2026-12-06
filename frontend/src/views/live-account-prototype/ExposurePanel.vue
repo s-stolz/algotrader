@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import BaseDataTable from '@/components/Common/BaseDataTable.vue';
 import type { Account, Exposure } from './accounts';
 import { format } from './accounts';
 import { submit, waitingOnBroker } from './commands';
-const props = defineProps<{ account: Account; outcome: string }>();
-const tab = ref('Positions');
+const props = defineProps<{ account: Account; outcome: string; tab: string }>();
+const tab = computed(() => props.tab);
 const selected = ref<string[]>([]);
 const reviewing = ref(false);
 const quantity = ref(0);
@@ -60,21 +61,6 @@ watch([tab, () => props.account, () => props.account.connection], () => {
 </script>
 <template>
   <section class="block exposure">
-    <h2>Account activity</h2>
-    <div class="tabs">
-      <button
-        v-for="name in ['Positions', 'Pending orders', 'Deals']"
-        :key="name"
-        :aria-pressed="tab === name"
-        @click="tab = name"
-        >{{ name }}
-        <span v-if="name !== 'Deals'">{{
-          name === 'Positions'
-            ? account.positions.length
-            : account.orders.length
-        }}</span></button
-      >
-    </div>
     <ul v-if="tab === 'Deals'"
       ><li
         v-for="(deal, i) in account.deals"
@@ -84,7 +70,10 @@ watch([tab, () => props.account, () => props.account.connection], () => {
     >
     <template v-else>
       <div class="scroll"
-        ><table>
+        ><BaseDataTable
+          size="small"
+          :scroll-x="730"
+        >
           <thead
             ><tr
               ><th></th><th>Instrument</th><th>Side</th><th>Units</th
@@ -129,7 +118,7 @@ watch([tab, () => props.account, () => props.account.connection], () => {
               >
             </tr></tbody
           >
-        </table></div
+        </BaseDataTable></div
       >
       <p v-if="!rows.length"
         >No {{ isOrder ? 'pending orders' : 'open positions' }}.</p

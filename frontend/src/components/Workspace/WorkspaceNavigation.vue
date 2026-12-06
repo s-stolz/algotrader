@@ -2,8 +2,11 @@
 import { computed, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import { useExecutionLogStore } from '@/stores/executionLogStore';
+const props = defineProps<{ hasBottomTrades?: boolean }>();
 const executionLog = useExecutionLogStore();
-const showTradeAction = computed(() => executionLog.selectedRun !== null);
+const showTradeAction = computed(
+  () => !props.hasBottomTrades && executionLog.selectedRun !== null,
+);
 const tradeActionLabel = computed(
   () =>
     `${executionLog.isOpen ? 'Hide' : 'Show'} trades for Run #` +
