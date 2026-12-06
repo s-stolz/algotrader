@@ -87,11 +87,18 @@ function dimension(
   numeric = false,
   labels?: string[],
 ): HeatmapDimension {
-  if (!values.length || new Set(values.map(valueKey)).size !== values.length)
+  const domain = new Set(values);
+  if (!values.length || domain.size !== values.length)
     throw new Error(`Invalid saved domain for ${label}.`);
+  let nullLabel = '—';
+  if (domain.has(null) && domain.has(nullLabel)) {
+    nullLabel = 'No value';
+    for (let suffix = 2; domain.has(nullLabel); suffix++)
+      nullLabel = `No value (${suffix})`;
+  }
   const options = values.map((value, index) => ({
     value: valueKey(value),
-    label: labels?.[index] ?? (value === null ? '—' : String(value)),
+    label: labels?.[index] ?? (value === null ? nullLabel : String(value)),
   }));
   if (numeric)
     options.sort((a, b) => {

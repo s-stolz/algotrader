@@ -6,6 +6,42 @@ import {
 import { heatmapGrid } from '@/views/workspace/heatmap/heatmapGrid';
 import { savedHeatmap } from './heatmapFixtures';
 describe('full heatmap grid', () => {
+  it('distinguishes null from literal text on the axis and in cell descriptions', () => {
+    const { accepted, runs } = savedHeatmap();
+    const values = ['—', null, 'No value', 'No value (2)'];
+    accepted.strategy_metadata.parameters[2].nullable = true;
+    accepted.accepted_definition.normalized_selections.parameters.choice.values =
+      values;
+    accepted.raw_count = 24;
+    accepted.excluded_count = accepted.raw_count - runs.length;
+    runs.forEach((run, index) => {
+      run.request.strategy.parameters.choice = values[index];
+    });
+    const snapshot = adaptHeatmapSnapshot(accepted, runs);
+    const choice = snapshot.axes.find(
+      (field) => field.key === 'parameter:choice',
+    )!;
+    expect(choice.options.map((option) => option.label)).toEqual([
+      '—',
+      'No value (3)',
+      'No value',
+      'No value (2)',
+    ]);
+    const cells = heatmapGrid(
+      snapshot,
+      choice.key,
+      'parameter:fast',
+      snapshot.members[0].inputs,
+      'return',
+    );
+    for (const [index, run] of runs.slice(0, 2).entries()) {
+      const cell = cells.find((cell) => cell.run === run);
+      expect(cell?.x).toBe(index);
+      expect(cell?.description.split('\n')).toContain(
+        `choice: ${choice.options[index].label}`,
+      );
+    }
+  });
   it('keeps sparse domains, empty slices, and Run identity across swaps', () => {
     const { accepted, runs } = savedHeatmap();
     const snapshot = adaptHeatmapSnapshot(accepted, runs);
