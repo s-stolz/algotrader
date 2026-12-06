@@ -1,0 +1,246 @@
+.account-prototype {
+  padding: clamp(10px, 2vw, 28px);
+  padding-bottom: 90px;
+  min-height: 100%;
+  color: var(--design-color-body);
+  background: #10151e;
+  font: 14px/1.45 var(--design-font-ui, sans-serif);
+}
+.account-prototype * {
+  box-sizing: border-box;
+}
+.account-prototype .toolbar,
+.account-prototype .tabs,
+.account-prototype .valuation header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+.account-prototype .toolbar {
+  padding: 0 0 1rem;
+  border-bottom: 1px solid #35414d;
+  margin-bottom: 1rem;
+}
+.account-prototype .toolbar strong {
+  margin-right: auto;
+  font-size: 1.35rem;
+}
+.account-prototype button,
+.account-prototype select,
+.account-prototype input[type='number'] {
+  font: inherit;
+  font-size: 0.88rem;
+  background: #1c2633;
+  color: inherit;
+  border: 1px solid #445362;
+  border-radius: 5px;
+  padding: 0.38rem 0.7rem;
+}
+.account-prototype button {
+  cursor: pointer;
+}
+.account-prototype button:hover:enabled {
+  border-color: #63e2b7;
+}
+.account-prototype button:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+.account-prototype .primary,
+.account-prototype button[aria-pressed='true'] {
+  border-color: #63e2b7;
+  color: #a0f4d5;
+}
+.account-prototype .block {
+  min-width: 0;
+  border-radius: 6px;
+  border: 1px solid #35414d;
+  background: #171e27;
+  padding: 1rem;
+}
+.account-prototype h2,
+.account-prototype h3 {
+  margin: 0 0 0.55rem;
+  font-size: 1.05rem;
+}
+.account-prototype .valuation header h2 {
+  margin: 0;
+}
+.account-prototype small {
+  display: block;
+  font-size: 0.75rem;
+  color: #a6b0bd;
+}
+.account-prototype p {
+  margin: 0.6rem 0;
+}
+.account-prototype .workspace-grid {
+  display: grid;
+  gap: 12px;
+  align-items: start;
+}
+.account-prototype .valuation {
+  grid-area: value;
+}
+.account-prototype .chart {
+  grid-area: chart;
+  align-self: stretch;
+}
+.account-prototype .bot {
+  grid-area: bot;
+}
+.account-prototype .activity-area {
+  grid-area: activity;
+  min-width: 0;
+}
+.account-prototype.layout-A .workspace-grid {
+  grid-template:
+    'chart chart' minmax(185px, 30vh)
+    'value bot' auto 'activity bot' auto / minmax(0, 1fr) minmax(200px, 24%);
+}
+.account-prototype.layout-B .workspace-grid {
+  grid-template:
+    'value value' auto 'activity bot' auto 'activity chart' minmax(140px, auto)
+    / minmax(0, 1fr) minmax(215px, 27%);
+}
+.account-prototype.layout-C .workspace-grid {
+  grid-template:
+    'bot chart' minmax(200px, 30vh)
+    'bot value' auto 'bot activity' auto / minmax(225px, 30%) minmax(0, 1fr);
+}
+.account-prototype.layout-C .bot {
+  align-self: stretch;
+  border-top: 3px solid #8cbde8;
+}
+.account-prototype dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.9rem 2rem;
+  margin: 0.9rem 0 0;
+}
+.account-prototype dt {
+  color: #a6b0bd;
+  font-size: 0.8rem;
+}
+.account-prototype dd {
+  margin: 0;
+  font:
+    1.4rem ui-monospace,
+    monospace;
+}
+.account-prototype .gain {
+  color: #7dd5b4;
+}
+.account-prototype .loss {
+  color: #f0aaa2;
+}
+.account-prototype .status,
+.account-prototype .connection {
+  background: #283547;
+  padding: 0.18rem 0.5rem;
+  border-radius: 4px;
+}
+.account-prototype .warn,
+.account-prototype .banner {
+  color: #f2c97d;
+}
+.account-prototype .banner {
+  padding: 0.6rem;
+  margin-bottom: 0.75rem;
+  border: 1px solid #6f5b38;
+}
+.account-prototype .scroll {
+  overflow: auto;
+  margin: 0.6rem 0;
+}
+.account-prototype table {
+  width: 100%;
+  min-width: 570px;
+  text-align: left;
+  font-size: 0.84rem;
+  border-collapse: collapse;
+}
+.account-prototype th,
+.account-prototype td {
+  padding: 0.45rem;
+  border-bottom: 1px solid #35414d;
+}
+.account-prototype th {
+  color: #a6b0bd;
+}
+.account-prototype input {
+  accent-color: #63e2b7;
+}
+.account-prototype .review,
+.account-prototype .results,
+.account-prototype details {
+  margin-top: 0.75rem;
+  padding: 0.75rem;
+  background: #202a38;
+  border-radius: 5px;
+}
+.account-prototype .review {
+  display: grid;
+  gap: 0.55rem;
+}
+.account-prototype summary {
+  cursor: pointer;
+}
+.account-prototype ul {
+  padding-left: 1.1rem;
+}
+.account-prototype .prototype-dock {
+  position: fixed;
+  z-index: 20;
+  bottom: 15px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+}
+.account-prototype nav,
+.account-prototype .scenario {
+  background: #e2e8ee;
+  color: #142330;
+  padding: 0.45rem;
+  border-radius: 12px;
+  box-shadow: 0 4px 16px #0007;
+  white-space: nowrap;
+}
+.account-prototype nav {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+.account-prototype .scenario {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.7rem;
+}
+.account-prototype nav button,
+.account-prototype .scenario :is(button, select) {
+  background: #f7fafc;
+  border-color: #9dacbb;
+}
+@media (max-width: 850px) {
+  .account-prototype:is(.layout-A, .layout-B, .layout-C) .workspace-grid {
+    display: flex;
+    flex-direction: column;
+  }
+  .account-prototype .workspace-grid > * {
+    width: 100%;
+  }
+  .account-prototype.layout-A .chart,
+  .account-prototype.layout-C .bot,
+  .account-prototype.layout-B .valuation {
+    order: -2;
+  }
+  .account-prototype.layout-B .activity-area {
+    order: -1;
+  }
+  .account-prototype .chart {
+    height: 150px;
+  }
+}
