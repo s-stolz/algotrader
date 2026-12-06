@@ -398,6 +398,9 @@ def _expand_parameter_range(
     if "choices" in field:
         raise InvalidStrategyParameterError(name, f"{name} does not support ranges")
     if field.get("input_format") == "time":
+        step = axis.get("step")
+        if isinstance(step, float) and step.is_integer():
+            axis = {**axis, "step": int(step)}
         values = _time_range_values(name, axis)
         keys = ("start", "stop", "step", "unit")
     elif field["type"] in ("int", "float") and "unit" not in axis:

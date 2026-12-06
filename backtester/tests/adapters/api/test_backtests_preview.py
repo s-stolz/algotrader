@@ -288,7 +288,7 @@ class TestBacktestPreviewRoutes(unittest.TestCase):
             allowed_directions=["long_only"],
         )
         definition["execution"].update(execution_mode="orders", candle_quote="bid")
-        axis = {"mode": "range", "start": "09:00", "stop": "09:31", "step": 15, "unit": "minutes"}
+        axis = {"mode": "range", "start": "09:00", "stop": "09:31", "step": 15.0, "unit": "minutes"}
         definition["parameter_axes"] = {"start_time": axis}
         for stop, expected in (
             ("09:31", ["09:00", "09:15", "09:30"]),
@@ -298,10 +298,9 @@ class TestBacktestPreviewRoutes(unittest.TestCase):
             axis["stop"] = stop
             response = self.client.post("/backtests/preview", json=definition)
             self.assertEqual(response.status_code, 200, response.text)
-            self.assertEqual(
-                response.json()["normalized_selections"]["parameters"]["start_time"]["values"],
-                expected,
-            )
+            saved = response.json()["normalized_selections"]["parameters"]["start_time"]
+            self.assertEqual(saved["values"], expected)
+            self.assertIs(type(saved["range"]["step"]), int)
         for invalid in (
             {"start": "9:00"},
             {"stop": "24:00"},
