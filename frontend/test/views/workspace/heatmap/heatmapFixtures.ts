@@ -54,6 +54,8 @@ export function savedOpeningRangeHeatmap() {
     strategy_id: 'opening_range_breakout',
     strategy_version: 2,
   };
+  const market = accepted.accepted_definition.normalized_selections.markets[0];
+  market.min_move = 0.00001;
   Object.assign(accepted, strategy);
   accepted.strategy_metadata = {
     ...strategy,
@@ -84,6 +86,11 @@ export function savedOpeningRangeHeatmap() {
     ['09:30', '09:45', '00:00'],
   ].map(([start_time, end_time, close_time], index) => {
     const run = member(index);
+    run.request.execution.execution_mode = 'orders';
+    run.request.execution.candle_quote = 'mid';
+    run.request.execution.spread = 0;
+    run.request.market_min_move = market.min_move;
+    run.request.run_metadata = null;
     run.request.strategy = {
       ...strategy,
       parameters: { start_time, end_time, close_time },
