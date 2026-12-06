@@ -9,6 +9,8 @@ from domain.enums import BacktestEngine, ExitReason, OrderSide
 from domain.orders import IntrabarExecutionPolicy
 from domain.risk import InstrumentSpec, ProtectionSetting, SizingPolicy
 from domain.types import BacktestRequest, ExecutionConfig, StrategyConfig
+from strategies.examples.opening_range_breakout import build_opening_range_breakout
+from strategies.registry import InvalidParameterCombinationError
 
 
 def utc_ms(day, clock):
@@ -27,6 +29,14 @@ def formation(day):
 
 
 class OpeningRangeBreakoutTests(unittest.TestCase):
+    def test_cutoff_requires_canonical_clock_minutes(self):
+        for value in ("24:00", "9:30", "T0930", "16:00:00", "16:00Z", "１６:００"):
+            with self.subTest(value=value):
+                with self.assertRaises(InvalidParameterCombinationError) as error:
+                    build_opening_range_breakout(close_time=value)
+                self.assertEqual(error.exception.fields, ("close_time",))
+                self.assertEqual(str(error.exception), "Enter a UTC time in HH:MM format")
+
     def run_engines(
         self,
         strategy_bars,
