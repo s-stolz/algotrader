@@ -24,11 +24,11 @@ export function heatmapGrid(
   fixed: Record<string, string>,
   metric: HeatmapMetric,
 ): HeatmapCell[] {
-  const xd = snapshot.axes.find((field) => field.key === x);
-  const yd = snapshot.axes.find((field) => field.key === y);
-  if (!xd || !yd || xd === yd) return [];
-  return yd.options.flatMap((yv, yi) =>
-    xd.options.map((xv, xi) => {
+  const xDimension = snapshot.axes.find((field) => field.key === x);
+  const yDimension = snapshot.axes.find((field) => field.key === y);
+  if (!xDimension || !yDimension || xDimension === yDimension) return [];
+  return yDimension.options.flatMap((yv, yi) =>
+    xDimension.options.map((xv, xi) => {
       const inputs = { ...fixed, [x]: xv.value, [y]: yv.value };
       const member = snapshot.byTuple.get(
         tupleKey(snapshot.dimensions, inputs),

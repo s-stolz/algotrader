@@ -83,7 +83,7 @@ function dimension(
   key: string,
   label: string,
   values: DimensionValue[],
-  numeric = false,
+  sortNumerically = false,
   labels?: string[],
 ): HeatmapDimension {
   const domain = new Set(values);
@@ -99,7 +99,7 @@ function dimension(
     value: valueKey(value),
     label: labels?.[index] ?? (value === null ? nullLabel : String(value)),
   }));
-  if (numeric)
+  if (sortNumerically)
     options.sort((a, b) => {
       const left = JSON.parse(a.value),
         right = JSON.parse(b.value);
