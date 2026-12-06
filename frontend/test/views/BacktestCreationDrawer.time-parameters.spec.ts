@@ -115,6 +115,7 @@ describe('session time parameters', () => {
     await flushPromises();
     const [, cutoffValue] = clockInputs(wrapper);
     expect(cutoffValue.attributes('aria-label')).toBe('Session cutoff value 1');
+    expect(cutoffValue.attributes('placeholder')).toBe('');
     await cutoffValue.setValue('00:00');
     await advancePreview();
     expect(

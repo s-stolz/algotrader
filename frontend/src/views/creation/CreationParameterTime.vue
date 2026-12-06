@@ -7,6 +7,7 @@ const emit = defineEmits<{ 'update:value': [string | null] }>();
 <template>
   <n-input
     :value="value"
+    placeholder=""
     :input-props="{ id, type: 'time', step: 60, 'aria-label': label }"
     @update:value="emit('update:value', $event || null)"
   />
