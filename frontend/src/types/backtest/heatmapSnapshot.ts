@@ -14,7 +14,6 @@ export type HeatmapMember = {
   inputs: Record<string, string>;
 };
 export type HeatmapSnapshot = {
-  backtestId: string;
   dimensions: HeatmapDimension[];
   axes: HeatmapDimension[];
   members: HeatmapMember[];
@@ -243,7 +242,6 @@ export function adaptHeatmapSnapshot(
     return member;
   });
   return {
-    backtestId: backtest.backtest_id,
     dimensions,
     axes: parameters.filter((field) => field.options.length > 1),
     members,
