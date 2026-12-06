@@ -156,6 +156,16 @@ describe('saved configuration reuse', () => {
                 range: { start: 3, stop: 7, step: 2 },
               },
               slow: { mode: 'default', values: [10] },
+              cutoff: {
+                mode: 'range',
+                values: ['00:00', '01:00', '23:00'],
+                range: {
+                  start: '23:00',
+                  stop: '01:00',
+                  step: 1,
+                  unit: 'hours',
+                },
+              },
             },
           },
         },
@@ -178,6 +188,13 @@ describe('saved configuration reuse', () => {
               nullable: false,
               default: 10,
             },
+            {
+              name: 'cutoff',
+              type: 'str',
+              input_format: 'time',
+              required: true,
+              nullable: false,
+            },
           ],
         },
       } as unknown as Backtest;
@@ -197,6 +214,11 @@ describe('saved configuration reuse', () => {
         rangeStep: 2,
       });
       expect(reuse.request.strategy.parameters.slow).toBe(10);
+      expect(reuse.selections.parameters.cutoff).toMatchObject({
+        mode: 'range',
+        timeRange: { start: '23:00', stop: '01:00', step: 1, unit: 'hours' },
+      });
+      reuse.selections.parameters.cutoff.timeRange!.unit = 'minutes';
       expect(reuse.selections.dailySchedule).toEqual({
         enabled: true,
         candidates:

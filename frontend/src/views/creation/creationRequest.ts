@@ -63,6 +63,29 @@ export function buildBacktestRequest(
       }
       parameter_axes[parameter.name] = { mode: 'constant', value };
     } else if (input.mode === 'range') {
+      if (parameter.input_format === 'time') {
+        const range = input.timeRange;
+        if (!range?.start || !range.stop)
+          throw new Error(
+            `Choose Start and Stop for ${parameter.display_name || parameter.name}.`,
+          );
+        if (
+          range.step === null ||
+          !Number.isInteger(range.step) ||
+          range.step <= 0
+        )
+          throw new Error(
+            `Enter a positive whole step for ${parameter.display_name || parameter.name}.`,
+          );
+        parameter_axes[parameter.name] = {
+          mode: 'range',
+          start: range.start,
+          stop: range.stop,
+          step: range.step,
+          unit: range.unit,
+        };
+        continue;
+      }
       if (
         input.rangeStart === null ||
         input.rangeStop === null ||

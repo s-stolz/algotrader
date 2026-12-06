@@ -100,6 +100,13 @@ describe('accepted backtest inspection: inspection', () => {
   });
 
   it('keeps sections independent and exposes saved axes and event IDs', async () => {
+    const saved = structuredClone(backtest);
+    saved.accepted_definition.normalized_selections.parameters.cutoff = {
+      mode: 'range',
+      values: ['00:00', '01:00', '23:00'],
+      range: { start: '23:00', stop: '01:00', step: 1, unit: 'hours' },
+    };
+    vi.mocked(getBacktest).mockResolvedValue(saved);
     vi.mocked(listBacktestEvents).mockResolvedValue([
       {
         backtest_id: 'backtest-1',
@@ -130,6 +137,8 @@ describe('accepted backtest inspection: inspection', () => {
     expect(configuration.text()).toContain('EURUSD · FX');
     expect(configuration.text()).toContain('5 → 6');
     expect(configuration.text()).toContain('step 1 · 2 values');
+    expect(configuration.text()).toContain('23:00 → 01:00');
+    expect(configuration.text()).toContain('step 1 hour · 3 values');
     expect(wrapper.get('.backtest-header').text()).toContain('Version 1');
     activity.get('summary').element.click();
     expect(activity.element.open).toBe(true);

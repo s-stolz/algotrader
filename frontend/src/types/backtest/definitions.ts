@@ -18,10 +18,15 @@ import {
   isDailyScheduleList,
 } from './schedule';
 
+type TimeStepUnit = 'minutes' | 'hours';
+export type ParameterRange =
+  | { start: number; stop: number; step: number }
+  | { start: string; stop: string; step: number; unit: TimeStepUnit };
+
 export type ParameterAxis =
   | { mode: 'constant'; value: JsonValue }
   | { mode: 'values'; values: JsonValue[] }
-  | { mode: 'range'; start: number; stop: number; step: number };
+  | ({ mode: 'range' } & ParameterRange);
 
 export interface ParameterDraft {
   mode: 'constant' | 'values' | 'range';
@@ -33,6 +38,12 @@ export interface ParameterDraft {
   rangeStart: number | null;
   rangeStop: number | null;
   rangeStep: number | null;
+  timeRange?: {
+    start: string | null;
+    stop: string | null;
+    step: number | null;
+    unit: TimeStepUnit;
+  };
 }
 
 export interface BacktestSelectionsDraft {
@@ -89,11 +100,7 @@ export interface BacktestPreview {
       {
         mode: string;
         values: JsonValue[];
-        range?: {
-          start: number;
-          stop: number;
-          step: number;
-        };
+        range?: ParameterRange;
       }
     >;
     allowed_directions: BacktestAllowedDirections[];

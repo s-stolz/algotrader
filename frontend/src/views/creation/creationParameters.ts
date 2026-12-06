@@ -71,7 +71,9 @@ export function parameterModeOptions(
     { label: 'Values', value: 'values' },
   ];
   if (
-    (parameter.type === 'int' || parameter.type === 'float') &&
+    (parameter.type === 'int' ||
+      parameter.type === 'float' ||
+      parameter.input_format === 'time') &&
     !parameter.choices
   ) {
     modes.push({ label: 'Range', value: 'range' });

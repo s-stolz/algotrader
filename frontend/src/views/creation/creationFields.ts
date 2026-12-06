@@ -40,6 +40,17 @@ export function creationFields(
       input.valuesText === '' ? [] : input.valuesText.split('\n'));
   }
 
+  function timeRangeInput(
+    parameter: StrategyParameterSchema,
+  ): NonNullable<ParameterDraft['timeRange']> {
+    return (parameterInput(parameter).timeRange ??= {
+      start: null,
+      stop: null,
+      step: 15,
+      unit: 'minutes',
+    });
+  }
+
   function selectedChoiceIndexes(parameter: StrategyParameterSchema): number[] {
     const input = parameterInput(parameter);
     if (!input.selectedChoiceValues) return input.choiceIndexes;
@@ -103,6 +114,7 @@ export function creationFields(
   return {
     marketOptions,
     parameterInput,
+    timeRangeInput,
     stringValues,
     selectedChoiceIndexes,
     setParameterChoices,

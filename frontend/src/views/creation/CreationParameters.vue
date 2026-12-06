@@ -197,6 +197,46 @@
           >
         </template>
         <div
+          v-else-if="
+            parameter.input_format === 'time' &&
+            parameterInput(parameter).mode === 'range'
+          "
+          class="range-inputs time-range-inputs"
+        >
+          <label
+            v-for="endpoint in timeEndpoints"
+            :key="endpoint.key"
+          >
+            {{ endpoint.label }}
+            <CreationParameterTime
+              :value="timeRangeInput(parameter)[endpoint.key] ?? ''"
+              :label="`${parameter.display_name || parameter.name} ${endpoint.key}`"
+              @update:value="timeRangeInput(parameter)[endpoint.key] = $event"
+            />
+          </label>
+          <label
+            >Step
+            <n-input-number
+              v-model:value="timeRangeInput(parameter).step"
+              :input-props="{
+                'aria-label': `${parameter.display_name || parameter.name} step`,
+              }"
+              :min="1"
+              :precision="0"
+            />
+          </label>
+          <label
+            >Step unit
+            <BaseSelect
+              v-model:value="timeRangeInput(parameter).unit"
+              :input-props="{
+                'aria-label': `${parameter.display_name || parameter.name} step unit`,
+              }"
+              :options="timeUnits"
+            />
+          </label>
+        </div>
+        <div
           v-else-if="parameterInput(parameter).mode === 'range'"
           class="range-inputs"
         >
@@ -253,6 +293,14 @@ import {
   parameterOptions,
 } from './creationParameters';
 import { useCreation } from './creationContext';
+const timeEndpoints = [
+  { key: 'start', label: 'Start' },
+  { key: 'stop', label: 'Stop (inclusive)' },
+] as const;
+const timeUnits = [
+  { value: 'minutes', label: 'Minutes' },
+  { value: 'hours', label: 'Hours' },
+];
 const {
   selectedStrategy,
   parameterChanges,
@@ -261,6 +309,7 @@ const {
   fieldErrors,
   previewStopError,
   parameterInput,
+  timeRangeInput,
   selectValue,
   setChoice,
   setParameter,

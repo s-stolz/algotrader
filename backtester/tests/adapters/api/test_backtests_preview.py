@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from typing import Annotated
 from unittest.mock import patch
 
 from adapters.api.app import create_app
@@ -9,7 +10,7 @@ from app.backtest_runs import BacktestRunService
 from db_accessor_client import DatabaseAccessorClientError
 from fastapi.testclient import TestClient
 from strategies.examples.sma_crossover import build_sma_crossover_strategy
-from strategies.registry import RegisteredStrategy, strategy_catalog
+from strategies.registry import ParameterInfo, RegisteredStrategy, strategy_catalog
 from tests.strategies.range_limit_fixture import with_range_limit_fixture
 
 from .test_backtests_routes import _FakeRunRepository, _valid_payload
@@ -278,6 +279,50 @@ class TestBacktestPreviewRoutes(unittest.TestCase):
         self.assertEqual([r["allowed_directions"] for r in rows], ["long_only", "short_only"] * 3)
         self.assertEqual([r["run_ordinal"] for r in rows], list(range(6)))
 
+    def test_clock_range_boundaries_and_errors(self):
+        definition = _definition()
+        definition.update(
+            strategy={"strategy_id": "opening_range_breakout", "strategy_version": 2},
+            markets=[1],
+            timeframes=["M1"],
+            allowed_directions=["long_only"],
+        )
+        definition["execution"].update(execution_mode="orders", candle_quote="bid")
+        axis = {"mode": "range", "start": "09:00", "stop": "09:31", "step": 15, "unit": "minutes"}
+        definition["parameter_axes"] = {"start_time": axis}
+        for stop, expected in (
+            ("09:31", ["09:00", "09:15", "09:30"]),
+            ("09:30", ["09:00", "09:15", "09:30"]),
+            ("09:00", ["09:00"]),
+        ):
+            axis["stop"] = stop
+            response = self.client.post("/backtests/preview", json=definition)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(
+                response.json()["normalized_selections"]["parameters"]["start_time"]["values"],
+                expected,
+            )
+        for invalid in (
+            {"start": "9:00"},
+            {"stop": "24:00"},
+            {"stop": "09:60"},
+            {"start": None},
+            {"step": 0},
+            {"step": -2},
+            {"step": 0.5},
+            {"step": True},
+            {"unit": "days"},
+        ):
+            with self.subTest(invalid=invalid):
+                definition["parameter_axes"]["start_time"] = {**axis, **invalid}
+                response = self.client.post("/backtests/preview", json=definition)
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(response.json()["detail"]["fields"], ["start_time"])
+        definition["parameter_axes"]["start_time"] = {**axis, "stop": "08:59", "step": 1}
+        response = self.client.post("/backtests/preview", json=definition)
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("max_backtest_candidate_count", response.text)
+
     def test_complete_ordered_preview_and_no_history(self) -> None:
         response = self.client.post("/backtests/preview", json=_definition())
         self.assertEqual(response.status_code, 200, response.text)
@@ -451,6 +496,7 @@ class TestBacktestPreviewRoutes(unittest.TestCase):
             count: int = 2,
             ratio: float = 1.0,
             label: str | None = None,
+            cutoff: Annotated[str | None, ParameterInfo(input_format="time")] = None,
         ):
             return build_sma_crossover_strategy()
 
@@ -469,12 +515,17 @@ class TestBacktestPreviewRoutes(unittest.TestCase):
             "count": {"mode": "values", "values": [2, 2]},
             "ratio": {"mode": "values", "values": [1, 1.0]},
             "label": {"mode": "values", "values": [" x", "x", None, None]},
+            "cutoff": {"mode": "values", "values": [None, "14:00", "00:00", "14:00"]},
         }
         with patch.dict(registry._REGISTRY, {"typed_probe": probe}):
             response = self.client.post("/backtests/preview", json=definition)
             self.assertEqual(response.status_code, 200, response.text)
             preview = response.json()
-            self.assertEqual(preview["raw_count"], 6)
+            self.assertEqual(preview["raw_count"], 18)
+            self.assertEqual(
+                preview["normalized_selections"]["parameters"]["cutoff"]["values"],
+                ["00:00", "14:00", None],
+            )
             self.assertEqual(
                 preview["normalized_selections"]["parameters"]["ratio"]["values"], [1.0]
             )
@@ -483,7 +534,7 @@ class TestBacktestPreviewRoutes(unittest.TestCase):
             )
             self.assertEqual(
                 [row["parameters"]["enabled"] for row in preview["candidates"]],
-                [True, True, True, False, False, False],
+                [True] * 9 + [False] * 9,
             )
             definition["parameter_axes"]["count"] = {"mode": "values", "values": [True]}
             self.assertEqual(

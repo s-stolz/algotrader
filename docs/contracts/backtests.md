@@ -12,6 +12,8 @@ validates them again and atomically saves the Backtest, its Runs, and their
 resolved inputs. Retrying the same submission ID with the same normalized
 definition returns the original Backtest. A changed definition conflicts.
 
+Time choices are saved in clock order. Copied ranges retain their endpoints, step, and unit.
+
 Each Run freezes the strategy ID and version, parameter values, Market and
 instrument settings, and execution choices. A queued Run must resolve that exact
 strategy revision before loading candles. Installed private strategies retain

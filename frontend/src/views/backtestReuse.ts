@@ -87,6 +87,9 @@ export function reuseBacktest(backtest: Backtest): ReuseDraft {
       (parameter) => parameter.name === name,
     );
     const choiceInput = schema?.type === 'bool' || Boolean(schema?.choices);
+    const range = axis.range;
+    const timeRange = range && 'unit' in range ? range : undefined;
+    const numericRange = range && !('unit' in range) ? range : undefined;
     const mode =
       axis.mode === 'range'
         ? 'range'
@@ -107,9 +110,10 @@ export function reuseBacktest(backtest: Backtest): ReuseDraft {
         ? values
         : values.filter((value) => value !== null),
       includeNull: !choiceInput && values.includes(null),
-      rangeStart: axis.range?.start ?? null,
-      rangeStop: axis.range?.stop ?? null,
-      rangeStep: axis.range?.step ?? null,
+      rangeStart: numericRange?.start ?? null,
+      rangeStop: numericRange?.stop ?? null,
+      rangeStep: numericRange?.step ?? null,
+      timeRange: timeRange && { ...timeRange },
     };
     if (mode === 'constant' && values.length)
       request.strategy.parameters[name] = values[0];

@@ -161,6 +161,46 @@ class BacktestAcceptanceRouteTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.client.close()
 
+    def test_opening_range_preserves_overnight_settings_and_sorts_clock_choices(self) -> None:
+        definition = _definition()
+        overnight = {"start": "23:00", "stop": "01:00", "step": 1, "unit": "hours"}
+        definition.update(
+            strategy={"strategy_id": "opening_range_breakout", "strategy_version": 2},
+            markets=[1],
+            timeframes=["M1"],
+            allowed_directions=["long_only"],
+            parameter_axes={
+                "start_time": {"mode": "values", "values": ["09:45", "09:30", "09:45"]},
+                "close_time": {"mode": "range", **overnight},
+            },
+        )
+        definition["execution"].update(execution_mode="orders", candle_quote="bid")
+        response = self.client.post("/backtests/preview", json=definition)
+        self.assertEqual(response.status_code, 200, response.text)
+        preview = response.json()
+        domains = preview["normalized_selections"]["parameters"]
+        self.assertEqual(domains["start_time"]["values"], ["09:30", "09:45"])
+        self.assertEqual(
+            domains["close_time"],
+            {
+                "mode": "range",
+                "values": ["00:00", "01:00", "23:00"],
+                "range": overnight,
+            },
+        )
+        self.assertEqual((preview["raw_count"], preview["excluded_count"]), (6, 2))
+        accepted = self.client.post("/backtests", json={**definition, "submission_id": "clock"})
+        self.assertEqual(accepted.status_code, 202, accepted.text)
+        saved = self.client.get(accepted.headers["location"]).json()
+        self.assertEqual(
+            saved["accepted_definition"]["normalized_selections"], preview["normalized_selections"]
+        )
+        members = self.client.get(f"/backtests/{saved['backtest_id']}/runs").json()
+        self.assertCountEqual(
+            [member["request"]["strategy"]["parameters"] for member in members],
+            [row["parameters"] for row in preview["candidates"] if row["status"] == "ready"],
+        )
+
     @with_range_limit_fixture()
     def test_acceptance_snapshots_current_market_increment_for_each_run(self) -> None:
         from adapters.api.schemas import StoredBacktestRequestSchema

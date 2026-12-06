@@ -11,6 +11,7 @@ from typing import Any, Callable, Iterable, Mapping, TypeVar, cast
 
 from data.reuse.planning import RunInputs, plan_inputs
 from db_accessor_client import normalize_timeframe_code
+from domain.clock import parse_clock_minute
 from domain.enums import AllowedDirections
 from domain.risk import InstrumentSpec, SizingPolicy
 from domain.schedule import DailyTradingSchedule
@@ -247,6 +248,7 @@ def _parameter_axes(
             normalized[name] = {"mode": "default", "values": values}
         else:
             mode = axis.get("mode")
+            selection: dict[str, object] = {"mode": mode}
             if mode == "constant" and "value" in axis:
                 raw_values = [axis["value"]]
             elif mode == "values":
@@ -255,15 +257,13 @@ def _parameter_axes(
                     raise InvalidStrategyParameterError(name, f"Invalid values for {name}")
                 raw_values = supplied
             elif mode == "range":
-                if field["type"] not in ("int", "float") or "choices" in field:
-                    raise InvalidStrategyParameterError(name, f"{name} does not support ranges")
-                raw_values = _range_values(name, axis, str(field["type"]), limit)
+                raw_values, selection["range"] = _expand_parameter_range(field, axis, limit)
             else:
                 raise InvalidStrategyParameterError(name, f"Invalid input mode for {name}")
             values = _unique(validate_parameter_value(field, value) for value in raw_values)
-            normalized[name] = {"mode": mode, "values": values}
-            if mode == "range":
-                normalized[name]["range"] = {key: axis[key] for key in ("start", "stop", "step")}
+            if field.get("input_format") == "time":
+                values.sort(key=lambda value: (value is None, str(value)))
+            normalized[name] = {**selection, "values": values}
         axes.append((name, values))
     return axes, normalized
 
@@ -387,6 +387,46 @@ def _unique(values: Iterable[T]) -> list[T]:
             seen.add(key)
             result.append(value)
     return result
+
+
+def _expand_parameter_range(
+    field: Mapping[str, object], axis: Mapping[str, object], limit: int
+) -> tuple[list[object], dict[str, object]]:
+    name = str(field["name"])
+    if "choices" in field:
+        raise InvalidStrategyParameterError(name, f"{name} does not support ranges")
+    if field.get("input_format") == "time":
+        values = _time_range_values(name, axis)
+        keys = ("start", "stop", "step", "unit")
+    elif field["type"] in ("int", "float") and "unit" not in axis:
+        values = _range_values(name, axis, str(field["type"]), limit)
+        keys = ("start", "stop", "step")
+    else:
+        raise InvalidStrategyParameterError(name, f"{name} does not support this range")
+    return values, {key: axis[key] for key in keys}
+
+
+def _time_range_values(name: str, axis: Mapping[str, object]) -> list[object]:
+    try:
+        start = parse_clock_minute(axis.get("start"))
+        stop = parse_clock_minute(axis.get("stop"))
+    except ValueError as exc:
+        raise InvalidStrategyParameterError(
+            name, f"Enter a time in HH:MM format for {name}"
+        ) from exc
+    step = axis.get("step")
+    unit = axis.get("unit")
+    if type(step) is not int or step <= 0 or unit not in ("minutes", "hours"):
+        raise InvalidStrategyParameterError(
+            name, f"Enter a positive whole step in minutes or hours for {name}"
+        )
+    if stop < start:
+        stop += 24 * 60
+    step_minutes = step * 60 if unit == "hours" else step
+    return [
+        f"{minute // 60 % 24:02d}:{minute % 60:02d}"
+        for minute in range(start, stop + 1, step_minutes)
+    ]
 
 
 def _range_values(name: str, axis: Mapping[str, object], kind: str, limit: int) -> list[object]:

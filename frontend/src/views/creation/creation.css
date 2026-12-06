@@ -79,6 +79,9 @@
   display: grid;
   gap: 8px;
 }
+:deep(.time-range-inputs) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
 :deep(.string-value) {
   display: flex;
   gap: 8px;
