@@ -1,6 +1,7 @@
 import { flushPromises } from '@vue/test-utils';
-import { NInputNumber, NSelect, NTimePicker } from 'naive-ui';
+import { NInputNumber, NSelect } from 'naive-ui';
 import { describe, expect, it, vi } from 'vitest';
+import CreationParameterTime from '@/views/creation/CreationParameterTime.vue';
 import { fetchStrategyCatalog, previewBacktest } from '@/api/backtesterClient';
 import {
   advancePreview,
@@ -19,13 +20,13 @@ vi.mock('@/api/backtesterClient', async (importOriginal) => ({
 
 const cutoffDescription = 'Pending orders expire at the cutoff.';
 
-async function openTimeParameters() {
+async function openTimeParameters(startTime = '09:30') {
   const clock = { type: 'str', required: false, nullable: false } as const;
   vi.mocked(fetchStrategyCatalog).mockResolvedValue([
     {
       ...catalog[0],
       parameters: [
-        { ...clock, name: 'start', default: '09:30', input_format: 'time' },
+        { ...clock, name: 'start', default: startTime, input_format: 'time' },
         {
           ...clock,
           name: 'cutoff',
@@ -47,13 +48,19 @@ async function openTimeParameters() {
   return wrapper;
 }
 
+function clockInputs(wrapper: ReturnType<typeof openDrawer>) {
+  return wrapper
+    .findAllComponents(CreationParameterTime)
+    .map((field) => field.get<HTMLInputElement>('input[type="time"]'));
+}
+
 describe('session time parameters', () => {
   creationSetup();
 
   it('displays the default clock times', async () => {
     const wrapper = await openTimeParameters();
-    const pickers = wrapper.findAllComponents(NTimePicker);
-    expect(pickers.map((picker) => picker.props('formattedValue'))).toEqual([
+    const pickers = clockInputs(wrapper);
+    expect(pickers.map((picker) => picker.element.value)).toEqual([
       '09:30',
       '00:00',
     ]);
@@ -61,11 +68,11 @@ describe('session time parameters', () => {
 
   it('associates the cutoff label with its time input', async () => {
     const wrapper = await openTimeParameters();
-    const [, cutoffPicker] = wrapper.findAllComponents(NTimePicker);
+    const [, cutoffPicker] = clockInputs(wrapper);
     const cutoff = document.querySelector<HTMLLabelElement>(
       'label[for="parameter-cutoff"]',
     )!;
-    expect(cutoff.control).toBe(cutoffPicker.get('input').element);
+    expect(cutoff.control).toBe(cutoffPicker.element);
     expect(cutoff.control?.getAttribute('aria-label')).toBe('Session cutoff');
   });
 
@@ -79,16 +86,18 @@ describe('session time parameters', () => {
     expect(document.body.textContent).toContain(cutoffDescription);
   });
 
-  it('previews edited clock times as constants', async () => {
-    const wrapper = await openTimeParameters();
-    const [start, cutoff] = wrapper.findAllComponents(NTimePicker);
-    start.vm.$emit('update:formattedValue', '00:00');
-    cutoff.vm.$emit('update:formattedValue', '15:45');
+  it('displays and edits clock times in the spring-forward hour', async () => {
+    vi.setSystemTime(new Date('2026-03-29T12:00:00+02:00'));
+    const wrapper = await openTimeParameters('02:30');
+    const [start, cutoff] = clockInputs(wrapper);
+    expect(start.element.value).toBe('02:30');
+    await start.setValue('02:45');
+    await cutoff.setValue('15:45');
     await advancePreview();
     expect(
       vi.mocked(previewBacktest).mock.lastCall?.[0].parameter_axes,
     ).toEqual({
-      start: { mode: 'constant', value: '00:00' },
+      start: { mode: 'constant', value: '02:45' },
       cutoff: { mode: 'constant', value: '15:45' },
     });
   });
@@ -104,11 +113,9 @@ describe('session time parameters', () => {
       .querySelector<HTMLElement>('[data-testid="selections-add-cutoff"]')!
       .click();
     await flushPromises();
-    const [, cutoffValue] = wrapper.findAllComponents(NTimePicker);
-    expect(cutoffValue.get('input').attributes('aria-label')).toBe(
-      'Session cutoff value 1',
-    );
-    cutoffValue.vm.$emit('update:formattedValue', '00:00');
+    const [, cutoffValue] = clockInputs(wrapper);
+    expect(cutoffValue.attributes('aria-label')).toBe('Session cutoff value 1');
+    await cutoffValue.setValue('00:00');
     await advancePreview();
     expect(
       vi.mocked(previewBacktest).mock.lastCall?.[0].parameter_axes.cutoff,
@@ -132,15 +139,11 @@ describe('session time parameters', () => {
     });
     mode.vm.$emit('update:value', 'range');
     await flushPromises();
-    const [, start, stop] = wrapper.findAllComponents(NTimePicker);
-    expect(start.get('input').attributes('aria-label')).toBe(
-      'Session cutoff start',
-    );
-    expect(stop.get('input').attributes('aria-label')).toBe(
-      'Session cutoff stop',
-    );
-    start.vm.$emit('update:formattedValue', '23:00');
-    stop.vm.$emit('update:formattedValue', '01:00');
+    const [, start, stop] = clockInputs(wrapper);
+    expect(start.attributes('aria-label')).toBe('Session cutoff start');
+    expect(stop.attributes('aria-label')).toBe('Session cutoff stop');
+    await start.setValue('23:00');
+    await stop.setValue('01:00');
     await advancePreview();
     const cutoff = () =>
       vi.mocked(previewBacktest).mock.lastCall?.[0].parameter_axes.cutoff;
