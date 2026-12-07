@@ -10,7 +10,6 @@ export type Exposure = {
   side: string;
   units: number;
   origin: string;
-  botExecution?: { bot: string; number: number };
   manager: string;
   pnl: number;
   price: number;
@@ -100,7 +99,6 @@ export function sampleAccount(live: boolean) {
           pnl: 84,
           price: 1.0842,
           origin,
-          botExecution: { bot: primary.name, number: 4 },
           manager: primary.name,
         },
         {
@@ -135,7 +133,6 @@ export function sampleAccount(live: boolean) {
           units: 2000,
           pnl: 0,
           origin,
-          botExecution: { bot: primary.name, number: 4 },
           manager: primary.name,
         },
         {

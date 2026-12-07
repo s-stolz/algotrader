@@ -1,9 +1,8 @@
-export type ExecutionEvent = { at: number; title: string; detail: string };
+type RunChange = { at: number; reason: string };
 export type BotExecution = {
   number: number;
-  startedAt: number;
-  stoppedAt: number | null;
-  events: ExecutionEvent[];
+  start: RunChange;
+  stop: RunChange | null;
 };
 
 export function newExecution(
@@ -12,15 +11,8 @@ export function newExecution(
 ): BotExecution {
   return {
     number,
-    startedAt,
-    stoppedAt: null,
-    events: [
-      {
-        at: startedAt,
-        title: 'Started',
-        detail: 'Waiting for a fresh signal.',
-      },
-    ],
+    start: { at: startedAt, reason: 'Manual start' },
+    stop: null,
   };
 }
 
@@ -30,34 +22,9 @@ export function sampleExecutions(crossover: boolean): BotExecution[] {
   yesterday.setUTCHours(9, 30, 0, 0);
   const started = yesterday.getTime();
   const latest = newExecution(crossover ? 4 : 2, started);
-  if (crossover) {
-    latest.events.push(
-      {
-        at: started + 600000,
-        title: 'Buy signal',
-        detail:
-          'Fast SMA crossed above slow SMA. Account equity used for sizing was $10,000.',
-      },
-      {
-        at: started + 666000,
-        title: 'Buy filled',
-        detail: '12,000 EUR/USD at 1.0842 · Position P-291',
-      },
-    );
-  } else {
-    latest.stoppedAt = started + 1800000;
-    latest.events.push({
-      at: latest.stoppedAt,
-      title: 'Stopped by user',
-      detail: 'No open positions or pending entries.',
-    });
-  }
+  if (!crossover)
+    latest.stop = { at: started + 1800000, reason: 'Manual stop' };
   const earlier = newExecution(latest.number - 1, started - 86400000);
-  earlier.stoppedAt = earlier.startedAt + 3600000;
-  earlier.events.push({
-    at: earlier.stoppedAt,
-    title: 'Stopped by user',
-    detail: 'No open positions or pending entries.',
-  });
+  earlier.stop = { at: earlier.start.at + 3600000, reason: 'Manual stop' };
   return [latest, earlier];
 }

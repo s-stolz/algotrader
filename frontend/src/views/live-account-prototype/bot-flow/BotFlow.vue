@@ -55,7 +55,6 @@ const title = computed(
         ? 'Confirm Start'
         : 'Bot configuration',
       stop: 'Stop Bot',
-      executions: 'Execution history',
     })[screen.value ?? 'draft'],
 );
 const managed = computed(() =>
@@ -251,11 +250,7 @@ onMounted(() => {
           >Cancel {{ c.id }} · {{ c.status }}</p
         >
       </template>
-      <ExecutionHistory
-        v-if="screen === 'executions'"
-        :bot="bot"
-      />
-      <template v-else-if="screen === 'stop'">
+      <template v-if="screen === 'stop'">
         <h3>Execution {{ bot.run }}</h3>
         <p
           >{{ managed.length }} managed positions stay open with broker
@@ -282,6 +277,10 @@ onMounted(() => {
         <p v-else>No pending entries for this execution.</p>
       </template>
       <template v-else>
+        <ExecutionHistory
+          v-if="!startRequested && bot.history.length"
+          :runs="bot.history"
+        />
         <BotConfigurationSummary
           :account="account"
           :bot="bot"
@@ -305,14 +304,6 @@ onMounted(() => {
             >View Trading Account’s Bots</n-button
           >
           <n-button @click="copyConfiguration">Copy configuration</n-button>
-          <n-button
-            v-if="bot.history.length"
-            @click="
-              startRequested = false;
-              screen = 'executions';
-            "
-            >Execution history</n-button
-          >
           <n-button
             v-if="bot.running"
             type="primary"

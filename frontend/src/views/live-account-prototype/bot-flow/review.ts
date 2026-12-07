@@ -117,7 +117,7 @@ export function startReason(account: Account, bot: Bot) {
     return 'Netted Start requires a flat instrument with no pending orders.';
   return '';
 }
-export type Screen = 'draft' | 'configuration' | 'stop' | 'executions';
+export type Screen = 'draft' | 'configuration' | 'stop';
 export const botFlowKey: InjectionKey<{
   fromChart: () => void;
   inspect: (bot: Bot, screen: 'configuration' | 'start' | 'stop') => void;

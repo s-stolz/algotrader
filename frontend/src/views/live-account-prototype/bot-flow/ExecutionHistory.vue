@@ -1,121 +1,90 @@
 <script setup lang="ts">
-import { ref } from 'vue';
-import type { Bot } from '../accounts';
-const props = defineProps<{ bot: Bot }>();
-const expanded = ref<number | null>(props.bot.history[0]?.number ?? null);
-const date = new Intl.DateTimeFormat(undefined, {
+import type { BotExecution } from './executions';
+
+defineProps<{ runs: BotExecution[] }>();
+const timestamp = new Intl.DateTimeFormat(undefined, {
   timeZone: 'UTC',
   year: 'numeric',
   month: 'short',
   day: 'numeric',
-});
-const time = new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'UTC',
   hour: '2-digit',
   minute: '2-digit',
   second: '2-digit',
+  hourCycle: 'h23',
 });
 </script>
+
 <template>
-  <div class="execution-history">
-    <p class="bot-source">{{ bot.name }} · {{ bot.symbol }} · UTC</p>
-    <section
-      v-for="run in bot.history"
-      :key="run.number"
-      class="execution-record"
-    >
-      <button
-        class="execution-toggle"
-        :aria-expanded="expanded === run.number"
-        :aria-controls="'activity-' + run.number"
-        @click="expanded = expanded === run.number ? null : run.number"
-      >
-        <span
-          ><strong>Execution {{ run.number }}</strong
-          ><small
-            >{{ date.format(run.startedAt) }} ·
-            {{ time.format(run.startedAt) }}</small
-          ></span
+  <details class="run-history">
+    <summary>Run history</summary>
+    <table>
+      <caption class="run-zone">Times in UTC</caption>
+      <thead>
+        <tr
+          ><th scope="col">Run</th><th scope="col">Started</th
+          ><th scope="col">Ended</th></tr
         >
-        <span
-          >{{ run.stoppedAt === null ? 'Running' : 'Stopped' }}
-          <span aria-hidden="true">{{
-            expanded === run.number ? '▴' : '▾'
-          }}</span></span
+      </thead>
+      <tbody>
+        <tr
+          v-for="run in runs"
+          :key="run.number"
         >
-      </button>
-      <ol
-        v-if="expanded === run.number"
-        :id="'activity-' + run.number"
-        class="execution-events"
-      >
-        <li
-          v-for="(event, i) in run.events"
-          :key="i"
-        >
-          <time :datetime="new Date(event.at).toISOString()"
-            >{{
-              date.format(event.at) !== date.format(run.startedAt)
-                ? date.format(event.at) + ' '
-                : ''
-            }}{{ time.format(event.at) }}</time
-          >
-          <div
-            ><strong>{{ event.title }}</strong
-            ><p>{{ event.detail }}</p></div
-          >
-        </li>
-      </ol>
-    </section>
-  </div>
+          <th scope="row">#{{ run.number }}</th>
+          <td>
+            <time :datetime="new Date(run.start.at).toISOString()">{{
+              timestamp.format(run.start.at)
+            }}</time>
+            <small>{{ run.start.reason }}</small>
+          </td>
+          <td>
+            <template v-if="run.stop">
+              <time :datetime="new Date(run.stop.at).toISOString()">{{
+                timestamp.format(run.stop.at)
+              }}</time>
+              <small>{{ run.stop.reason }}</small>
+            </template>
+            <span v-else>Running</span>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </details>
 </template>
+
 <style scoped>
-.execution-record {
-  border: 1px solid var(--design-color-border);
-  border-radius: var(--design-radius-panel);
-  margin-bottom: var(--design-space-sm);
+.run-history {
+  margin-bottom: var(--design-space-md);
+  border-bottom: 1px solid var(--design-color-border);
+  padding-bottom: var(--design-space-sm);
 }
-.execution-toggle {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  text-align: left;
-  background: var(--design-color-inset);
-  color: inherit;
-  border: 0;
-  border-radius: inherit;
-  font: inherit;
-  padding: 12px;
+.run-history summary {
   cursor: pointer;
+  font-weight: 600;
 }
-.execution-toggle small {
-  display: block;
+.run-history table {
+  margin-top: var(--design-space-sm);
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+.run-zone,
+.run-history small {
   color: var(--design-color-muted);
-  margin-top: 3px;
-}
-.execution-events {
-  list-style: none;
-  padding: 0 12px;
-  margin: 0;
-}
-.execution-events li {
-  display: grid;
-  grid-template-columns: minmax(68px, auto) 1fr;
-  gap: 14px;
-  padding: 12px 0;
-  border-top: 1px solid var(--design-color-border);
-}
-.execution-events time,
-.execution-events p {
   font-size: var(--design-text-secondary);
-  color: var(--design-color-muted);
 }
-.execution-events time {
+.run-zone {
+  text-align: left;
+}
+.run-history small {
+  display: block;
+}
+.run-history th,
+.run-history td {
+  padding: 6px 6px 6px 0;
+  vertical-align: top;
+}
+.run-history td {
   font-variant-numeric: tabular-nums;
-}
-.execution-events p {
-  margin: 2px 0 0;
 }
 </style>
