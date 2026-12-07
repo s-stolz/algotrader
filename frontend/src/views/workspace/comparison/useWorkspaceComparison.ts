@@ -148,13 +148,11 @@ export function useWorkspaceComparison(workspace: BacktestWorkspace) {
     }),
   );
   const analysisActionsWidth = computed(() => {
-    const count = currentRows.value.some((run) =>
+    const hasCancelAction = currentRows.value.some((run) =>
       ['queued', 'running'].includes(run.status),
-    )
-      ? 4
-      : 3;
+    );
+    const count = 3 + Number(!!botFlow) + Number(hasCancelAction);
     return (
-      (botFlow ? 90 : 0) +
       count * Number.parseInt(designTokens.control.small) +
       (count - 1) * Number.parseInt(designTokens.space.xs) +
       2 * Number.parseInt(designTokens.space.md)

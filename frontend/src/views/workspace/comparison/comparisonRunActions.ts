@@ -1,6 +1,7 @@
 import { h } from 'vue';
 import { NButton, NIcon, NTooltip } from 'naive-ui';
 import CopyOutline from '@vicons/ionicons5/es/CopyOutline';
+import HardwareChipOutline from '@vicons/ionicons5/es/HardwareChipOutline';
 import DocumentTextOutline from '@vicons/ionicons5/es/DocumentTextOutline';
 import BarChartOutline from '@vicons/ionicons5/es/BarChartOutline';
 import StopCircleOutline from '@vicons/ionicons5/es/StopCircleOutline';
@@ -72,7 +73,10 @@ export function createComparisonRunActions(
         h(
           NButton,
           {
+            quaternary: true,
+            circle: true,
             size: 'small',
+            title: 'Create Bot',
             'aria-label': 'Create Bot from ' + comparisonRunLabel(run),
             onKeydown: (event: KeyboardEvent) => event.stopPropagation(),
             onClick: (event: MouseEvent) => {
@@ -83,7 +87,9 @@ export function createComparisonRunActions(
               createBot(run, backtest?.name ?? undefined);
             },
           },
-          () => 'Create Bot',
+          {
+            icon: () => h(NIcon, { size: 16, component: HardwareChipOutline }),
+          },
         ),
       h(
         NButton,
