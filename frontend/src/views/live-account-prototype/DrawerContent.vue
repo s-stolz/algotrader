@@ -17,7 +17,6 @@ defineProps<{ account: Account; section: string; outcome: string }>();
     <BotPanel
       v-if="section === 'Bot'"
       :account="account"
-      :outcome="outcome"
     />
     <BaseDataTable
       v-else-if="section === 'Deals'"

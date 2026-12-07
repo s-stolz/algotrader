@@ -2,7 +2,7 @@
 import BaseDataTable from '@/components/Common/BaseDataTable.vue';
 import BotRow from './BotRow.vue';
 import type { Account } from './accounts';
-defineProps<{ account: Account; outcome: string }>();
+defineProps<{ account: Account }>();
 </script>
 <template>
   <BaseDataTable
@@ -21,7 +21,6 @@ defineProps<{ account: Account; outcome: string }>();
         :key="bot.name"
         :account="account"
         :bot="bot"
-        :outcome="outcome"
     /></tbody>
   </BaseDataTable>
 </template>

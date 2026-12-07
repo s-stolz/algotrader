@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch, onMounted } from 'vue';
+import { computed, ref, watch, onMounted, inject } from 'vue';
 import { NButton, NSwitch, NEmpty } from 'naive-ui';
 import BaseSelect from '@/components/Common/BaseSelect.vue';
 import { listBacktests, listBacktestMembers } from '@/api/backtesterClient';
@@ -8,6 +8,8 @@ import { executionLogAvailable } from '../workspace/workspaceExecution';
 import { runName, backtestName } from '../backtestWorkspaceRuns';
 import { useExecutionLogStore } from '@/stores/executionLogStore';
 
+import { botFlowKey } from './bot-flow/review';
+const flow = inject(botFlowKey)!;
 const log = useExecutionLogStore();
 const groups = ref<Backtest[]>([]);
 const runs = ref<BacktestRun[]>([]);
@@ -18,6 +20,11 @@ const runError = ref(false);
 const retry = ref(0);
 const showing = computed(
   () => !!log.selectedRun && group.value === log.selectedRun.backtest_id,
+);
+const selectedSource = computed(() =>
+  showing.value
+    ? runs.value.find((r) => r.run_id === log.selectedRun?.run_id)
+    : undefined,
 );
 async function loadGroups() {
   groupError.value = false;
@@ -94,6 +101,18 @@ function choose(id: string) {
       "
       @update:value="choose"
     />
+    <n-button
+      size="small"
+      v-if="selectedSource"
+      @click="flow.fromRun(selectedSource)"
+      >Create Bot from Run</n-button
+    >
+    <n-button
+      size="small"
+      v-else
+      @click="flow.fromRun()"
+      >Try sample Run 3</n-button
+    >
     <label v-if="showing"
       ><n-switch
         size="small"

@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { computed, h, reactive, ref, watch, type Component } from 'vue';
+import {
+  computed,
+  h,
+  provide,
+  reactive,
+  ref,
+  watch,
+  type Component,
+} from 'vue';
 import { useRoute } from 'vue-router';
 import { NButton, NMenu, NIcon, NSplit } from 'naive-ui';
 import type { MenuOption } from 'naive-ui';
@@ -17,6 +25,13 @@ import DrawerContent from './DrawerContent.vue';
 import './prototype.css';
 
 defineOptions({ inheritAttrs: false });
+import BotFlow from './bot-flow/BotFlow.vue';
+import { botFlowKey } from './bot-flow/review';
+const flow = ref<InstanceType<typeof BotFlow> | null>(null);
+provide(botFlowKey, {
+  inspect: (bot, screen) => flow.value?.inspect(bot, screen),
+  fromRun: (run) => flow.value?.fromRun(run),
+});
 const route = useRoute();
 const log = useExecutionLogStore();
 const accounts = reactive([sampleAccount(false), sampleAccount(true)]);
@@ -130,7 +145,17 @@ function resize(value: number | string) {
       :resize-trigger-size="expanded ? 5 : 0"
       @update:size="resize"
     >
-      <template #1><slot name="1" /></template>
+      <template #1
+        ><div class="flow-chart"
+          ><slot name="1" /><n-button
+            v-if="route.path === '/'"
+            size="small"
+            class="flow-create"
+            @click="flow?.fromChart()"
+            >Create Bot from chart</n-button
+          ></div
+        ></template
+      >
       <template #resize-trigger
         ><div
           v-if="expanded"
@@ -231,5 +256,15 @@ function resize(value: number | string) {
         </section>
       </template>
     </n-split>
+    <BotFlow
+      ref="flow"
+      :accounts="accounts"
+      :index="index"
+      :outcome="outcome"
+      @saved="
+        index = $event;
+        open('Bot');
+      "
+    />
   </div>
 </template>

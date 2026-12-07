@@ -1,0 +1,243 @@
+.flow-chart {
+  position: relative;
+  height: 100%;
+}
+.flow-chart .flow-create {
+  position: absolute;
+  right: 18px;
+  bottom: 30px;
+  z-index: 4;
+  background: var(--design-color-panel);
+}
+.flow-dialog {
+  box-sizing: border-box;
+  color-scheme: dark;
+  background: var(--design-color-panel, #131722);
+  color: var(--design-color-body, #dce4ed);
+  font: 14px var(--design-font-ui, sans-serif);
+  border: 1px solid #465565;
+  border-radius: 8px;
+  padding: 0;
+  width: min(760px, 94vw);
+  max-height: 90dvh;
+  box-shadow: 0 12px 50px #0008;
+}
+.flow-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.flow-dialog::backdrop {
+  background: #0b0e1666;
+}
+.flow-side {
+  width: min(410px, 96vw);
+  margin: 0 0 0 auto;
+  inset: 0;
+  height: 100dvh;
+  max-height: 100dvh;
+  border-radius: 0;
+}
+.flow-side::backdrop {
+  background: #0b0e1618;
+}
+.flow-steps.flow-dialog {
+  width: min(510px, 94vw);
+}
+.flow-head,
+.flow-body,
+.flow-foot {
+  padding: 16px 22px;
+}
+.flow-head {
+  border-bottom: 1px solid #36414c;
+}
+.flow-head p,
+.flow-body p {
+  margin: 8px 0;
+}
+.flow-line,
+.flow-foot,
+.flow-compare,
+.flow-switch,
+.flow-steps:not(dialog) {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.flow-line {
+  justify-content: space-between;
+}
+.flow-line h2 {
+  margin: 0;
+  font-size: 23px;
+}
+.flow-kicker,
+.flow-facts dt,
+.flow-compare {
+  color: #a7b5c3;
+  font-size: 12px;
+}
+.flow-kicker {
+  overflow-wrap: anywhere;
+}
+.flow-body {
+  overflow: auto;
+  min-height: 0;
+}
+.flow-side .flow-body {
+  flex: 1;
+}
+.flow-form {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+.flow-sheet .flow-form fieldset:last-child {
+  grid-column: 1/-1;
+}
+.flow-steps .flow-form,
+.flow-side .flow-form {
+  grid-template-columns: 1fr;
+}
+.flow-form fieldset {
+  margin: 0;
+  padding: 12px 14px 14px;
+  min-width: 0;
+  border: 1px solid #36414c;
+  border-radius: 5px;
+}
+.flow-form legend {
+  padding: 0 5px;
+  color: #a6c2d5;
+}
+.flow-dialog label {
+  display: grid;
+  gap: 4px;
+  margin: 7px 0;
+  font-size: 12px;
+  color: #c2cdd8;
+}
+.flow-dialog input,
+.flow-dialog select {
+  box-sizing: border-box;
+  width: 100%;
+  background: #1b2230;
+  border: 1px solid #465565;
+  border-radius: 4px;
+  color: #edf4fc;
+  padding: 7px 8px;
+  font: inherit;
+}
+.flow-dialog input:focus,
+.flow-dialog select:focus {
+  outline: 1px solid #63e2b7;
+}
+.flow-dialog p,
+.flow-dialog li {
+  overflow-wrap: anywhere;
+}
+.flow-dialog .flow-check {
+  display: flex;
+  align-items: center;
+}
+.flow-check input {
+  width: auto;
+}
+.flow-body .flow-feedback,
+.flow-body .flow-hint {
+  border-left: 3px solid #63e2b7;
+  padding: 8px 12px;
+  background: #1a2530;
+}
+.flow-body .flow-hint {
+  border-color: #f2c97d;
+}
+.flow-foot {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  border-top: 1px solid #36414c;
+}
+.flow-facts {
+  display: grid;
+  grid-template-columns: minmax(100px, 0.65fr) minmax(0, 1.35fr);
+  margin: 0;
+  gap: 0;
+}
+.flow-facts dt,
+.flow-facts dd {
+  margin: 0;
+  padding: 7px 0;
+  border-bottom: 1px solid #303a45;
+  overflow-wrap: anywhere;
+}
+.flow-switch,
+.flow-compare {
+  justify-content: center;
+  line-height: 1.2;
+  font-family: var(--design-font-ui, sans-serif);
+}
+.flow-switch {
+  position: fixed;
+  bottom: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  border: 1px solid #627186;
+  background: #1c2330;
+  color: #dce4ed;
+  border-radius: 20px;
+  box-shadow: 0 2px 6px #0008;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.flow-compare {
+  padding: 4px 8px;
+  border-top: 1px solid #303a45;
+}
+.flow-compare button,
+.flow-switch button,
+.flow-head button,
+.flow-steps button {
+  background: transparent;
+  color: inherit;
+  border: 0;
+  cursor: pointer;
+  padding: 5px 10px;
+}
+.flow-head button,
+.flow-switch button,
+.flow-compare button {
+  font-size: 20px;
+  line-height: 1;
+}
+.flow-steps:not(dialog) {
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.flow-steps button[aria-current='step'] {
+  border-bottom: 2px solid #63e2b7;
+  color: #63e2b7;
+}
+@media (max-width: 600px) {
+  .flow-form {
+    grid-template-columns: 1fr;
+  }
+  .flow-head,
+  .flow-body,
+  .flow-foot {
+    padding: 10px 12px;
+  }
+  .flow-sheet .flow-form fieldset:last-child {
+    grid-column: auto;
+  }
+  .flow-switch {
+    left: auto;
+    right: 8px;
+    bottom: auto;
+    top: 3px;
+    transform: none;
+  }
+  .flow-foot .n-button {
+    font-size: 12px;
+  }
+}

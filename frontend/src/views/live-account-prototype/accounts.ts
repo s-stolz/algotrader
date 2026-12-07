@@ -25,6 +25,12 @@ function sampleBot(name: string, symbol: string, crossover: boolean) {
     symbol,
     strategy: crossover ? 'SMA crossover' : 'Opening Range Breakout',
     version: 2,
+    revision: crossover
+      ? 'sma_crossover · r2.13b6'
+      : 'opening_range_breakout · r2.7c91',
+    protection: 'Stop loss 0.5% · Take profit 1.0%',
+    source: 'Chart',
+    predecessor: '',
     timeframe: '15 min',
     sizing: '1% of account equity',
     parameters: crossover
@@ -53,6 +59,7 @@ export function sampleAccount(live: boolean) {
   const primary = live
     ? sampleBot('Opening range', 'GBP/USD', false)
     : sampleBot('London crossover', 'EUR/USD', true);
+  if (live) primary.revision = 'opening_range_breakout · r2.5a30';
   const origin = primary.name + ' · Execution 04';
   const positions: Exposure[] = live
     ? [
