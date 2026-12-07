@@ -381,3 +381,10 @@
     line-height: 1.2;
   }
 }
+
+.command-dialog.base-step-modal.n-card {
+  width: min(440px, calc(100vw - 32px));
+  height: auto;
+  max-height: calc(100dvh - 48px);
+  margin: auto;
+}

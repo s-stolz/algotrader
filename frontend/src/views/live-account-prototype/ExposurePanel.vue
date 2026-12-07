@@ -1,14 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import {
-  NButton,
-  NIcon,
-  NModal,
-  NInputNumber,
-  NFormItem,
-  NEmpty,
-} from 'naive-ui';
+import { NButton, NIcon, NInputNumber, NFormItem, NEmpty } from 'naive-ui';
 import CloseOutline from '@vicons/ionicons5/es/CloseOutline';
+import BaseStepModal from '@/components/Common/BaseStepModal.vue';
 import BaseDataTable from '@/components/Common/BaseDataTable.vue';
 import { type Account, type Exposure, format } from './accounts';
 import { submit, waitingOnBroker } from './commands';
@@ -143,12 +137,11 @@ watch([() => props.account, () => props.account.connection], () => {
       {{ format(cmd.units) }} <b>{{ cmd.status }}</b></div
     ></div
   >
-  <n-modal
+  <BaseStepModal
     v-model:show="dialog"
-    preset="card"
+    mask-closable
     class="command-dialog"
     :title="orders ? 'Cancel pending order' : 'Close position'"
-    :style="{ width: 'min(440px, 94vw)' }"
   >
     <p class="dialog-account">{{ account.identity }} · {{ account.mode }}</p>
     <div
@@ -180,5 +173,5 @@ watch([() => props.account, () => props.account.connection], () => {
         ></div
       ></template
     >
-  </n-modal>
+  </BaseStepModal>
 </template>

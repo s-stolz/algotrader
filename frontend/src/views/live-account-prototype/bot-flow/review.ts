@@ -88,7 +88,7 @@ export function runDraft(run?: BacktestRun): Bot {
 }
 export function startReason(account: Account, bot: Bot) {
   if (bot.revision !== revisions[bot.strategy])
-    return 'Saved revision unavailable. Review the installed revision in a successor.';
+    return 'Revision unavailable. Copy the configuration to choose the current revision.';
   if (account.connection === 'Disconnected')
     return 'Trading Account disconnected. Waiting for reconnection.';
   if (account.connection === 'Monitoring only')

@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, toRaw } from 'vue';
 import { useRoute } from 'vue-router';
-import { NButton, NModal, NCheckbox } from 'naive-ui';
+import { NButton, NCheckbox } from 'naive-ui';
 import BaseStepModal from '@/components/Common/BaseStepModal.vue';
-import { designCssProperties } from '@/design/cssProperties';
+import BotConfigurationSummary from './BotConfigurationSummary.vue';
 import BotDraftFields from './BotDraftFields.vue';
 import type { Account, Bot } from '../accounts';
 import type { BacktestRun } from '@/types/backtesterContracts';
@@ -13,7 +13,6 @@ import { useCurrentTimeframeStore } from '@/stores/currentTimeframeStore';
 import { stop } from '../commands';
 import {
   draftIssue,
-  configurationRows,
   chartDraft,
   runDraft,
   startReason,
@@ -45,11 +44,11 @@ const bot = computed(() =>
 );
 const isDraft = computed(() => screen.value === 'draft');
 const block = computed(() => startReason(account.value, bot.value));
-const groups = ['Setup', 'Parameters', 'Execution'];
+const groups = ['Setup', 'Parameters', 'Execution', 'Review'];
 const title = computed(
   () =>
     ({
-      draft: draft.value.predecessor ? 'Create successor' : 'Create Bot',
+      draft: 'Create Bot',
       configuration: 'Saved configuration',
       start: 'Confirm Start',
       stop: 'Stop Bot',
@@ -109,13 +108,13 @@ function inspect(item: Bot, next: Screen) {
   cancelEntries.value = true;
 }
 defineExpose({ fromChart, fromRun, inspect });
-function successor() {
+function copyConfiguration() {
   const original = bot.value;
   draft.value = {
     ...structuredClone(toRaw(original)),
     name: original.name + ' copy',
     predecessor: original.name,
-    source: 'Saved Bot · ' + original.name,
+    source: 'Copied from ' + original.name,
     running: false,
     waiting: false,
     run: 0,
@@ -126,14 +125,13 @@ function successor() {
   notice.value = '';
   entryCommands.value = [];
 }
-function save() {
-  if (validation.value) return;
+function createBot() {
+  if (!isDraft.value || step.value !== groups.length - 1 || validation.value)
+    return;
   const item = structuredClone(toRaw(draft.value));
   item.name = item.name.trim();
   account.value.bots.push(item);
-  selected.value = account.value.bots[account.value.bots.length - 1];
-  screen.value = 'configuration';
-  notice.value = 'Saved · Stopped';
+  screen.value = null;
   if (accountIndex.value === props.index) emit('saved', accountIndex.value);
 }
 function startExecution() {
@@ -173,52 +171,58 @@ onMounted(() => {
   >
     <p class="bot-source">{{ draft.source }}</p>
     <BotDraftFields
+      v-if="step < groups.length - 1"
       v-model="draft"
       v-model:account-index="accountIndex"
       :accounts="accounts"
       :step="step"
     />
-    <p v-if="draft.predecessor"
-      >Saving creates a successor to {{ draft.predecessor }}. Its previous
-      executions stay with that Bot.</p
-    >
+    <template v-else>
+      <BotConfigurationSummary
+        :account="account"
+        :bot="draft"
+      />
+    </template>
     <p
-      v-if="validation && step === 2"
+      v-if="validation && step >= 2"
       class="flow-hint"
       role="status"
       >{{ validation }}</p
     >
-    <template #footer
-      ><div class="flow-foot">
+    <template #footer>
+      <p
+        v-if="step === groups.length - 1"
+        class="bot-source"
+        >Start this Bot separately from the Bot tab on
+        {{ account.identity }}.</p
+      >
+      <div class="flow-foot">
         <n-button
           v-if="step > 0"
           @click="step--"
           >Back</n-button
         >
         <n-button
-          v-if="step < 2"
+          v-if="step < groups.length - 1"
           type="primary"
           @click="step++"
-          >Continue</n-button
+          >{{ step === 2 ? 'Review configuration' : 'Continue' }}</n-button
         >
         <n-button
           v-else
           type="primary"
           :disabled="!!validation"
-          @click="save"
-          >Save {{ draft.predecessor ? 'successor' : 'Bot' }}</n-button
+          @click="createBot"
+          >Create Bot</n-button
         >
-      </div></template
-    >
+      </div>
+    </template>
   </BaseStepModal>
-  <n-modal
+  <BaseStepModal
     v-else-if="screen"
     :show="true"
-    preset="card"
     class="bot-inspection"
-    :style="designCssProperties"
     :title="title"
-    :mask-closable="false"
     @update:show="screen = null"
   >
     <p class="bot-source"
@@ -275,15 +279,11 @@ onMounted(() => {
           >Start execution {{ bot.run + 1 }} on {{ account.identity }}. Only
           fresh signals are eligible.</p
         >
-        <dl class="flow-facts"
-          ><template
-            v-for="[k, v] in configurationRows(account, bot)"
-            :key="k"
-            ><dt>{{ k }}</dt
-            ><dd>{{ v }}</dd></template
-          ></dl
-        >
-        <p v-if="bot.predecessor">Successor to {{ bot.predecessor }}</p>
+        <BotConfigurationSummary
+          :account="account"
+          :bot="bot"
+        />
+        <p v-if="bot.predecessor">Copied from {{ bot.predecessor }}</p>
         <p
           v-if="!bot.running && block"
           class="flow-hint"
@@ -302,7 +302,7 @@ onMounted(() => {
             "
             >View Trading Account’s Bots</n-button
           >
-          <n-button @click="successor">Create successor</n-button>
+          <n-button @click="copyConfiguration">Copy configuration</n-button>
           <n-button
             v-if="bot.run"
             @click="screen = 'executions'"
@@ -338,5 +338,5 @@ onMounted(() => {
         </template>
       </div></template
     >
-  </n-modal>
+  </BaseStepModal>
 </template>

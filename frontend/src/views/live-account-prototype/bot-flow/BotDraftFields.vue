@@ -59,12 +59,13 @@ function chooseStrategy(name: string) {
           :options="options(accounts[accountIndex].instruments)"
       /></label>
       <label
-        >Installed strategy<BaseSelect
+        >Strategy<BaseSelect
+          aria-label="Strategy"
           :value="
             revisions[draft.strategy] === draft.revision ? draft.strategy : null
           "
-          placeholder="Choose installed revision"
-          :input-props="{ 'aria-label': 'Installed strategy' }"
+          placeholder="Choose strategy"
+          :input-props="{ 'aria-label': 'Strategy' }"
           :options="options(strategies)"
           @update:value="chooseStrategy"
       /></label>

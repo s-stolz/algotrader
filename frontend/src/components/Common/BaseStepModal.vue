@@ -6,8 +6,8 @@ import { NModal, NScrollbar, NStep, NSteps } from 'naive-ui';
 const props = defineProps<{
   show: boolean;
   title: string;
-  steps: string[];
-  step: number;
+  steps?: string[];
+  step?: number;
   fillBody?: boolean;
 }>();
 const emit = defineEmits<{
@@ -38,11 +38,12 @@ watch(
     @update:show="emit('update:show', $event)"
   >
     <nav
+      v-if="steps?.length"
       class="steps-navigation"
       aria-label="Creation steps"
     >
       <n-steps
-        :current="step + 1"
+        :current="(step ?? 0) + 1"
         size="small"
         @update:current="emit('update:step', $event - 1)"
       >
@@ -72,7 +73,11 @@ watch(
     >
       <slot />
     </n-scrollbar>
-    <template #footer><slot name="footer" /></template>
+    <template
+      v-if="$slots.footer"
+      #footer
+      ><slot name="footer"
+    /></template>
   </n-modal>
 </template>
 <style scoped>

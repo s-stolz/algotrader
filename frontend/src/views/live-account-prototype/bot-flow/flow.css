@@ -1,4 +1,5 @@
-.bot-setup.base-step-modal.n-card {
+.bot-setup.base-step-modal.n-card,
+.bot-inspection.base-step-modal.n-card {
   height: min(550px, calc(100dvh - 110px));
 }
 .bot-fields {
@@ -29,15 +30,6 @@
   flex-wrap: wrap;
   gap: var(--design-space-sm);
 }
-.bot-inspection.n-card {
-  width: min(700px, calc(100vw - 32px));
-  max-height: calc(100dvh - 48px);
-  font-family: var(--design-font-ui);
-}
-.bot-inspection > .n-card__content {
-  min-height: 0;
-  overflow-y: auto;
-}
 .flow-facts {
   display: grid;
   grid-template-columns: minmax(90px, 1fr) minmax(0, 2fr);
@@ -65,5 +57,16 @@
 @media (max-width: 600px) {
   .bot-fields {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 550px) {
+  .bot-setup .steps-navigation .n-steps {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--design-space-xs) var(--design-space-sm);
+  }
+  .bot-setup .steps-navigation .n-step-splitor {
+    display: none;
   }
 }
