@@ -7,7 +7,13 @@ import type { Account, Bot } from '../accounts';
 import BacktestRiskFields from '@/views/BacktestRiskFields.vue';
 import { riskIssues } from '@/views/creation/setup/riskSettings';
 import { applyStrategySources, strategySources } from './botRisk';
-import { defaults, revisions, strategies } from './review';
+import {
+  defaults,
+  revisions,
+  strategies,
+  installedVersion,
+  strategyLabel,
+} from './review';
 
 defineProps<{ accounts: Account[]; step: number }>();
 const draft = defineModel<Bot>({ required: true });
@@ -21,7 +27,7 @@ function changeAccount(index: number) {
 function chooseStrategy(name: string) {
   const previous = draft.value.strategy;
   draft.value.strategy = name;
-  draft.value.version = 2;
+  draft.value.version = installedVersion;
   draft.value.revision = revisions[name];
   applyStrategySources(draft.value.execution, name);
   if (previous !== name && previous !== revisions[name].split(' · ')[0])
@@ -66,7 +72,12 @@ function chooseStrategy(name: string) {
           "
           placeholder="Choose strategy"
           :input-props="{ 'aria-label': 'Strategy' }"
-          :options="options(strategies)"
+          :options="
+            strategies.map((value) => ({
+              value,
+              label: strategyLabel(value, installedVersion),
+            }))
+          "
           @update:value="chooseStrategy"
       /></label>
       <label
@@ -75,7 +86,6 @@ function chooseStrategy(name: string) {
           :input-props="{ 'aria-label': 'Timeframe' }"
           :options="timeframeOptions"
       /></label>
-      <p class="bot-wide bot-source">Revision · {{ draft.revision }}</p>
     </template>
     <template v-else-if="step === 1">
       <p v-if="!draft.parameters.length"

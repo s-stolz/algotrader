@@ -1,3 +1,4 @@
+import { sampleExecutions } from './bot-flow/executions';
 import { sampleRisk } from './bot-flow/botRisk';
 
 // Simulated trading accounts for the chart drawer prototype.
@@ -9,6 +10,7 @@ export type Exposure = {
   side: string;
   units: number;
   origin: string;
+  botExecution?: { bot: string; number: number };
   manager: string;
   pnl: number;
   price: number;
@@ -57,12 +59,7 @@ function sampleBot(name: string, symbol: string, crossover: boolean) {
     running: crossover,
     run: crossover ? 4 : 2,
     waiting: false,
-    history: crossover
-      ? [
-          'Execution 04 · EUR/USD buy filled · P-291',
-          'Execution 04 · Fast average crossed above slow · Equity used $10,000',
-        ]
-      : ['Execution 02 · Stopped by user'],
+    history: sampleExecutions(crossover),
   };
 }
 export type Bot = ReturnType<typeof sampleBot>;
@@ -103,6 +100,7 @@ export function sampleAccount(live: boolean) {
           pnl: 84,
           price: 1.0842,
           origin,
+          botExecution: { bot: primary.name, number: 4 },
           manager: primary.name,
         },
         {
@@ -137,6 +135,7 @@ export function sampleAccount(live: boolean) {
           units: 2000,
           pnl: 0,
           origin,
+          botExecution: { bot: primary.name, number: 4 },
           manager: primary.name,
         },
         {

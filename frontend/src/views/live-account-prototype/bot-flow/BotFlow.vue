@@ -10,6 +10,7 @@ import type { BacktestRun } from '@/types/backtesterContracts';
 import { useMarketsStore } from '@/stores/marketsStore';
 import { useCurrentMarketStore } from '@/stores/currentMarketStore';
 import { useCurrentTimeframeStore } from '@/stores/currentTimeframeStore';
+import { newExecution } from './executions';
 import { stop } from '../commands';
 import {
   draftIssue,
@@ -31,6 +32,7 @@ const route = useRoute();
 const markets = useMarketsStore();
 const market = useCurrentMarketStore(),
   chartTime = useCurrentTimeframeStore();
+const startRequested = ref(false);
 const screen = ref<Screen | null>(null),
   accountIndex = ref(0),
   step = ref(0);
@@ -49,10 +51,11 @@ const title = computed(
   () =>
     ({
       draft: 'Create Bot',
-      configuration: 'Saved configuration',
-      start: 'Confirm Start',
+      configuration: startRequested.value
+        ? 'Confirm Start'
+        : 'Bot configuration',
       stop: 'Stop Bot',
-      executions: 'Bot Executions',
+      executions: 'Execution history',
     })[screen.value ?? 'draft'],
 );
 const managed = computed(() =>
@@ -99,10 +102,11 @@ function fromChart() {
 function fromRun(run?: BacktestRun) {
   openDraft(runDraft(run));
 }
-function inspect(item: Bot, next: Screen) {
+function inspect(item: Bot, next: 'configuration' | 'start' | 'stop') {
   selected.value = item;
   accountIndex.value = props.index;
-  screen.value = next;
+  startRequested.value = next === 'start';
+  screen.value = next === 'start' ? 'configuration' : next;
   notice.value = '';
   entryCommands.value = [];
   cancelEntries.value = true;
@@ -114,7 +118,7 @@ function copyConfiguration() {
     ...structuredClone(toRaw(original)),
     name: original.name + ' copy',
     predecessor: original.name,
-    source: 'Copied from ' + original.name,
+    source: '',
     running: false,
     waiting: false,
     run: 0,
@@ -138,18 +142,15 @@ function startExecution() {
   if (block.value || bot.value.running) return;
   bot.value.running = true;
   bot.value.run++;
-  bot.value.history.unshift(
-    'Execution ' + bot.value.run + ' · Started · Waiting for a fresh signal',
-  );
-  screen.value = 'configuration';
-  notice.value =
-    'Execution ' + bot.value.run + ' started. Waiting for a fresh signal.';
+  bot.value.history.unshift(newExecution(bot.value.run));
+  screen.value = null;
 }
 function stopExecution() {
   if (!bot.value.running) return;
   entryCommands.value = cancelEntries.value
     ? entries.value.map((o) => o.id)
     : [];
+  startRequested.value = false;
   stop(account.value, bot.value, cancelEntries.value, props.outcome);
   screen.value = 'configuration';
   notice.value = 'Execution ' + bot.value.run + ' stopped.';
@@ -169,7 +170,11 @@ onMounted(() => {
     v-model:step="step"
     @update:show="screen = null"
   >
-    <p class="bot-source">{{ draft.source }}</p>
+    <p
+      v-if="draft.source && step === 0"
+      class="bot-source"
+      >{{ draft.source }}</p
+    >
     <BotDraftFields
       v-if="step < groups.length - 1"
       v-model="draft"
@@ -225,23 +230,27 @@ onMounted(() => {
     :title="title"
     @update:show="screen = null"
   >
-    <p class="bot-source"
+    <p
+      v-if="screen === 'stop'"
+      class="bot-source"
       >{{ account.identity }} · {{ bot.name }} · {{ bot.symbol }} ·
       {{ bot.running ? 'Running' : 'Stopped' }}</p
     >
     <main class="flow-body">
-      <p
-        v-if="notice"
-        role="status"
-        class="flow-feedback"
-        >{{ notice }}</p
-      >
-      <p
-        v-for="c in results"
-        :key="c.id"
-        role="status"
-        >Cancel {{ c.id }} · {{ c.status }}</p
-      >
+      <template v-if="screen === 'configuration'">
+        <p
+          v-if="notice"
+          role="status"
+          class="flow-feedback"
+          >{{ notice }}</p
+        >
+        <p
+          v-for="c in results"
+          :key="c.id"
+          role="status"
+          >Cancel {{ c.id }} · {{ c.status }}</p
+        >
+      </template>
       <ExecutionHistory
         v-if="screen === 'executions'"
         :bot="bot"
@@ -273,17 +282,10 @@ onMounted(() => {
         <p v-else>No pending entries for this execution.</p>
       </template>
       <template v-else>
-        <p
-          v-if="screen === 'start'"
-          class="flow-feedback"
-          >Start execution {{ bot.run + 1 }} on {{ account.identity }}. Only
-          fresh signals are eligible.</p
-        >
         <BotConfigurationSummary
           :account="account"
           :bot="bot"
         />
-        <p v-if="bot.predecessor">Copied from {{ bot.predecessor }}</p>
         <p
           v-if="!bot.running && block"
           class="flow-hint"
@@ -304,30 +306,33 @@ onMounted(() => {
           >
           <n-button @click="copyConfiguration">Copy configuration</n-button>
           <n-button
-            v-if="bot.run"
-            @click="screen = 'executions'"
+            v-if="bot.history.length"
+            @click="
+              startRequested = false;
+              screen = 'executions';
+            "
             >Execution history</n-button
           >
           <n-button
+            v-if="bot.running"
             type="primary"
-            :disabled="!bot.running && !!block"
             @click="
-              screen = bot.running ? 'stop' : 'start';
+              screen = 'stop';
               cancelEntries = true;
             "
-            >{{ bot.running ? 'Stop Bot' : 'Start Bot' }}</n-button
-          >
-        </template>
-        <template v-else
-          ><n-button @click="screen = 'configuration'"
-            >Back to configuration</n-button
+            >Stop Bot</n-button
           >
           <n-button
-            v-if="screen === 'start'"
+            v-else
             type="primary"
             :disabled="!!block"
             @click="startExecution"
             >Confirm Start</n-button
+          >
+        </template>
+        <template v-else>
+          <n-button @click="screen = 'configuration'"
+            >Back to configuration</n-button
           >
           <n-button
             v-if="screen === 'stop'"

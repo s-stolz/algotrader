@@ -81,14 +81,22 @@ export function submit(
           }
         }
       }
-      const originBot = account.bots.find((bot) =>
-        row.origin.startsWith(bot.name + ' · '),
-      );
-      if (originBot) {
-        originBot.history.unshift(
-          row.origin + ' · ' + command.action + ' confirmed · ' + row.id,
-        );
-      }
+    }
+    const owner = row.botExecution;
+    const execution = account.bots
+      .find((b) => b.name === owner?.bot)
+      ?.history.find((run) => run.number === owner?.number);
+    if (execution) {
+      execution.events.push({
+        at: Date.now(),
+        title: command.action + ' · ' + command.status,
+        detail:
+          units.toLocaleString('en-US') +
+          ' units · ' +
+          row.symbol +
+          ' · ' +
+          row.id,
+      });
     }
     // Updating through the account also publishes the final state of a command with no fill.
     account.commands = [...account.commands];
@@ -104,7 +112,30 @@ export function stop(
 ) {
   bot.running = false;
   bot.waiting = false;
-  bot.history.unshift('Execution ' + bot.run + ' · Stopped by user');
+  const current = bot.history.find((entry) => entry.number === bot.run);
+  if (current) {
+    const positions = account.positions.filter(
+      (row) => row.manager === bot.name,
+    ).length;
+    const entries = account.orders.filter(
+      (row) => row.manager === bot.name,
+    ).length;
+    current.stoppedAt = Date.now();
+    const exposure = positions
+      ? 'Positions left open: ' + positions + '.'
+      : 'No open positions.';
+    const pending = entries
+      ? (cancelEntries ? 'Requested cancellation of ' : 'Left active: ') +
+        entries +
+        ' pending ' +
+        (entries === 1 ? 'entry.' : 'entries.')
+      : 'No pending entries.';
+    current.events.push({
+      at: current.stoppedAt,
+      title: 'Stopped by user',
+      detail: exposure + ' ' + pending,
+    });
+  }
   for (const position of account.positions.filter(
     (row) => row.manager === bot.name,
   ))

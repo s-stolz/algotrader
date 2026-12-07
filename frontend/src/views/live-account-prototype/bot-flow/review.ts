@@ -6,6 +6,10 @@ import { hasUnsettledBotInstrumentCommand } from '../commands';
 import type { BacktestRun } from '@/types/backtesterContracts';
 
 export const strategies = ['SMA crossover', 'Opening Range Breakout'];
+export const installedVersion = 2;
+export function strategyLabel(name: string, version: number) {
+  return version ? name + ' · v' + version : name;
+}
 export const revisions: Record<string, string> = {
   'SMA crossover': 'sma_crossover · r2.13b6',
   'Opening Range Breakout': 'opening_range_breakout · r2.7c91',
@@ -28,7 +32,7 @@ export function chartDraft(symbol: string, timeframe: string): Bot {
     symbol,
     timeframe,
     strategy: strategies[0],
-    version: 2,
+    version: installedVersion,
     revision: revisions[strategies[0]],
     execution: sampleRisk(),
     source: 'Chart',
@@ -113,11 +117,10 @@ export function startReason(account: Account, bot: Bot) {
     return 'Netted Start requires a flat instrument with no pending orders.';
   return '';
 }
-export type Screen =
-  'draft' | 'configuration' | 'start' | 'stop' | 'executions';
+export type Screen = 'draft' | 'configuration' | 'stop' | 'executions';
 export const botFlowKey: InjectionKey<{
   fromChart: () => void;
-  inspect: (bot: Bot, screen: Screen) => void;
+  inspect: (bot: Bot, screen: 'configuration' | 'start' | 'stop') => void;
   fromRun: (run?: BacktestRun) => void;
 }> = Symbol('Bot flow');
 
@@ -127,8 +130,7 @@ export function configurationRows(account: Account, bot: Bot) {
     ['Trading Account', account.identity + ' · ' + account.mode],
     ['Instrument', bot.symbol || 'Choose a broker instrument'],
     ['Timeframe', bot.timeframe],
-    ['Strategy', bot.strategy],
-    ['Revision', bot.revision],
+    ['Strategy', strategyLabel(bot.strategy, bot.version)],
     ...bot.parameters.map((p) => [p.label, p.value]),
     ...riskRows(bot.execution),
   ];
