@@ -1,4 +1,4 @@
-import { effectiveProtection } from './strategySources';
+import { riskIssues } from './riskSettings';
 import type {
   BacktestSelectionsDraft,
   StrategyCatalogEntry,
@@ -48,36 +48,7 @@ export function setupIssues(
     issues.dates = 'End date must be after start date.';
   if (!Number.isFinite(draft.initial_capital) || draft.initial_capital <= 0)
     issues.capital = 'Initial capital must be greater than zero.';
-  const sizing = draft.execution.sizing;
-  if (sizing) {
-    if (!Number.isFinite(sizing.leverage) || sizing.leverage < 1)
-      issues.sizing = 'Leverage must be at least 1.';
-    if (
-      sizing.mode !== 'strategy' &&
-      (sizing.value === null ||
-        !Number.isFinite(sizing.value) ||
-        sizing.value <= 0)
-    )
-      issues.sizing = 'Enter a positive sizing amount.';
-    if (['risk', 'equity_risk'].includes(sizing.mode)) {
-      const stopMode =
-        effectiveProtection(draft.execution, 'stop_loss', strategy)?.mode ??
-        'strategy';
-      if (stopMode === 'none')
-        issues.stop_loss =
-          'Risk sizing requires an initial stop. ' +
-          'Set a stop-loss distance or configure the strategy stop.';
-    }
-  }
-  for (const key of ['stop_loss', 'take_profit'] as const) {
-    const exit = draft.execution[key];
-    if (
-      exit &&
-      !['none', 'strategy'].includes(exit.mode) &&
-      (exit.value === null || !Number.isFinite(exit.value) || exit.value <= 0)
-    )
-      issues[key] = 'Enter a positive protective distance.';
-  }
+  Object.assign(issues, riskIssues(draft.execution, strategy));
   const entryIssue = dailyEntryLimitIssue(draft.execution.max_entries_per_day);
   if (entryIssue) issues.entryLimit = entryIssue;
   Object.assign(issues, scheduleDraftIssues(selections.dailySchedule));

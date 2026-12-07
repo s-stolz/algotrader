@@ -4,24 +4,27 @@ import type {
   SetupSource,
   StrategyCatalogEntry,
 } from '@/types/backtest/requests';
+export type RiskSettings = Pick<BacktestExecutionPayload, SetupSource>;
+export type StrategySources = Pick<StrategyCatalogEntry, 'provides'>;
+
 export function supportsStrategySource(
-  strategy: StrategyCatalogEntry | undefined,
+  strategy: StrategySources | undefined,
   source: SetupSource,
 ) {
   return strategy?.provides?.includes(source) ?? true;
 }
 
 export function usesStrategySource(
-  execution: BacktestExecutionPayload,
+  execution: RiskSettings,
   source: SetupSource,
 ) {
   return (execution[source]?.mode ?? 'strategy') === 'strategy';
 }
 
 export function effectiveProtection(
-  execution: BacktestExecutionPayload,
+  execution: RiskSettings,
   source: 'stop_loss' | 'take_profit',
-  strategy: StrategyCatalogEntry | undefined,
+  strategy: StrategySources | undefined,
 ): ProtectionSetting | undefined {
   if (
     usesStrategySource(execution, source) &&
@@ -32,8 +35,8 @@ export function effectiveProtection(
 }
 
 export function reconcileStrategySizing(
-  execution: BacktestExecutionPayload,
-  strategy: StrategyCatalogEntry,
+  execution: RiskSettings,
+  strategy: StrategySources,
 ) {
   if (
     usesStrategySource(execution, 'sizing') &&

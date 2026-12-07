@@ -1,4 +1,4 @@
-<script setup lang="ts">
+<script setup lang="ts" generic="T extends RiskSettings">
 import { computed } from 'vue';
 import { NInputNumber } from 'naive-ui';
 import BacktestFieldHelp from './BacktestFieldHelp.vue';
@@ -6,15 +6,14 @@ import BaseSelect from '@/components/Common/BaseSelect.vue';
 import {
   effectiveProtection,
   supportsStrategySource,
+  type RiskSettings,
+  type StrategySources,
 } from './creation/setup/strategySources';
-import type {
-  BacktestExecutionPayload,
-  StrategyCatalogEntry,
-  SetupSource,
-} from '@/types/backtest/requests';
+import type { SetupSource } from '@/types/backtest/requests';
+import { sizingModes, protectionModes } from './creation/setup/riskSettings';
 const props = withDefaults(
   defineProps<{
-    strategy?: StrategyCatalogEntry;
+    strategy?: StrategySources;
     errors?: Record<string, string>;
   }>(),
   {
@@ -22,7 +21,7 @@ const props = withDefaults(
   },
 );
 const emit = defineEmits<{ change: [field: string] }>();
-const execution = defineModel<BacktestExecutionPayload>({ required: true });
+const execution = defineModel<T>({ required: true });
 const sizing = computed(
   () =>
     execution.value.sizing ?? {
@@ -31,23 +30,8 @@ const sizing = computed(
       leverage: 1,
     },
 );
-const modes = [
-  { label: 'Strategy-provided', value: 'strategy' },
-  { label: 'Fixed quantity', value: 'units' },
-  { label: 'Fixed exposure', value: 'exposure' },
-  { label: 'Exposure (% of equity)', value: 'equity_exposure' },
-  { label: 'Risk per entry', value: 'risk' },
-  { label: 'Risk per entry (% of equity)', value: 'equity_risk' },
-];
-const protectionModes = [
-  { label: 'Strategy-provided', value: 'strategy' },
-  { label: 'None', value: 'none' },
-  { label: 'Percent of entry', value: 'percent' },
-  { label: 'Price distance', value: 'distance' },
-  { label: 'Tick distance', value: 'ticks' },
-];
 function sourceOptions(source: SetupSource) {
-  const options = source === 'sizing' ? modes : protectionModes;
+  const options = source === 'sizing' ? sizingModes : protectionModes;
   return supportsStrategySource(props.strategy, source)
     ? options
     : options.filter((option) => option.value !== 'strategy');
