@@ -4,6 +4,9 @@ import BaseSelect from '@/components/Common/BaseSelect.vue';
 import BaseTimePicker from '@/components/Common/BaseTimePicker.vue';
 import { timeframeOptions } from '@/views/creation/creationOptions';
 import type { Account, Bot } from '../accounts';
+import BacktestRiskFields from '@/views/BacktestRiskFields.vue';
+import { riskIssues } from '@/views/creation/setup/riskSettings';
+import { applyStrategySources, strategySources } from './botRisk';
 import { defaults, revisions, strategies } from './review';
 
 defineProps<{ accounts: Account[]; step: number }>();
@@ -20,6 +23,7 @@ function chooseStrategy(name: string) {
   draft.value.strategy = name;
   draft.value.version = 2;
   draft.value.revision = revisions[name];
+  applyStrategySources(draft.value.execution, name);
   if (previous !== name && previous !== revisions[name].split(' · ')[0])
     draft.value.parameters = defaults(name);
 }
@@ -54,8 +58,6 @@ function chooseStrategy(name: string) {
           :input-props="{ 'aria-label': 'Broker instrument' }"
           :options="options(accounts[accountIndex].instruments)"
       /></label>
-    </template>
-    <template v-else-if="step === 1">
       <label
         >Installed strategy<BaseSelect
           :value="
@@ -73,6 +75,11 @@ function chooseStrategy(name: string) {
           :options="timeframeOptions"
       /></label>
       <p class="bot-wide bot-source">Revision · {{ draft.revision }}</p>
+    </template>
+    <template v-else-if="step === 1">
+      <p v-if="!draft.parameters.length"
+        >This strategy has no configurable parameters.</p
+      >
       <label
         v-for="p in draft.parameters"
         :key="p.label"
@@ -108,17 +115,12 @@ function chooseStrategy(name: string) {
         </template>
       </label>
     </template>
-    <template v-else>
-      <label class="bot-wide"
-        >Sizing<n-input
-          v-model:value="draft.sizing"
-          :input-props="{ 'aria-label': 'Sizing' }"
-      /></label>
-      <label class="bot-wide"
-        >Protections<n-input
-          v-model:value="draft.protection"
-          :input-props="{ 'aria-label': 'Protections' }"
-      /></label>
-    </template>
+    <BacktestRiskFields
+      v-else
+      class="bot-wide"
+      v-model="draft.execution"
+      :strategy="strategySources(draft.strategy)"
+      :errors="riskIssues(draft.execution, strategySources(draft.strategy))"
+    />
   </div>
 </template>

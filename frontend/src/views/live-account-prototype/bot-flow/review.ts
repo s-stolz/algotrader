@@ -1,3 +1,5 @@
+import { riskIssues } from '@/views/creation/setup/riskSettings';
+import { riskFromRun, riskRows, sampleRisk, strategySources } from './botRisk';
 import type { InjectionKey } from 'vue';
 import type { Account, Bot, BotParameter } from '../accounts';
 import { hasUnsettledBotInstrumentCommand } from '../commands';
@@ -28,10 +30,9 @@ export function chartDraft(symbol: string, timeframe: string): Bot {
     strategy: strategies[0],
     version: 2,
     revision: revisions[strategies[0]],
-    protection: 'Stop loss 0.5% · Take profit 1.0%',
+    execution: sampleRisk(),
     source: 'Chart',
     predecessor: '',
-    sizing: '1% of whole-account equity',
     parameters: defaults(strategies[0]),
     running: false,
     waiting: false,
@@ -53,9 +54,6 @@ export function runDraft(run?: BacktestRun): Bot {
       ],
     };
   const { strategy, execution, timeframe, symbols: instruments } = run.request;
-  const sized = execution.sizing;
-  const setting = (s?: { mode: string; value: number | null }) =>
-    s ? [s.mode, s.value].filter((v) => v != null).join(' ') : 'Unspecified';
   return {
     ...draft,
     name: 'Bot from Run ' + (run.run_ordinal + 1),
@@ -85,14 +83,7 @@ export function runDraft(run?: BacktestRun): Bot {
             : 'text',
       value: typeof v === 'string' ? v : JSON.stringify(v),
     })),
-    sizing: sized
-      ? setting(sized) + ' · leverage ' + sized.leverage
-      : 'Strategy sizing',
-    protection:
-      'Stop loss ' +
-      setting(execution.stop_loss) +
-      ' · Take profit ' +
-      setting(execution.take_profit),
+    execution: riskFromRun(execution),
   };
 }
 export function startReason(account: Account, bot: Bot) {
@@ -139,8 +130,7 @@ export function configurationRows(account: Account, bot: Bot) {
     ['Strategy', bot.strategy],
     ['Revision', bot.revision],
     ...bot.parameters.map((p) => [p.label, p.value]),
-    ['Sizing', bot.sizing],
-    ['Protections', bot.protection],
+    ...riskRows(bot.execution),
   ];
 }
 
@@ -151,11 +141,11 @@ export function draftIssue(draft: Bot, account: Account) {
     return 'Choose a distinct name for this sample Bot.';
   if (draft.revision !== revisions[draft.strategy])
     return 'Select and review an installed strategy revision.';
-  if (
-    draft.parameters.some((p) => !p.value.trim()) ||
-    !draft.sizing.trim() ||
-    !draft.protection.trim()
-  )
-    return 'Complete the strategy and execution settings.';
-  return '';
+  if (draft.parameters.some((p) => !p.value.trim()))
+    return 'Complete the strategy parameters.';
+  return (
+    Object.values(
+      riskIssues(draft.execution, strategySources(draft.strategy)),
+    )[0] ?? ''
+  );
 }

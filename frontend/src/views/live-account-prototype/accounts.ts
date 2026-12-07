@@ -1,3 +1,5 @@
+import { sampleRisk } from './bot-flow/botRisk';
+
 // Simulated trading accounts for the chart drawer prototype.
 export type ConnectionState =
   'Ready' | 'Disconnected' | 'Monitoring only' | 'Checking ownership';
@@ -47,11 +49,10 @@ function sampleBot(name: string, symbol: string, crossover: boolean) {
     revision: crossover
       ? 'sma_crossover · r2.13b6'
       : 'opening_range_breakout · r2.7c91',
-    protection: 'Stop loss 0.5% · Take profit 1.0%',
+    execution: sampleRisk(),
     source: 'Chart',
     predecessor: '',
     timeframe: 'M15',
-    sizing: '1% of account equity',
     parameters: sampleParameters(crossover),
     running: crossover,
     run: crossover ? 4 : 2,

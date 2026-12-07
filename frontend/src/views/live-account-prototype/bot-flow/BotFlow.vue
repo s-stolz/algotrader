@@ -45,7 +45,7 @@ const bot = computed(() =>
 );
 const isDraft = computed(() => screen.value === 'draft');
 const block = computed(() => startReason(account.value, bot.value));
-const groups = ['Account', 'Strategy', 'Execution'];
+const groups = ['Setup', 'Parameters', 'Execution'];
 const title = computed(
   () =>
     ({
