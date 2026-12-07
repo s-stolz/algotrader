@@ -10,6 +10,8 @@ import type { BacktestRun } from '@/types/backtesterContracts';
 import { useMarketsStore } from '@/stores/marketsStore';
 import { useCurrentMarketStore } from '@/stores/currentMarketStore';
 import { useCurrentTimeframeStore } from '@/stores/currentTimeframeStore';
+import { fetchStrategyCatalog } from '@/api/backtesterClient';
+import { catalog } from './strategyCatalog';
 import { newExecution } from './executions';
 import { stop } from '../commands';
 import {
@@ -68,7 +70,9 @@ const results = computed(() =>
   account.value.commands.filter((c) => entryCommands.value.includes(c.id)),
 );
 const validation = computed(() => draftIssue(draft.value, account.value));
+let openRequest = 0;
 function openDraft(value: Bot) {
+  openRequest++;
   accountIndex.value = props.index;
   draft.value = value;
   step.value = 0;
@@ -98,10 +102,40 @@ function fromChart() {
   }
   openDraft(draft);
 }
-function fromRun(run?: BacktestRun) {
-  openDraft(runDraft(run));
+async function fromRun(run?: BacktestRun, backtestName?: string) {
+  if (!run) return openDraft(runDraft());
+  const request = ++openRequest;
+  const index = props.index;
+  const [installed] = await Promise.all([
+    fetchStrategyCatalog().catch(() => null),
+    markets.all.length ? Promise.resolve() : markets.fetch(),
+  ]);
+  if (request !== openRequest || props.index !== index) return;
+  if (installed) catalog.value = installed;
+  const draft = runDraft(run, backtestName);
+  const account = props.accounts[index];
+  const [symbol] = run.request.symbols;
+  const market = markets.all.find((m) =>
+    run.request.instrument
+      ? m.symbol_id === run.request.instrument.symbol_id
+      : m.symbol === symbol && m.exchange === run.request.exchange,
+  );
+  if (
+    run.request.symbols.length === 1 &&
+    market?.source_type === 'broker' &&
+    market.broker_environment === account.environment
+  ) {
+    draft.symbol =
+      account.instruments.find(
+        (s) => s.replace('/', '') === market.symbol.replace('/', ''),
+      ) ?? market.symbol;
+    if (!account.instruments.includes(draft.symbol))
+      account.instruments.push(draft.symbol);
+  }
+  openDraft(draft);
 }
 function inspect(item: Bot, next: 'configuration' | 'start' | 'stop') {
+  openRequest++;
   selected.value = item;
   accountIndex.value = props.index;
   startRequested.value = next === 'start';
@@ -135,7 +169,7 @@ function createBot() {
   item.name = item.name.trim();
   account.value.bots.push(item);
   screen.value = null;
-  if (accountIndex.value === props.index) emit('saved', accountIndex.value);
+  emit('saved', accountIndex.value);
 }
 function startExecution() {
   if (block.value || bot.value.running) return;

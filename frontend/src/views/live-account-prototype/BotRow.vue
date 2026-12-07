@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject } from 'vue';
 import { NButton } from 'naive-ui';
+import { registration } from './bot-flow/strategyCatalog';
 import StatusTag from './StatusTag.vue';
 import type { Account, Bot } from './accounts';
 import { botFlowKey, startReason } from './bot-flow/review';
@@ -14,7 +15,9 @@ const blocked = computed(() =>
   <tr>
     <td class="bot-name"
       ><b>{{ bot.name }}</b
-      ><small>{{ bot.strategy }}</small></td
+      ><small>{{
+        registration(bot.strategy)?.display_name ?? bot.strategy
+      }}</small></td
     >
     <td class="bot-instrument">{{ bot.symbol }}</td
     ><td class="bot-timeframe">{{ bot.timeframe }}</td>

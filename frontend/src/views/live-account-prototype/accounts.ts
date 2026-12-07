@@ -1,3 +1,4 @@
+import type { TradingRules } from './bot-flow/tradingRules';
 import { sampleExecutions } from './bot-flow/executions';
 import { sampleRisk } from './bot-flow/botRisk';
 
@@ -23,6 +24,7 @@ export type Command = {
 };
 
 export type BotParameter = {
+  key?: string;
   label: string;
   value: string;
   kind: 'text' | 'number' | 'time' | 'boolean';
@@ -51,6 +53,7 @@ function sampleBot(name: string, symbol: string, crossover: boolean) {
       ? 'sma_crossover · r2.13b6'
       : 'opening_range_breakout · r2.7c91',
     execution: sampleRisk(),
+    tradingRules: null as TradingRules | null,
     source: 'Chart',
     predecessor: '',
     timeframe: 'M15',

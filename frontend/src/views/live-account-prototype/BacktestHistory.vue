@@ -104,7 +104,12 @@ function choose(id: string) {
     <n-button
       size="small"
       v-if="selectedSource"
-      @click="flow.fromRun(selectedSource)"
+      @click="
+        flow.fromRun(
+          selectedSource,
+          groups.find((g) => g.backtest_id === group)?.name ?? undefined,
+        )
+      "
       >Create Bot from Run</n-button
     >
     <n-button

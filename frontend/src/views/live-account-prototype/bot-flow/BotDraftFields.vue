@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RunTradingRules from './RunTradingRules.vue';
 import { NInput, NInputNumber, NCheckbox } from 'naive-ui';
 import BaseSelect from '@/components/Common/BaseSelect.vue';
 import BaseTimePicker from '@/components/Common/BaseTimePicker.vue';
@@ -7,13 +8,14 @@ import type { Account, Bot } from '../accounts';
 import BacktestRiskFields from '@/views/BacktestRiskFields.vue';
 import { riskIssues } from '@/views/creation/setup/riskSettings';
 import { applyStrategySources, strategySources } from './botRisk';
+import { defaults, installedVersion, strategyLabel } from './review';
 import {
-  defaults,
-  revisions,
-  strategies,
-  installedVersion,
-  strategyLabel,
-} from './review';
+  catalog,
+  demoStrategies,
+  installedRevision,
+  parametersFromRun,
+  registration,
+} from './strategyCatalog';
 
 defineProps<{ accounts: Account[]; step: number }>();
 const draft = defineModel<Bot>({ required: true });
@@ -26,12 +28,25 @@ function changeAccount(index: number) {
 }
 function chooseStrategy(name: string) {
   const previous = draft.value.strategy;
+  const previousRevision = draft.value.revision;
+  const entry = registration(name);
   draft.value.strategy = name;
-  draft.value.version = installedVersion;
-  draft.value.revision = revisions[name];
+  draft.value.version = entry?.strategy_version ?? installedVersion;
+  draft.value.revision = installedRevision(name)!;
   applyStrategySources(draft.value.execution, name);
-  if (previous !== name && previous !== revisions[name].split(' · ')[0])
-    draft.value.parameters = defaults(name);
+  if (
+    previousRevision !== draft.value.revision ||
+    (previous !== name && (!entry || registration(previous) !== entry))
+  ) {
+    draft.value.parameters = entry
+      ? parametersFromRun(
+          Object.fromEntries(
+            entry.parameters.map((p) => [p.name, p.default ?? '']),
+          ),
+          entry,
+        )
+      : defaults(name);
+  }
 }
 </script>
 <template>
@@ -68,18 +83,31 @@ function chooseStrategy(name: string) {
         >Strategy<BaseSelect
           aria-label="Strategy"
           :value="
-            revisions[draft.strategy] === draft.revision ? draft.strategy : null
+            installedRevision(draft.strategy) === draft.revision
+              ? (registration(draft.strategy)?.strategy_id ?? draft.strategy)
+              : null
           "
           placeholder="Choose strategy"
           :input-props="{ 'aria-label': 'Strategy' }"
           :options="
-            strategies.map((value) => ({
+            catalog?.map((entry) => ({
+              value: entry.strategy_id,
+              label: strategyLabel(entry.strategy_id, entry.strategy_version),
+            })) ??
+            demoStrategies.map((value) => ({
               value,
               label: strategyLabel(value, installedVersion),
             }))
           "
           @update:value="chooseStrategy"
       /></label>
+      <p
+        v-if="installedRevision(draft.strategy) !== draft.revision"
+        class="flow-hint bot-wide"
+      >
+        {{ strategyLabel(draft.strategy, draft.version) }} is unavailable.
+        Choose an installed strategy.
+      </p>
       <label
         >Timeframe<BaseSelect
           v-model:value="draft.timeframe"
@@ -93,7 +121,7 @@ function chooseStrategy(name: string) {
       >
       <label
         v-for="p in draft.parameters"
-        :key="p.label"
+        :key="p.key ?? p.label"
       >
         <template v-if="p.kind === 'boolean'"
           ><n-checkbox
@@ -126,12 +154,17 @@ function chooseStrategy(name: string) {
         </template>
       </label>
     </template>
-    <BacktestRiskFields
-      v-else
-      class="bot-wide"
-      v-model="draft.execution"
-      :strategy="strategySources(draft.strategy)"
-      :errors="riskIssues(draft.execution, strategySources(draft.strategy))"
-    />
+    <template v-else>
+      <BacktestRiskFields
+        class="bot-wide"
+        v-model="draft.execution"
+        :strategy="strategySources(draft.strategy)"
+        :errors="riskIssues(draft.execution, strategySources(draft.strategy))"
+      />
+      <RunTradingRules
+        v-if="draft.tradingRules"
+        v-model="draft.tradingRules"
+      />
+    </template>
   </div>
 </template>

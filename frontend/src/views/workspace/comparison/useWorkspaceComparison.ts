@@ -1,4 +1,5 @@
-import { computed, h, ref, watch } from 'vue';
+import { botFlowKey } from '@/views/live-account-prototype/bot-flow/review';
+import { computed, h, inject, ref, watch } from 'vue';
 import { decodeProfitFactor } from '@/types/backtest/results';
 import type { DataTableColumns, PaginationProps } from 'naive-ui';
 import BaseCheckbox from '@/components/Common/BaseCheckbox.vue';
@@ -125,7 +126,11 @@ export function useWorkspaceComparison(workspace: BacktestWorkspace) {
     ...createOptionalColumns(currentRows),
     ...createResultColumns(workspace.inspection.tradeResults),
   ]);
-  const analysisRunActions = createComparisonRunActions(workspace);
+  const botFlow = inject(botFlowKey, null);
+  const analysisRunActions = createComparisonRunActions(
+    workspace,
+    botFlow?.fromRun,
+  );
   const columnGroups = computed(() =>
     ['Run settings', 'Performance', 'Long / short'].map((title) => {
       const columns = optionalColumns.value.filter(
@@ -149,6 +154,7 @@ export function useWorkspaceComparison(workspace: BacktestWorkspace) {
       ? 4
       : 3;
     return (
+      (botFlow ? 90 : 0) +
       count * Number.parseInt(designTokens.control.small) +
       (count - 1) * Number.parseInt(designTokens.space.xs) +
       2 * Number.parseInt(designTokens.space.md)

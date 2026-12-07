@@ -11,7 +11,10 @@ import {
   executionLogUnavailableReason,
 } from '../workspaceExecution';
 import type { BacktestWorkspace } from '../useBacktestWorkspace';
-export function createComparisonRunActions(workspace: BacktestWorkspace) {
+export function createComparisonRunActions(
+  workspace: BacktestWorkspace,
+  createBot?: (run: BacktestRun, backtestName?: string) => void,
+) {
   const {
     openExecutionLog,
     openingChartRunId,
@@ -65,6 +68,23 @@ export function createComparisonRunActions(workspace: BacktestWorkspace) {
 
   function analysisRunActions(run: BacktestRun) {
     return h('div', { class: 'row-actions' }, [
+      createBot &&
+        h(
+          NButton,
+          {
+            size: 'small',
+            'aria-label': 'Create Bot from ' + comparisonRunLabel(run),
+            onKeydown: (event: KeyboardEvent) => event.stopPropagation(),
+            onClick: (event: MouseEvent) => {
+              event.stopPropagation();
+              const backtest = workspace.history.backtests.value?.find(
+                (item) => item.backtest_id === run.backtest_id,
+              );
+              createBot(run, backtest?.name ?? undefined);
+            },
+          },
+          () => 'Create Bot',
+        ),
       h(
         NButton,
         {

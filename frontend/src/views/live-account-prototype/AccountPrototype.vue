@@ -31,7 +31,7 @@ const flow = ref<InstanceType<typeof BotFlow> | null>(null);
 provide(botFlowKey, {
   fromChart: () => flow.value?.fromChart(),
   inspect: (bot, screen) => flow.value?.inspect(bot, screen),
-  fromRun: (run) => flow.value?.fromRun(run),
+  fromRun: (run, name) => flow.value?.fromRun(run, name),
 });
 const route = useRoute();
 const log = useExecutionLogStore();

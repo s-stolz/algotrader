@@ -1,3 +1,4 @@
+import { rulesFromRun, rulesIssue, rulesRows } from './tradingRules';
 import { riskIssues } from '@/views/creation/setup/riskSettings';
 import { riskFromRun, riskRows, sampleRisk, strategySources } from './botRisk';
 import type { InjectionKey } from 'vue';
@@ -5,15 +6,20 @@ import type { Account, Bot, BotParameter } from '../accounts';
 import { hasUnsettledBotInstrumentCommand } from '../commands';
 import type { BacktestRun } from '@/types/backtesterContracts';
 
-export const strategies = ['SMA crossover', 'Opening Range Breakout'];
+import {
+  demoStrategies as strategies,
+  demoRevisions as revisions,
+  registration,
+  installedRevision,
+  revisionFor,
+  parametersFromRun,
+} from './strategyCatalog';
+
 export const installedVersion = 2;
 export function strategyLabel(name: string, version: number) {
-  return version ? name + ' · v' + version : name;
+  const label = registration(name)?.display_name ?? name;
+  return version ? label + ' · v' + version : label;
 }
-export const revisions: Record<string, string> = {
-  'SMA crossover': 'sma_crossover · r2.13b6',
-  'Opening Range Breakout': 'opening_range_breakout · r2.7c91',
-};
 export function defaults(strategy: string): BotParameter[] {
   return strategy === strategies[0]
     ? [
@@ -35,6 +41,7 @@ export function chartDraft(symbol: string, timeframe: string): Bot {
     version: installedVersion,
     revision: revisions[strategies[0]],
     execution: sampleRisk(),
+    tradingRules: null,
     source: 'Chart',
     predecessor: '',
     parameters: defaults(strategies[0]),
@@ -44,7 +51,7 @@ export function chartDraft(symbol: string, timeframe: string): Bot {
     history: [],
   };
 }
-export function runDraft(run?: BacktestRun): Bot {
+export function runDraft(run?: BacktestRun, backtestName?: string): Bot {
   const draft = chartDraft('', 'M15');
   if (!run)
     return {
@@ -57,41 +64,30 @@ export function runDraft(run?: BacktestRun): Bot {
         { label: 'Slow SMA', value: '34', kind: 'number' },
       ],
     };
-  const { strategy, execution, timeframe, symbols: instruments } = run.request;
+  const { strategy, execution, timeframe, symbols } = run.request;
+  const entry = registration(strategy.strategy_id);
+  const version = strategy.strategy_version ?? 0;
+  const exact = entry?.strategy_version === version ? entry : undefined;
+  const label = 'Run #' + (run.run_ordinal + 1);
   return {
     ...draft,
-    name: 'Bot from Run ' + (run.run_ordinal + 1),
-    symbol: '',
+    name:
+      (backtestName || entry?.display_name || strategy.strategy_id) +
+      ' · ' +
+      label,
     timeframe,
     strategy: strategy.strategy_id,
-    version: strategy.strategy_version ?? 0,
-    revision: 'Select an installed revision',
+    version,
+    revision: revisionFor(strategy.strategy_id, version),
     source:
-      'Run ' +
-      (run.run_ordinal + 1) +
-      ' · ' +
-      run.run_id +
-      ' · ' +
-      instruments.join(', ') +
-      ' · ' +
-      strategy.strategy_id +
-      ' v' +
-      (strategy.strategy_version ?? '?'),
-    parameters: Object.entries(strategy.parameters).map(([label, v]) => ({
-      label,
-      kind:
-        typeof v === 'number'
-          ? 'number'
-          : typeof v === 'boolean'
-            ? 'boolean'
-            : 'text',
-      value: typeof v === 'string' ? v : JSON.stringify(v),
-    })),
+      (backtestName || 'Backtest') + ' · ' + label + ' · ' + symbols.join(', '),
+    parameters: parametersFromRun(strategy.parameters, exact),
     execution: riskFromRun(execution),
+    tradingRules: rulesFromRun(execution),
   };
 }
 export function startReason(account: Account, bot: Bot) {
-  if (bot.revision !== revisions[bot.strategy])
+  if (bot.revision !== installedRevision(bot.strategy))
     return 'Revision unavailable. Copy the configuration to choose the current revision.';
   if (account.connection === 'Disconnected')
     return 'Trading Account disconnected. Waiting for reconnection.';
@@ -121,7 +117,7 @@ export type Screen = 'draft' | 'configuration' | 'stop';
 export const botFlowKey: InjectionKey<{
   fromChart: () => void;
   inspect: (bot: Bot, screen: 'configuration' | 'start' | 'stop') => void;
-  fromRun: (run?: BacktestRun) => void;
+  fromRun: (run?: BacktestRun, backtestName?: string) => void;
 }> = Symbol('Bot flow');
 
 export function configurationRows(account: Account, bot: Bot) {
@@ -133,6 +129,7 @@ export function configurationRows(account: Account, bot: Bot) {
     ['Strategy', strategyLabel(bot.strategy, bot.version)],
     ...bot.parameters.map((p) => [p.label, p.value]),
     ...riskRows(bot.execution),
+    ...(bot.tradingRules ? rulesRows(bot.tradingRules) : []),
   ];
 }
 
@@ -141,13 +138,15 @@ export function draftIssue(draft: Bot, account: Account) {
     return 'Choose a name, broker instrument and timeframe.';
   if (account.bots.some((b) => b.name === draft.name.trim()))
     return 'Choose a distinct name for this sample Bot.';
-  if (draft.revision !== revisions[draft.strategy])
+  if (draft.revision !== installedRevision(draft.strategy))
     return 'Select and review an installed strategy revision.';
   if (draft.parameters.some((p) => !p.value.trim()))
     return 'Complete the strategy parameters.';
   return (
+    (draft.tradingRules && rulesIssue(draft.tradingRules)) ??
     Object.values(
       riskIssues(draft.execution, strategySources(draft.strategy)),
-    )[0] ?? ''
+    )[0] ??
+    ''
   );
 }

@@ -1,3 +1,4 @@
+import { registration } from './strategyCatalog';
 import type {
   RiskSettings,
   StrategySources,
@@ -25,16 +26,20 @@ export function riskFromRun(execution: RiskSettings): Required<RiskSettings> {
       ...(execution.sizing ?? { mode: 'strategy', value: null, leverage: 1 }),
     },
     stop_loss: {
-      ...(execution.stop_loss ?? { mode: 'strategy', value: null }),
+      mode: execution.stop_loss?.mode ?? 'strategy',
+      value: execution.stop_loss?.value ?? null,
     },
     take_profit: {
-      ...(execution.take_profit ?? { mode: 'strategy', value: null }),
+      mode: execution.take_profit?.mode ?? 'strategy',
+      value: execution.take_profit?.value ?? null,
     },
   };
 }
 
 // Capabilities declared by the two strategy registrations represented in the preview.
 export function strategySources(strategy: string): StrategySources {
+  const entry = registration(strategy);
+  if (entry) return entry;
   return {
     provides: ['Opening Range Breakout', 'opening_range_breakout'].includes(
       strategy,
