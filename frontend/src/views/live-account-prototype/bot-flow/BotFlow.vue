@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, toRaw, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
-import { NButton } from 'naive-ui';
+import { computed, onMounted, ref, toRaw } from 'vue';
+import { useRoute } from 'vue-router';
+import { NButton, NModal, NCheckbox } from 'naive-ui';
+import BaseStepModal from '@/components/Common/BaseStepModal.vue';
+import { designCssProperties } from '@/design/cssProperties';
+import BotDraftFields from './BotDraftFields.vue';
 import type { Account, Bot } from '../accounts';
 import type { BacktestRun } from '@/types/backtesterContracts';
 import { useCurrentMarketStore } from '@/stores/currentMarketStore';
@@ -12,9 +15,6 @@ import {
   configurationRows,
   chartDraft,
   runDraft,
-  revisions,
-  defaults,
-  strategies,
   symbols,
   startReason,
   type Screen,
@@ -28,15 +28,7 @@ const props = defineProps<{
   outcome: string;
 }>();
 const emit = defineEmits<{ saved: [index: number] }>();
-const router = useRouter(),
-  route = useRoute();
-const layouts = ['sheet', 'steps', 'side'];
-const names = ['Review sheet', 'Guided setup', 'Chart inspector'];
-const layout = computed(() =>
-  layouts.includes(String(route.query.variant))
-    ? String(route.query.variant)
-    : 'sheet',
-);
+const route = useRoute();
 const market = useCurrentMarketStore(),
   chartTime = useCurrentTimeframeStore();
 const screen = ref<Screen | null>(null),
@@ -52,7 +44,7 @@ const bot = computed(() =>
 );
 const isDraft = computed(() => screen.value === 'draft');
 const block = computed(() => startReason(account.value, bot.value));
-const groups = ['Trading Account', 'Strategy', 'Execution settings'];
+const groups = ['Account', 'Strategy', 'Execution'];
 const title = computed(
   () =>
     ({
@@ -74,9 +66,6 @@ const results = computed(() =>
   account.value.commands.filter((c) => entryCommands.value.includes(c.id)),
 );
 const validation = computed(() => draftIssue(draft.value, account.value));
-function groupVisible(i: number) {
-  return layout.value !== 'steps' || step.value === i;
-}
 function openDraft(value: Bot) {
   accountIndex.value = props.index;
   draft.value = value;
@@ -110,19 +99,6 @@ function inspect(item: Bot, next: Screen) {
   cancelEntries.value = true;
 }
 defineExpose({ fromChart, fromRun, inspect });
-function changeAccount(event: Event) {
-  accountIndex.value = Number((event.target as HTMLSelectElement).value);
-  draft.value.symbol = '';
-}
-function chooseStrategy(event: Event) {
-  const name = (event.target as HTMLSelectElement).value;
-  const previous = draft.value.strategy;
-  draft.value.strategy = name;
-  draft.value.version = 2;
-  draft.value.revision = revisions[name];
-  if (previous !== name && previous !== revisions[name].split(' · ')[0])
-    draft.value.parameters = defaults(name);
-}
 function successor() {
   const original = bot.value;
   draft.value = {
@@ -170,265 +146,144 @@ function stopExecution() {
   screen.value = 'configuration';
   notice.value = 'Execution ' + bot.value.run + ' stopped.';
 }
-function switchLayout(delta: number) {
-  const index =
-    (layouts.indexOf(layout.value) + delta + layouts.length) % layouts.length;
-  void router.replace({ query: { ...route.query, variant: layouts[index] } });
-}
-function hotkey(e: KeyboardEvent) {
-  if (
-    e.defaultPrevented ||
-    (e.target as HTMLElement)?.closest(
-      'input,textarea,select,[contenteditable=true],[role=menubar]',
-    )
-  )
-    return;
-  if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-    e.preventDefault();
-    switchLayout(e.key === 'ArrowRight' ? 1 : -1);
-  }
-}
-const dialog = ref<HTMLDialogElement | null>(null);
-watch(
-  screen,
-  (value) => {
-    if (value && !dialog.value?.open) dialog.value?.showModal();
-    else if (!value) dialog.value?.close();
-  },
-  { flush: 'post' },
-);
 onMounted(() => {
-  window.addEventListener('keydown', hotkey);
   if (route.query.create === 'chart') fromChart();
   if (route.query.create === 'sample') fromRun();
 });
-onUnmounted(() => window.removeEventListener('keydown', hotkey));
 </script>
 <template>
-  <div
-    v-if="!screen"
-    class="flow-switch"
+  <BaseStepModal
+    v-if="isDraft"
+    class="bot-setup"
+    :show="true"
+    :title="title"
+    :steps="groups"
+    v-model:step="step"
+    @update:show="screen = null"
   >
-    <button
-      aria-label="Previous layout"
-      @click="switchLayout(-1)"
-      >‹</button
+    <p class="bot-source">{{ draft.source }}</p>
+    <BotDraftFields
+      v-model="draft"
+      v-model:account-index="accountIndex"
+      :accounts="accounts"
+      :step="step"
+    />
+    <p v-if="draft.predecessor"
+      >Saving creates a successor to {{ draft.predecessor }}. Its previous
+      executions stay with that Bot.</p
     >
-    <span>Prototype · {{ names[layouts.indexOf(layout)] }}</span>
-    <button
-      aria-label="Next layout"
-      @click="switchLayout(1)"
-      >›</button
+    <p
+      v-if="validation && step === 2"
+      class="flow-hint"
+      role="status"
+      >{{ validation }}</p
     >
-  </div>
-  <dialog
-    ref="dialog"
-    class="flow-dialog"
-    :class="'flow-' + layout"
-    aria-labelledby="flow-title"
-    @cancel="screen = null"
+    <template #footer
+      ><div class="flow-foot">
+        <n-button
+          v-if="step > 0"
+          @click="step--"
+          >Back</n-button
+        >
+        <n-button
+          v-if="step < 2"
+          type="primary"
+          @click="step++"
+          >Continue</n-button
+        >
+        <n-button
+          v-else
+          type="primary"
+          :disabled="!!validation"
+          @click="save"
+          >Save {{ draft.predecessor ? 'successor' : 'Bot' }}</n-button
+        >
+      </div></template
+    >
+  </BaseStepModal>
+  <n-modal
+    v-else-if="screen"
+    :show="true"
+    preset="card"
+    class="bot-inspection"
+    :style="designCssProperties"
+    :title="title"
+    :mask-closable="false"
+    @update:show="screen = null"
   >
-    <template v-if="screen">
-      <header class="flow-head"
-        ><div class="flow-kicker">{{
-          isDraft ? draft.source : account.identity
-        }}</div>
-        <div class="flow-line"
-          ><h2 id="flow-title">{{ title }}</h2
-          ><button
-            aria-label="Close review"
-            @click="screen = null"
-            >×</button
-          ></div
-        >
-        <p v-if="!isDraft"
-          >{{ bot.name }} · {{ bot.symbol }} ·
-          {{ bot.running ? 'Running' : 'Stopped' }}</p
-        >
-      </header>
-      <main class="flow-body">
+    <p class="bot-source"
+      >{{ account.identity }} · {{ bot.name }} · {{ bot.symbol }} ·
+      {{ bot.running ? 'Running' : 'Stopped' }}</p
+    >
+    <main class="flow-body">
+      <p
+        v-if="notice"
+        role="status"
+        class="flow-feedback"
+        >{{ notice }}</p
+      >
+      <p
+        v-for="c in results"
+        :key="c.id"
+        role="status"
+        >Cancel {{ c.id }} · {{ c.status }}</p
+      >
+      <ExecutionHistory
+        v-if="screen === 'executions'"
+        :bot="bot"
+      />
+      <template v-else-if="screen === 'stop'">
+        <h3>Execution {{ bot.run }}</h3>
         <p
-          v-if="notice"
-          role="status"
+          >{{ managed.length }} managed positions stay open with broker
+          protections. Active strategy management ends.</p
+        >
+        <p
+          v-for="p in managed"
+          :key="p.id"
+          >{{ p.id }} · {{ p.side }} {{ p.units }} {{ p.symbol }}</p
+        >
+        <template v-if="entries.length"
+          ><p
+            >{{ entries.length }} pending entries ·
+            {{ entries.map((e) => e.id).join(', ') }}</p
+          >
+          <n-checkbox v-model:checked="cancelEntries"
+            >Cancel this execution’s pending entries</n-checkbox
+          >
+          <p v-if="!cancelEntries"
+            >Retained entries can fill after Stop under execution
+            {{ bot.run }}.</p
+          ></template
+        >
+        <p v-else>No pending entries for this execution.</p>
+      </template>
+      <template v-else>
+        <p
+          v-if="screen === 'start'"
           class="flow-feedback"
-          >{{ notice }}</p
+          >Start execution {{ bot.run + 1 }} on {{ account.identity }}. Only
+          fresh signals are eligible.</p
         >
+        <dl class="flow-facts"
+          ><template
+            v-for="[k, v] in configurationRows(account, bot)"
+            :key="k"
+            ><dt>{{ k }}</dt
+            ><dd>{{ v }}</dd></template
+          ></dl
+        >
+        <p v-if="bot.predecessor">Successor to {{ bot.predecessor }}</p>
         <p
-          v-for="c in results"
-          :key="c.id"
-          role="status"
-          >Cancel {{ c.id }} · {{ c.status }}</p
+          v-if="!bot.running && block"
+          class="flow-hint"
+          ><b>Start unavailable</b> · {{ block }}</p
         >
-        <template v-if="isDraft">
-          <div
-            v-if="layout === 'steps'"
-            class="flow-steps"
-            ><button
-              v-for="(g, i) in groups"
-              :key="g"
-              :aria-current="step === i ? 'step' : undefined"
-              @click="step = i"
-              >{{ i + 1 }} · {{ g }}</button
-            ></div
-          >
-          <div class="flow-form">
-            <fieldset v-if="groupVisible(0)"
-              ><legend>Trading Account</legend>
-              <label
-                >Bot name<input
-                  v-model="draft.name"
-                  placeholder="Name this Bot"
-              /></label>
-              <label
-                >Trading Account<select
-                  :value="accountIndex"
-                  @change="changeAccount"
-                  ><option
-                    v-for="(a, i) in accounts"
-                    :key="a.identity"
-                    :value="i"
-                    >{{ a.identity }} · {{ a.mode }}</option
-                  ></select
-                ></label
-              >
-              <label
-                >Broker instrument<select v-model="draft.symbol"
-                  ><option
-                    disabled
-                    value=""
-                    >Choose on this account</option
-                  ><option
-                    v-for="s in symbols"
-                    :key="s"
-                    >{{ s }}</option
-                  ></select
-                ></label
-              >
-            </fieldset>
-            <fieldset v-if="groupVisible(1)"
-              ><legend>Strategy</legend>
-              <label
-                >Installed strategy<select
-                  :value="
-                    revisions[draft.strategy] === draft.revision
-                      ? draft.strategy
-                      : ''
-                  "
-                  @change="chooseStrategy"
-                >
-                  <option
-                    disabled
-                    value=""
-                    >Choose installed revision</option
-                  ><option
-                    v-for="s in strategies"
-                    :key="s"
-                    >{{ s }}</option
-                  ></select
-                ></label
-              >
-              <p>Revision · {{ draft.revision }}</p>
-              <label>Timeframe<input v-model="draft.timeframe" /></label>
-              <label
-                v-for="p in draft.parameters"
-                :key="p.label"
-                >{{ p.label }}<input v-model="p.value"
-              /></label>
-            </fieldset>
-            <fieldset v-if="groupVisible(2)"
-              ><legend>Execution settings</legend>
-              <label>Sizing<input v-model="draft.sizing" /></label
-              ><label>Protections<input v-model="draft.protection" /></label>
-            </fieldset>
-          </div>
-          <p v-if="draft.predecessor"
-            >Saving creates a successor to {{ draft.predecessor }}. Its previous
-            executions stay with that Bot.</p
-          >
-          <p
-            v-if="validation && (layout !== 'steps' || step === 2)"
-            class="flow-hint"
-            >{{ validation }}</p
-          >
-        </template>
-        <ExecutionHistory
-          v-else-if="screen === 'executions'"
-          :bot="bot"
-        />
-        <template v-else-if="screen === 'stop'">
-          <h3>Execution {{ bot.run }}</h3>
-          <p
-            >{{ managed.length }} managed positions stay open with broker
-            protections. Active strategy management ends.</p
-          >
-          <p
-            v-for="p in managed"
-            :key="p.id"
-            >{{ p.id }} · {{ p.side }} {{ p.units }} {{ p.symbol }}</p
-          >
-          <template v-if="entries.length"
-            ><p
-              >{{ entries.length }} pending entries ·
-              {{ entries.map((e) => e.id).join(', ') }}</p
-            >
-            <label class="flow-check"
-              ><input
-                type="checkbox"
-                v-model="cancelEntries"
-              />Cancel this execution’s pending entries</label
-            >
-            <p v-if="!cancelEntries"
-              >Retained entries can fill after Stop under execution
-              {{ bot.run }}.</p
-            ></template
-          >
-          <p v-else>No pending entries for this execution.</p>
-        </template>
-        <template v-else>
-          <p
-            v-if="screen === 'start'"
-            class="flow-feedback"
-            >Start execution {{ bot.run + 1 }} on {{ account.identity }}. Only
-            fresh signals are eligible.</p
-          >
-          <dl class="flow-facts"
-            ><template
-              v-for="[k, v] in configurationRows(account, bot)"
-              :key="k"
-              ><dt>{{ k }}</dt
-              ><dd>{{ v }}</dd></template
-            ></dl
-          >
-          <p v-if="bot.predecessor">Successor to {{ bot.predecessor }}</p>
-          <p
-            v-if="!bot.running && block"
-            class="flow-hint"
-            ><b>Start unavailable</b> · {{ block }}</p
-          >
-        </template>
-      </main>
-      <footer class="flow-foot">
-        <template v-if="isDraft">
-          <n-button
-            v-if="layout === 'steps' && step > 0"
-            @click="step--"
-            >Back</n-button
-          >
-          <n-button
-            v-if="layout === 'steps' && step < 2"
-            type="primary"
-            @click="step++"
-            >Continue</n-button
-          >
-          <n-button
-            v-else
-            :disabled="!!validation"
-            type="primary"
-            @click="save"
-            >Save {{ draft.predecessor ? 'successor' : 'Bot' }}</n-button
-          >
-        </template>
-        <template v-else-if="screen === 'configuration'">
+      </template>
+    </main>
+    <template #footer
+      ><div class="flow-foot">
+        <template v-if="screen === 'configuration'">
           <n-button
             v-if="index !== accountIndex"
             @click="
@@ -471,19 +326,7 @@ onUnmounted(() => window.removeEventListener('keydown', hotkey));
             >Confirm Stop</n-button
           >
         </template>
-      </footer>
-      <div class="flow-compare"
-        ><button
-          aria-label="Previous layout"
-          @click="switchLayout(-1)"
-          >‹</button
-        >Prototype · {{ names[layouts.indexOf(layout)]
-        }}<button
-          aria-label="Next layout"
-          @click="switchLayout(1)"
-          >›</button
-        ></div
-      >
-    </template>
-  </dialog>
+      </div></template
+    >
+  </n-modal>
 </template>

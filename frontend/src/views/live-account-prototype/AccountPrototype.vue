@@ -29,6 +29,7 @@ import BotFlow from './bot-flow/BotFlow.vue';
 import { botFlowKey } from './bot-flow/review';
 const flow = ref<InstanceType<typeof BotFlow> | null>(null);
 provide(botFlowKey, {
+  fromChart: () => flow.value?.fromChart(),
   inspect: (bot, screen) => flow.value?.inspect(bot, screen),
   fromRun: (run) => flow.value?.fromRun(run),
 });
@@ -145,17 +146,7 @@ function resize(value: number | string) {
       :resize-trigger-size="expanded ? 5 : 0"
       @update:size="resize"
     >
-      <template #1
-        ><div class="flow-chart"
-          ><slot name="1" /><n-button
-            v-if="route.path === '/'"
-            size="small"
-            class="flow-create"
-            @click="flow?.fromChart()"
-            >Create Bot from chart</n-button
-          ></div
-        ></template
-      >
+      <template #1><slot name="1" /></template>
       <template #resize-trigger
         ><div
           v-if="expanded"

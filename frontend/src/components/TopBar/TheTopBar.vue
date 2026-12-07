@@ -16,6 +16,12 @@
       >Indicator</n-button
     >
 
+    <n-button
+      v-if="botFlow"
+      round
+      @click="botFlow.fromChart"
+      >Create Bot from chart</n-button
+    >
     <div
       class="chart-interaction-controls"
       role="group"
@@ -78,7 +84,8 @@
 
 <script setup lang="ts">
 import { designTokens } from '@/design/tokens';
-import { computed } from 'vue';
+import { computed, inject } from 'vue';
+import { botFlowKey } from '@/views/live-account-prototype/bot-flow/review';
 import { NButton, NIcon } from 'naive-ui';
 
 import {
@@ -110,6 +117,7 @@ const emit = defineEmits<{
 }>();
 
 const currentMarketStore = useCurrentMarketStore();
+const botFlow = inject(botFlowKey, null);
 const modalStore = useModalStore();
 const currentSymbol = computed(() => currentMarketStore.symbol);
 const selectedChartInteractionModeColor = designTokens.color.interactiveHover;

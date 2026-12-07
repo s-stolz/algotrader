@@ -1,5 +1,5 @@
 import type { InjectionKey } from 'vue';
-import type { Account, Bot } from '../accounts';
+import type { Account, Bot, BotParameter } from '../accounts';
 import { hasUnsettledBotInstrumentCommand } from '../commands';
 import type { BacktestRun } from '@/types/backtesterContracts';
 
@@ -16,16 +16,16 @@ export const revisions: Record<string, string> = {
   'SMA crossover': 'sma_crossover · r2.13b6',
   'Opening Range Breakout': 'opening_range_breakout · r2.7c91',
 };
-export function defaults(strategy: string) {
+export function defaults(strategy: string): BotParameter[] {
   return strategy === strategies[0]
     ? [
-        { label: 'Fast SMA', value: '5' },
-        { label: 'Slow SMA', value: '20' },
+        { label: 'Fast SMA', value: '5', kind: 'number' },
+        { label: 'Slow SMA', value: '20', kind: 'number' },
       ]
     : [
-        { label: 'Range start (UTC)', value: '09:30' },
-        { label: 'Range end (UTC)', value: '10:00' },
-        { label: 'Session cutoff (UTC)', value: '16:00' },
+        { label: 'Range start (UTC)', value: '09:30', kind: 'time' },
+        { label: 'Range end (UTC)', value: '10:00', kind: 'time' },
+        { label: 'Session cutoff (UTC)', value: '16:00', kind: 'time' },
       ];
 }
 export function chartDraft(symbol: string, timeframe: string): Bot {
@@ -47,7 +47,7 @@ export function chartDraft(symbol: string, timeframe: string): Bot {
     history: [],
   };
 }
-export function runDraft(run?: BacktestRun) {
+export function runDraft(run?: BacktestRun): Bot {
   const draft = chartDraft('', 'M15');
   if (!run)
     return {
@@ -56,8 +56,8 @@ export function runDraft(run?: BacktestRun) {
       symbol: 'EUR/GBP',
       name: 'Morning crossover',
       parameters: [
-        { label: 'Fast SMA', value: '8' },
-        { label: 'Slow SMA', value: '34' },
+        { label: 'Fast SMA', value: '8', kind: 'number' },
+        { label: 'Slow SMA', value: '34', kind: 'number' },
       ],
     };
   const { strategy, execution, timeframe, symbols: instruments } = run.request;
@@ -85,6 +85,12 @@ export function runDraft(run?: BacktestRun) {
       (strategy.strategy_version ?? '?'),
     parameters: Object.entries(strategy.parameters).map(([label, v]) => ({
       label,
+      kind:
+        typeof v === 'number'
+          ? 'number'
+          : typeof v === 'boolean'
+            ? 'boolean'
+            : 'text',
       value: typeof v === 'string' ? v : JSON.stringify(v),
     })),
     sizing: sized
@@ -127,6 +133,7 @@ export function startReason(account: Account, bot: Bot) {
 export type Screen =
   'draft' | 'configuration' | 'start' | 'stop' | 'executions';
 export const botFlowKey: InjectionKey<{
+  fromChart: () => void;
   inspect: (bot: Bot, screen: Screen) => void;
   fromRun: (run?: BacktestRun) => void;
 }> = Symbol('Bot flow');

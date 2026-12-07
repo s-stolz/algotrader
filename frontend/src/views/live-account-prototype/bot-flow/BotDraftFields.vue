@@ -1,0 +1,124 @@
+<script setup lang="ts">
+import { NInput, NInputNumber, NCheckbox } from 'naive-ui';
+import BaseSelect from '@/components/Common/BaseSelect.vue';
+import BaseTimePicker from '@/components/Common/BaseTimePicker.vue';
+import { timeframeOptions } from '@/views/creation/creationOptions';
+import type { Account, Bot } from '../accounts';
+import { defaults, revisions, strategies, symbols } from './review';
+
+defineProps<{ accounts: Account[]; step: number }>();
+const draft = defineModel<Bot>({ required: true });
+const accountIndex = defineModel<number>('accountIndex', { required: true });
+const options = (values: string[]) =>
+  values.map((value) => ({ label: value, value }));
+function changeAccount(index: number) {
+  accountIndex.value = index;
+  draft.value.symbol = '';
+}
+function chooseStrategy(name: string) {
+  const previous = draft.value.strategy;
+  draft.value.strategy = name;
+  draft.value.version = 2;
+  draft.value.revision = revisions[name];
+  if (previous !== name && previous !== revisions[name].split(' · ')[0])
+    draft.value.parameters = defaults(name);
+}
+</script>
+<template>
+  <div class="bot-fields">
+    <template v-if="step === 0">
+      <label class="bot-wide"
+        >Bot name<n-input
+          v-model:value="draft.name"
+          placeholder="Name this Bot"
+          :input-props="{ 'aria-label': 'Bot name' }"
+      /></label>
+      <label
+        >Trading Account<BaseSelect
+          :value="accountIndex"
+          :input-props="{ 'aria-label': 'Trading Account' }"
+          :options="
+            accounts.map((a, i) => ({
+              label: a.identity + ' · ' + a.mode,
+              value: i,
+            }))
+          "
+          @update:value="changeAccount"
+      /></label>
+      <label
+        >Broker instrument<BaseSelect
+          :value="draft.symbol || null"
+          @update:value="draft.symbol = $event"
+          filterable
+          placeholder="Choose on this account"
+          :input-props="{ 'aria-label': 'Broker instrument' }"
+          :options="options(symbols)"
+      /></label>
+    </template>
+    <template v-else-if="step === 1">
+      <label
+        >Installed strategy<BaseSelect
+          :value="
+            revisions[draft.strategy] === draft.revision ? draft.strategy : null
+          "
+          placeholder="Choose installed revision"
+          :input-props="{ 'aria-label': 'Installed strategy' }"
+          :options="options(strategies)"
+          @update:value="chooseStrategy"
+      /></label>
+      <label
+        >Timeframe<BaseSelect
+          v-model:value="draft.timeframe"
+          :input-props="{ 'aria-label': 'Timeframe' }"
+          :options="timeframeOptions"
+      /></label>
+      <p class="bot-wide bot-source">Revision · {{ draft.revision }}</p>
+      <label
+        v-for="p in draft.parameters"
+        :key="p.label"
+      >
+        <template v-if="p.kind === 'boolean'"
+          ><n-checkbox
+            :checked="p.value === 'true'"
+            @update:checked="p.value = String($event)"
+            >{{ p.label }}</n-checkbox
+          ></template
+        >
+        <template v-else
+          >{{ p.label }}
+          <n-input-number
+            v-if="p.kind === 'number'"
+            :value="p.value === '' ? null : Number(p.value)"
+            :input-props="{ 'aria-label': p.label }"
+            @update:value="p.value = $event == null ? '' : String($event)"
+          />
+          <BaseTimePicker
+            v-else-if="p.kind === 'time'"
+            :formatted-value="p.value || null"
+            format="HH:mm"
+            value-format="HH:mm"
+            :input-props="{ 'aria-label': p.label }"
+            @update:formatted-value="p.value = $event ?? ''"
+          />
+          <n-input
+            v-else
+            v-model:value="p.value"
+            :input-props="{ 'aria-label': p.label }"
+          />
+        </template>
+      </label>
+    </template>
+    <template v-else>
+      <label class="bot-wide"
+        >Sizing<n-input
+          v-model:value="draft.sizing"
+          :input-props="{ 'aria-label': 'Sizing' }"
+      /></label>
+      <label class="bot-wide"
+        >Protections<n-input
+          v-model:value="draft.protection"
+          :input-props="{ 'aria-label': 'Protections' }"
+      /></label>
+    </template>
+  </div>
+</template>

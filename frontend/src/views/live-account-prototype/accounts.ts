@@ -19,6 +19,25 @@ export type Command = {
   units: number;
 };
 
+export type BotParameter = {
+  label: string;
+  value: string;
+  kind: 'text' | 'number' | 'time' | 'boolean';
+};
+
+function sampleParameters(crossover: boolean): BotParameter[] {
+  return crossover
+    ? [
+        { label: 'Fast SMA', value: '5', kind: 'number' },
+        { label: 'Slow SMA', value: '20', kind: 'number' },
+      ]
+    : [
+        { label: 'Range start (UTC)', value: '09:30', kind: 'time' },
+        { label: 'Range end (UTC)', value: '10:00', kind: 'time' },
+        { label: 'Session cutoff (UTC)', value: '16:00', kind: 'time' },
+      ];
+}
+
 function sampleBot(name: string, symbol: string, crossover: boolean) {
   return {
     name,
@@ -31,18 +50,9 @@ function sampleBot(name: string, symbol: string, crossover: boolean) {
     protection: 'Stop loss 0.5% · Take profit 1.0%',
     source: 'Chart',
     predecessor: '',
-    timeframe: '15 min',
+    timeframe: 'M15',
     sizing: '1% of account equity',
-    parameters: crossover
-      ? [
-          { label: 'Fast SMA', value: '5 bars' },
-          { label: 'Slow SMA', value: '20 bars' },
-        ]
-      : [
-          { label: 'Range start (UTC)', value: '09:30' },
-          { label: 'Range end (UTC)', value: '10:00' },
-          { label: 'Session cutoff (UTC)', value: '16:00' },
-        ],
+    parameters: sampleParameters(crossover),
     running: crossover,
     run: crossover ? 4 : 2,
     waiting: false,

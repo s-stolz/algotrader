@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import BaseSelect from '@/components/Common/BaseSelect.vue';
 import type { Bot } from '../accounts';
 const props = defineProps<{ bot: Bot }>();
 const execution = ref(props.bot.run);
@@ -11,15 +12,16 @@ const events = computed(() =>
 </script>
 <template>
   <label
-    >Bot Execution<select v-model.number="execution"
-      ><option
-        v-for="n in bot.run"
-        :value="bot.run - n + 1"
-        :key="n"
-        >Execution {{ bot.run - n + 1 }}</option
-      ></select
-    ></label
-  >
+    >Bot Execution<BaseSelect
+      v-model:value="execution"
+      :input-props="{ 'aria-label': 'Bot Execution' }"
+      :options="
+        Array.from({ length: bot.run }, (_, i) => ({
+          label: 'Execution ' + (bot.run - i),
+          value: bot.run - i,
+        }))
+      "
+  /></label>
   <ul v-if="events.length"
     ><li
       v-for="event in events"
