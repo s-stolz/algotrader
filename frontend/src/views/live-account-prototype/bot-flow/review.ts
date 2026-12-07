@@ -4,14 +4,6 @@ import { hasUnsettledBotInstrumentCommand } from '../commands';
 import type { BacktestRun } from '@/types/backtesterContracts';
 
 export const strategies = ['SMA crossover', 'Opening Range Breakout'];
-export const symbols = [
-  'EUR/USD',
-  'GBP/USD',
-  'USD/JPY',
-  'USD/CAD',
-  'AUD/USD',
-  'EUR/GBP',
-];
 export const revisions: Record<string, string> = {
   'SMA crossover': 'sma_crossover · r2.13b6',
   'Opening Range Breakout': 'opening_range_breakout · r2.7c91',

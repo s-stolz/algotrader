@@ -20,7 +20,7 @@
       v-if="botFlow"
       round
       @click="botFlow.fromChart"
-      >Create Bot from chart</n-button
+      >Create Bot</n-button
     >
     <div
       class="chart-interaction-controls"

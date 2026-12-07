@@ -7,6 +7,7 @@ import { designCssProperties } from '@/design/cssProperties';
 import BotDraftFields from './BotDraftFields.vue';
 import type { Account, Bot } from '../accounts';
 import type { BacktestRun } from '@/types/backtesterContracts';
+import { useMarketsStore } from '@/stores/marketsStore';
 import { useCurrentMarketStore } from '@/stores/currentMarketStore';
 import { useCurrentTimeframeStore } from '@/stores/currentTimeframeStore';
 import { stop } from '../commands';
@@ -15,7 +16,6 @@ import {
   configurationRows,
   chartDraft,
   runDraft,
-  symbols,
   startReason,
   type Screen,
 } from './review';
@@ -29,6 +29,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ saved: [index: number] }>();
 const route = useRoute();
+const markets = useMarketsStore();
 const market = useCurrentMarketStore(),
   chartTime = useCurrentTimeframeStore();
 const screen = ref<Screen | null>(null),
@@ -75,17 +76,26 @@ function openDraft(value: Bot) {
   entryCommands.value = [];
 }
 function fromChart() {
-  const matched = symbols.find(
-    (s) => s.replace('/', '') === market.symbol?.replace('/', ''),
-  );
-  const d = chartDraft(
-    market.source_type === 'broker' ? (matched ?? '') : '',
-    chartTime.value,
-  );
-  d.source = market.symbol
-    ? 'Chart · ' + market.symbol + ' · ' + chartTime.value
-    : 'Chart';
-  openDraft(d);
+  const viewed = props.accounts[props.index];
+  const chartMarket = markets.all.find((m) => m.symbol_id === market.symbol_id);
+  const draft = chartDraft('', chartTime.value);
+  if (market.symbol)
+    draft.source = 'Chart · ' + market.symbol + ' · ' + chartTime.value;
+  if (
+    chartMarket?.source_type === 'broker' &&
+    chartMarket.broker_environment === viewed.environment
+  ) {
+    // The preview adds the chart instrument to the matching simulated account.
+    const symbol =
+      viewed.instruments.find(
+        (s) => s.replace('/', '') === chartMarket.symbol.replace('/', ''),
+      ) ?? chartMarket.symbol;
+    if (!viewed.instruments.includes(symbol)) viewed.instruments.push(symbol);
+    draft.symbol = symbol;
+  } else if (market.source_type === 'custom' && market.symbol) {
+    draft.source += ' · Historical only';
+  }
+  openDraft(draft);
 }
 function fromRun(run?: BacktestRun) {
   openDraft(runDraft(run));

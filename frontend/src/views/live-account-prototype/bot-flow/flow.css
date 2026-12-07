@@ -1,3 +1,6 @@
+.bot-setup.base-step-modal.n-card {
+  height: min(550px, calc(100dvh - 110px));
+}
 .bot-fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

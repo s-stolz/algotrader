@@ -4,7 +4,7 @@ import BaseSelect from '@/components/Common/BaseSelect.vue';
 import BaseTimePicker from '@/components/Common/BaseTimePicker.vue';
 import { timeframeOptions } from '@/views/creation/creationOptions';
 import type { Account, Bot } from '../accounts';
-import { defaults, revisions, strategies, symbols } from './review';
+import { defaults, revisions, strategies } from './review';
 
 defineProps<{ accounts: Account[]; step: number }>();
 const draft = defineModel<Bot>({ required: true });
@@ -52,7 +52,7 @@ function chooseStrategy(name: string) {
           filterable
           placeholder="Choose on this account"
           :input-props="{ 'aria-label': 'Broker instrument' }"
-          :options="options(symbols)"
+          :options="options(accounts[accountIndex].instruments)"
       /></label>
     </template>
     <template v-else-if="step === 1">

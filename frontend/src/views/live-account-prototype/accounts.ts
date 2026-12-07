@@ -65,6 +65,15 @@ function sampleBot(name: string, symbol: string, crossover: boolean) {
   };
 }
 export type Bot = ReturnType<typeof sampleBot>;
+const sampleInstruments = [
+  'EUR/USD',
+  'GBP/USD',
+  'USD/JPY',
+  'USD/CAD',
+  'AUD/USD',
+  'EUR/GBP',
+];
+
 export function sampleAccount(live: boolean) {
   const primary = live
     ? sampleBot('Opening range', 'GBP/USD', false)
@@ -141,6 +150,8 @@ export function sampleAccount(live: boolean) {
         },
       ];
   return {
+    environment: live ? 'live' : 'demo',
+    instruments: [...sampleInstruments],
     identity: live ? 'Northbank · Live 8031' : 'Northbank · Demo 2048',
     mode: live ? 'Hedged' : 'Netted',
     bots: live
