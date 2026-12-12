@@ -146,8 +146,8 @@ export function useWorkspaceComparison(workspace: BacktestWorkspace) {
     const count = currentRows.value.some((run) =>
       ['queued', 'running'].includes(run.status),
     )
-      ? 4
-      : 3;
+      ? 5
+      : 4;
     return (
       count * Number.parseInt(designTokens.control.small) +
       (count - 1) * Number.parseInt(designTokens.space.xs) +

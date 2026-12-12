@@ -1,5 +1,8 @@
 import { h } from 'vue';
 import { NButton, NIcon, NTooltip } from 'naive-ui';
+import { useModalStore } from '@/stores/modalStore';
+import { useMarketsStore } from '@/stores/marketsStore';
+import HardwareChipOutline from '@vicons/ionicons5/es/HardwareChipOutline';
 import CopyOutline from '@vicons/ionicons5/es/CopyOutline';
 import DocumentTextOutline from '@vicons/ionicons5/es/DocumentTextOutline';
 import BarChartOutline from '@vicons/ionicons5/es/BarChartOutline';
@@ -12,6 +15,8 @@ import {
 } from '../workspaceExecution';
 import type { BacktestWorkspace } from '../useBacktestWorkspace';
 export function createComparisonRunActions(workspace: BacktestWorkspace) {
+  const modals = useModalStore();
+  const markets = useMarketsStore();
   const {
     openExecutionLog,
     openingChartRunId,
@@ -65,6 +70,32 @@ export function createComparisonRunActions(workspace: BacktestWorkspace) {
 
   function analysisRunActions(run: BacktestRun) {
     return h('div', { class: 'row-actions' }, [
+      h(
+        NButton,
+        {
+          quaternary: true,
+          circle: true,
+          size: 'small',
+          title: 'Create Bot',
+          'aria-label': 'Create Bot from ' + comparisonRunLabel(run),
+          onKeydown: (event: KeyboardEvent) => event.stopPropagation(),
+          onClick: (event: MouseEvent) => {
+            event.stopPropagation();
+            const backtest = workspace.history.backtests.value?.find(
+              (b) => b.backtest_id === run.backtest_id,
+            );
+            const market = markets.all.find(
+              (m) => m.symbol_id === run.request.instrument?.symbol_id,
+            );
+            modals.openModal('createBot', {
+              run,
+              backtestName: backtest?.name,
+              market,
+            });
+          },
+        },
+        { icon: () => h(NIcon, { size: 16, component: HardwareChipOutline }) },
+      ),
       h(
         NButton,
         {

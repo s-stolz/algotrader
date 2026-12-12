@@ -45,6 +45,7 @@ export interface Bot {
   configuration: {
     symbol: string;
     timeframe: string;
+    additional_inputs?: string[];
     strategy_id: string;
     strategy_version: number;
     display_name: string;

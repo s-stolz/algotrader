@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from domain.risk import ProtectionMode, ProtectionSetting, SizingMode, SizingPolicy, positive
 from domain.schedule import DailyTradingSchedule
 from domain.types import StrategyConfig
+from indicator_engine import get_registry
 from pydantic import BaseModel, ConfigDict, Field
 from strategies.registry import build_strategy, current_strategy
 
@@ -75,15 +76,23 @@ class Draft(BotName):
     def resolve(self, symbol: str) -> dict:
         entry = current_strategy(self.strategy_id)
         self.execution.validate_sources(entry.provides)
-        _, resolved = build_strategy(
+        strategy, resolved = build_strategy(
             StrategyConfig(self.strategy_id, self.parameters, self.strategy_version), entry
         )
+        registry = get_registry()
+        additional_inputs = {
+            asset
+            for requirement in strategy.indicator_requirements
+            for asset in registry.get(requirement.indicator_id).spec.required_assets or ()
+            if asset != symbol
+        }
         return {
             "name": self.name.strip(),
             "instrument_id": self.instrument_id,
             "configuration": {
                 "symbol": symbol,
                 "timeframe": self.timeframe,
+                "additional_inputs": sorted(additional_inputs),
                 "strategy_id": entry.strategy_id,
                 "strategy_version": entry.strategy_version,
                 "display_name": entry.display_name or entry.strategy_id,

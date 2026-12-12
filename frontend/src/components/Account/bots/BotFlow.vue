@@ -21,6 +21,8 @@ import {
   type Instrument,
   type Catalog,
 } from './botConfiguration';
+import { useModalStore } from '@/stores/modalStore';
+import { draftFromRun, runSourceLabel } from './runDraft';
 import './flow.css';
 const props = defineProps<{
   account: Account;
@@ -33,25 +35,30 @@ const chart = useMarketsStore().all.find(
   (m) => m.symbol_id === market.symbol_id,
 );
 const timeframe = useCurrentTimeframeStore().value;
+const runSource = useModalStore().botRun;
 const draft = ref(
-  draftFrom(
-    props.account,
-    props.catalog.strategies,
-    timeframe,
-    chart,
-    props.original,
-  ),
+  runSource
+    ? draftFromRun(runSource, props.catalog, props.account)
+    : draftFrom(
+        props.account,
+        props.catalog.strategies,
+        timeframe,
+        chart,
+        props.original,
+      ),
 );
-const source = props.original
-  ? ''
-  : [
-      'Chart',
-      market.symbol,
-      timeframe,
-      chart?.source_type === 'custom' ? 'Historical only' : '',
-    ]
-      .filter(Boolean)
-      .join(' · ');
+const source = runSource
+  ? runSourceLabel(runSource)
+  : props.original
+    ? ''
+    : [
+        'Chart',
+        market.symbol,
+        timeframe,
+        chart?.source_type === 'custom' ? 'Historical only' : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
 const step = ref(0);
 const instruments = ref<Instrument[]>([]);
 const review = ref<Bot>();

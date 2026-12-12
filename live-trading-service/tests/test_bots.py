@@ -1,8 +1,25 @@
 import json
 import unittest
+from dataclasses import replace
 
 import httpx
 from main import create_app
+from strategies.base import IndicatorFeatureRequirement
+from strategies.examples.sma_crossover import build_sma_crossover_strategy
+from strategies.registry import register_strategy
+
+
+@register_strategy("basket_test", provides=())
+def basket():
+    model = build_sma_crossover_strategy()
+    strength = IndicatorFeatureRequirement(
+        "strength", "currency_strength", "EUR", output_asset="FX"
+    )
+    return replace(
+        model,
+        strategy_id="basket_test",
+        indicator_requirements=(*model.indicator_requirements, strength),
+    )
 
 
 class BotTests(unittest.IsolatedAsyncioTestCase):
@@ -54,6 +71,17 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             preview = response.raise_for_status().json()
             self.assertEqual(
                 preview["configuration"]["parameters"], {"fast_window": 8, "slow_window": 20}
+            )
+            basket_draft = {
+                **draft,
+                "strategy_id": "basket_test",
+                "strategy_version": 1,
+                "parameters": {},
+            }
+            response = await client.post(path + "/preview", json=basket_draft)
+            self.assertEqual(
+                response.raise_for_status().json()["configuration"]["additional_inputs"],
+                ["AUDUSD", "EURUSD", "GBPUSD", "NZDUSD", "USDCAD", "USDCHF", "USDJPY"],
             )
             sizing = draft["execution"]["sizing"]
             for leverage in (

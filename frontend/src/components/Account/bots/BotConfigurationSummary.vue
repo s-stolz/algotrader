@@ -23,6 +23,9 @@ const rows = computed(() => {
     ['Trading Account', identity(props.account) + ' · ' + props.account.mode],
     ['Instrument', c.symbol],
     ['Timeframe', c.timeframe],
+    ...(c.additional_inputs?.length
+      ? [['Additional inputs', c.additional_inputs.join(', ')]]
+      : []),
     ['Strategy', c.display_name + ' · v' + c.strategy_version],
     ...Object.entries(c.parameters).map(([key, value]) => [
       parameterLabel(

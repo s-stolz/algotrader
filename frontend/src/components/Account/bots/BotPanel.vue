@@ -29,6 +29,7 @@ const emit = defineEmits<{ saved: []; account: [Account | undefined] }>();
 const modals = useModalStore();
 const creating = computed(() => modals.isModalOpen('createBot'));
 const catalog = ref<Catalog>();
+const refreshingDraft = ref(false);
 const selected = ref('');
 const account = computed(() =>
   catalog.value?.accounts.find((a) => accountKey(a) === selected.value),
@@ -124,6 +125,7 @@ watch(account, (a) => emit('account', a));
 watch(
   [() => props.visible, creating],
   async ([visible, draft], _, cleanup) => {
+    refreshingDraft.value = draft;
     if (!visible && !draft) return;
     let current = true;
     cleanup(() => (current = false));
@@ -144,6 +146,8 @@ watch(
         catalog.value = undefined;
         error.value = (e as Error).message;
       }
+    } finally {
+      if (current) refreshingDraft.value = false;
     }
   },
   { immediate: true },
@@ -343,7 +347,7 @@ async function rename() {
   </div>
   <template v-if="creating">
     <BotFlow
-      v-if="catalog && account"
+      v-if="catalog && account && !refreshingDraft"
       :account="account"
       :catalog="catalog"
       :original="original"
