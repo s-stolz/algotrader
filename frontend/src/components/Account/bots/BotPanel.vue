@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
-import { NButton, NInput, NEmpty } from 'naive-ui';
+import { NButton, NInput, NEmpty, NFormItem } from 'naive-ui';
 import BaseDataTable from '@/components/Common/BaseDataTable.vue';
 import BaseStepModal from '@/components/Common/BaseStepModal.vue';
 import BaseSelect from '@/components/Common/BaseSelect.vue';
@@ -234,18 +234,26 @@ async function rename() {
     ref="panel"
     class="drawer-scroll"
   >
-    <BaseSelect
-      v-if="catalog && catalog.accounts.length > 1"
-      v-model:value="selected"
-      :disabled="!!editing"
-      :options="
-        catalog.accounts.map((a) => ({
-          value: accountKey(a),
-          label: identity(a),
-        }))
-      "
-      :input-props="{ 'aria-label': 'Bot account' }"
-    />
+    <n-form-item
+      v-if="catalog && account"
+      label="Trading Account"
+      label-placement="left"
+      :show-feedback="false"
+    >
+      <BaseSelect
+        v-if="catalog.accounts.length > 1"
+        v-model:value="selected"
+        :disabled="!!editing"
+        :options="
+          catalog.accounts.map((a) => ({
+            value: accountKey(a),
+            label: identity(a),
+          }))
+        "
+        :input-props="{ 'aria-label': 'Trading Account' }"
+      />
+      <span v-else>{{ identity(account) }}</span>
+    </n-form-item>
     <p
       v-if="error"
       role="alert"

@@ -281,7 +281,9 @@ class CtraderClient(BrokerPort, MarketDataPort):
         account = self._credentials.account_id
         if not account.isdecimal():
             raise PermissionError("No account configured")
-        account_id = int(account)
+        return await self.account_snapshot(int(account), history_from)
+
+    async def account_snapshot(self, account_id: int, history_from: int | None) -> dict[str, Any]:
         # Keep checkpoint, exposure read and quote subscriptions in the same order.
         async with self._snapshot_locks[account_id]:
             try:
@@ -295,7 +297,7 @@ class CtraderClient(BrokerPort, MarketDataPort):
         snapshot = await read_snapshot(
             account_id,
             self._credentials.host_type,
-            self._access_token_provider(),
+            self._token(account_id),
             self._send_request,
             self._authorize_account,
             self._symbol_cache_for(account_id),

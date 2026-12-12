@@ -34,6 +34,9 @@ class SymbolRuntimeState:
     live_boundary_ms: int | None = None
     live_start_ms: int = 0
     broker_symbol_id: int | None = None
+    account_id: str = ""
+    environment: str = ""
+    broker: BrokerClient | None = None
     active: bool = True
     tasks: set[asyncio.Task] = field(default_factory=set)
 
@@ -90,6 +93,10 @@ class IngestionService:
             self.config.broker_service_base_url,
             self.config.broker_account_id,
         )
+        self.additional_brokers = {
+            key: (environment, BrokerClient(self.config.broker_service_base_url, key))
+            for key, environment in self.config.additional_routes.items()
+        }
         self.redis: Redis | None = None
         self.consumer: StreamConsumer | None = None
         self.history: HistoryDownloads | None = None
@@ -117,7 +124,6 @@ class IngestionService:
         self._shutdown = False
         self._is_shutting_down = False
         self._shutdown_complete = asyncio.Event()
-        self._broker_connected: Optional[bool] = None
 
     async def startup(self) -> None:
         """Initialize connections and load configuration."""
@@ -154,17 +160,21 @@ class IngestionService:
             self.config.broker_environment,
             self.config.startup_backfill_concurrency,
             self._history_semaphore,
+            self.additional_brokers,
         )
         self._own_task(self.history.run())
 
     def _eligible_markets(self, markets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        routes = self.config.additional_routes | {
+            self.config.broker_account_id: self.config.broker_environment
+        }
         return [
             market
             for market in markets
             if market.get("source_type") == "broker"
             and market.get("broker_provider") == "ctrader"
-            and str(market.get("broker_account_id")) == self.config.broker_account_id
-            and market.get("broker_environment") == self.config.broker_environment
+            and market.get("broker_environment") in ("demo", "live")
+            and routes.get(str(market.get("broker_account_id"))) == market["broker_environment"]
             and type(market.get("broker_symbol_id")) is int
             and market["broker_symbol_id"] > 0
             and type(market.get("live_start_ms")) is int
@@ -176,11 +186,16 @@ class IngestionService:
         for market in self._eligible_markets(markets):
             if market["symbol_id"] in self._state_by_id:
                 continue
+            account = str(market["broker_account_id"])
+            primary = account == self.config.broker_account_id
             state = SymbolRuntimeState(
+                account_id=account,
+                environment=market["broker_environment"],
+                broker=self.broker_client if primary else self.additional_brokers[account][1],
                 symbol_id=market["symbol_id"],
                 symbol=market["symbol"],
                 exchange=market.get("exchange", ""),
-                stream_key=self.consumer.get_stream_key(market["symbol"], self.TIMEFRAME_CODE_M1),
+                stream_key=f"candles:{account}:{market['symbol']}:M1",
                 live_start_ms=market["live_start_ms"],
                 broker_symbol_id=market["broker_symbol_id"],
             )
@@ -208,7 +223,7 @@ class IngestionService:
             self.runtime_states.remove(state)
             del self._state_by_id[state.symbol_id]
             try:
-                await self.broker_client.stop_trendbar_stream(
+                await (state.broker or self.broker_client).stop_trendbar_stream(
                     state.symbol, timeframe="M1", expected_symbol_id=state.broker_symbol_id
                 )
             except Exception:
@@ -244,13 +259,10 @@ class IngestionService:
                 backoff = min(max(backoff, self.config.recovery_backoff_max_seconds), backoff * 2)
         return []
 
-    def _get_frozen_watermark(self, symbol: str, exchange: str) -> int:
-        state = next(
-            state
-            for state in self.runtime_states
-            if state.symbol == symbol and state.exchange == exchange
+    def _get_frozen_watermark(self, state: SymbolRuntimeState) -> int:
+        latest_candle = self.db_client.get_latest_m1_candle(
+            state.symbol, exchange=state.exchange or None, market_id=state.symbol_id
         )
-        latest_candle = self.db_client.get_latest_m1_candle(symbol, exchange=exchange or None)
         if latest_candle is None:
             return state.live_start_ms
         return max(int(latest_candle["timestamp_ms"]), state.live_start_ms)
@@ -291,7 +303,7 @@ class IngestionService:
         state = self._state_by_id[symbol_id]
         candles: List[Dict[str, Any]] = []
         seen: set[int] = set()
-        async for candle in self.broker_client.stream_trendbars(
+        async for candle in (state.broker or self.broker_client).stream_trendbars(
             symbol,
             timeframe=timeframe,
             start_time=from_ts,
@@ -405,7 +417,7 @@ class IngestionService:
                 guard = await self._db_call(
                     self.db_client.begin_live_write,
                     state.symbol_id,
-                    self.config.broker_account_id,
+                    state.account_id,
                     state.live_boundary_ms,
                 )
                 await self._write_candles_in_chunks(
@@ -459,7 +471,7 @@ class IngestionService:
         *,
         establish_handoff: bool = True,
     ) -> dict[str, Any]:
-        account = self.config.broker_account_id
+        account = state.account_id
         pending = await self._db_call(self.db_client.get_pending_recovery, state.symbol_id, account)
         guard = await self._db_call(self.db_client.get_live_write_guard, state.symbol_id, account)
         if guard is not None:
@@ -474,7 +486,7 @@ class IngestionService:
                 min(pending["next_ms"], start_ms) if start_ms is not None else pending["next_ms"]
             )
         elif start_ms is None:
-            start_ms = await self._db_call(self._get_frozen_watermark, state.symbol, state.exchange)
+            start_ms = await self._db_call(self._get_frozen_watermark, state)
         assert start_ms is not None
         if state.handoff_start_ms is not None:
             start_ms = min(start_ms, state.handoff_start_ms)
@@ -542,12 +554,12 @@ class IngestionService:
                         pending = await self._db_call(
                             self.db_client.get_pending_recovery,
                             state.symbol_id,
-                            self.config.broker_account_id,
+                            state.account_id,
                         )
                         guard = await self._db_call(
                             self.db_client.get_live_write_guard,
                             state.symbol_id,
-                            self.config.broker_account_id,
+                            state.account_id,
                         )
                         boundaries = ([pending["next_ms"]] if pending is not None else []) + (
                             [guard["boundary_ms"]] if guard is not None else []
@@ -555,13 +567,11 @@ class IngestionService:
                         start = (
                             min(boundaries)
                             if boundaries
-                            else await self._db_call(
-                                self._get_frozen_watermark, state.symbol, state.exchange
-                            )
+                            else await self._db_call(self._get_frozen_watermark, state)
                         )
                     async with self._stream_semaphore:
                         tail_id = await self._get_stream_tail_id(state.stream_key)
-                        await self.broker_client.start_trendbar_stream(
+                        await (state.broker or self.broker_client).start_trendbar_stream(
                             state.symbol, timeframe="M1", expected_symbol_id=state.broker_symbol_id
                         )
                     # Time is captured after subscription: history bridges the tail/setup interval.
@@ -590,7 +600,7 @@ class IngestionService:
                 self.logger.exception(
                     "Recovery startup protected market=%s account=%s M1 trigger=startup retry=%s",
                     state.symbol,
-                    self.config.broker_account_id,
+                    state.account_id,
                     backoff,
                 )
                 await asyncio.sleep(backoff)
@@ -610,7 +620,7 @@ class IngestionService:
                             pending = await self._db_call(
                                 self.db_client.get_pending_recovery,
                                 state.symbol_id,
-                                self.config.broker_account_id,
+                                state.account_id,
                             )
                             if pending is None:
                                 break
@@ -622,7 +632,7 @@ class IngestionService:
                                 "Recovering market=%s account=%s M1 interval=[%s,%s] "
                                 "trigger=%s revision=%s",
                                 state.symbol,
-                                self.config.broker_account_id,
+                                state.account_id,
                                 start,
                                 end,
                                 pending["trigger"],
@@ -637,7 +647,7 @@ class IngestionService:
                                 "Recovery window complete market=%s account=%s M1 "
                                 "interval=[%s,%s] trigger=%s",
                                 state.symbol,
-                                self.config.broker_account_id,
+                                state.account_id,
                                 start,
                                 end,
                                 pending["trigger"],
@@ -649,7 +659,7 @@ class IngestionService:
                         self.logger.exception(
                             "Recovery failed market=%s account=%s M1 pending=%s retry=%s",
                             state.symbol,
-                            self.config.broker_account_id,
+                            state.account_id,
                             pending,
                             backoff,
                         )
@@ -665,18 +675,22 @@ class IngestionService:
         for state in self.runtime_states:
             self._own_market_task(state, self._start_market(state))
 
-    async def _is_broker_connected(self) -> bool:
-        """Require an available broker-service and authenticated cTrader connection."""
+    async def _connected_environments(self) -> set[str]:
         try:
             health = await self.broker_client.get_meta_health()
-            ctrader = health.get("components", {}).get("ctrader", {})
-            connected = ctrader.get("status") == "up"
             instance_id = health.get("instance_id")
-            if connected and isinstance(instance_id, str) and instance_id:
+            if isinstance(instance_id, str) and instance_id:
                 self._broker_instance_id = instance_id
-            return connected
+            connections = health.get("ctrader_connections")
+            if isinstance(connections, dict):
+                return {host for host, connected in connections.items() if connected is True}
+
+            # Older brokers only report aggregate connectivity.
+            if health.get("components", {}).get("ctrader", {}).get("status") == "up":
+                return {self.config.broker_environment, *self.config.additional_routes.values()}
         except Exception:
-            return False
+            self.logger.warning("Broker health unavailable", exc_info=True)
+        return set()
 
     async def _recover_symbol_after_reconnect(self, state: SymbolRuntimeState) -> None:
         backoff = max(1, self.config.recovery_backoff_initial_seconds)
@@ -688,7 +702,7 @@ class IngestionService:
                     async with self._boundary_semaphore:
                         await self._save_recovery(state, "broker-reconnect", None)
                     async with self._stream_semaphore:
-                        await self.broker_client.start_trendbar_stream(
+                        await (state.broker or self.broker_client).start_trendbar_stream(
                             state.symbol, timeframe="M1", expected_symbol_id=state.broker_symbol_id
                         )
                     # Include all closed minutes elapsed during subscription retries.
@@ -702,46 +716,42 @@ class IngestionService:
                     "Recovery protection failed market=%s account=%s M1 "
                     "trigger=broker-reconnect retry=%s",
                     state.symbol,
-                    self.config.broker_account_id,
+                    state.account_id,
                     backoff,
                 )
                 await asyncio.sleep(backoff)
                 backoff = min(max(backoff, self.config.recovery_backoff_max_seconds), backoff * 2)
 
-    async def _run_recovery(self) -> None:
+    async def _run_recovery(self, environments: set[str]) -> None:
         await asyncio.gather(
             *(
                 self._own_market_task(state, self._recover_symbol_after_reconnect(state))
                 for state in self.runtime_states
+                if state.active and state.environment in environments
             )
         )
 
-    def _trigger_recovery(self) -> None:
-        self._recovery_task = self._own_task(self._run_recovery())
-
     async def _monitor_broker_connectivity(self) -> None:
-        """Monitor broker/cTrader connectivity and trigger recovery on reconnect transitions."""
+        """Renew available subscriptions lost on process restart or host reconnect."""
         poll_seconds = max(1, self.config.broker_health_poll_seconds)
+        previous: set[str] | None = None
         while not self._shutdown:
             previous_instance = self._broker_instance_id
-            connected = await self._is_broker_connected()
+            connected = await self._connected_environments()
             restarted = (
                 previous_instance is not None and previous_instance != self._broker_instance_id
             )
-
-            if self._broker_connected is None:
-                self._broker_connected = connected
-                self.logger.info(f"Initial broker connectivity state: connected={connected}")
-            elif connected and (not self._broker_connected or restarted):
-                self.logger.warning("Broker connection restored, triggering recovery")
-                self._broker_connected = connected
-                self._trigger_recovery()
-            elif not connected and self._broker_connected:
-                self.logger.warning("Broker/cTrader connection lost")
-                self._broker_connected = connected
+            if previous is None:
+                self.logger.info("Initially connected broker environments: %s", connected)
             else:
-                self._broker_connected = connected
-
+                lost = previous - connected
+                if lost:
+                    self.logger.warning("Broker connection lost for %s", lost)
+                restored = connected if restarted else connected - previous
+                if restored:
+                    self.logger.warning("Recovering broker subscriptions for %s", restored)
+                    self._recovery_task = self._own_task(self._run_recovery(restored))
+            previous = connected
             await asyncio.sleep(poll_seconds)
 
     async def shutdown(self) -> None:
@@ -781,7 +791,10 @@ class IngestionService:
                 await self.redis.close()
                 self.logger.info("Closed Redis connection")
 
-            await self.broker_client.aclose()
+            await asyncio.gather(
+                self.broker_client.aclose(),
+                *(broker.aclose() for _, broker in self.additional_brokers.values()),
+            )
             self.logger.info("Closed broker client")
 
             self.db_client.close()

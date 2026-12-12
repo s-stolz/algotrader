@@ -106,10 +106,7 @@
               v-for="market of filteredMarketList"
               :key="market.symbol_id"
               :market="market"
-              :is-selected="
-                market.symbol === currentMarketStore.symbol &&
-                market.exchange === currentMarketStore.exchange
-              "
+              :is-selected="market.symbol_id === currentMarketStore.symbol_id"
               @market-click="onMarketClick"
               @remove-market="$emit('remove-market', $event)"
               @upload-data="$emit('upload-data', $event)"
@@ -188,14 +185,15 @@ const currentMarketStore = useCurrentMarketStore();
 const marketsStore = useMarketsStore();
 
 const filteredMarketList = computed(() =>
-  marketsStore.all
+  marketsStore.visible
     .filter((market) => market.symbol.includes(symbolInput.value.toUpperCase()))
     .sort((a, b) => a.symbol.localeCompare(b.symbol)),
 );
 
-const showEmptyMarketPromo = computed(() => marketsStore.all.length === 0);
+const showEmptyMarketPromo = computed(() => marketsStore.visible.length === 0);
 const showNoSearchMatches = computed(
-  () => filteredMarketList.value.length === 0 && marketsStore.all.length > 0,
+  () =>
+    filteredMarketList.value.length === 0 && marketsStore.visible.length > 0,
 );
 
 function closeModal(): void {

@@ -40,6 +40,23 @@ class LifecycleTests(unittest.TestCase):
         self.render = patch("release.installer.lifecycle.render_configuration").start()
         self.addCleanup(patch.stopall)
 
+    def test_add_account_updates_all_market_routes_before_verification(self):
+        with (
+            patch("release.installer.lifecycle.require_callback_port"),
+            patch("release.installer.lifecycle.authorize", return_value="23"),
+            patch.object(self.lifecycle, "check_account"),
+        ):
+            self.lifecycle.add_account()
+        services = self.docker.compose.call_args.args[1]
+        for service in (
+            "broker-service",
+            "database-accessor-api",
+            "ingestion-service",
+            "indicator-api",
+            "realtime-service",
+        ):
+            self.assertIn(service, services)
+
     def test_busy_backtests_do_not_stop_worker_or_take_backup(self):
         self.docker.sql.return_value = "t"
         with patch.object(self.lifecycle, "backup") as backup:

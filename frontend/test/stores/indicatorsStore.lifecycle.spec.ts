@@ -85,6 +85,7 @@ describe('Indicator configuration and request lifecycle', () => {
       2,
       1,
       {
+        market_id: 1,
         symbol: 'EURUSD',
         timeframe: 'M1',
         exchange: 'FX',

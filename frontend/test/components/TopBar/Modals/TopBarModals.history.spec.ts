@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { defineComponent, h, nextTick } from 'vue';
 import { beforeEach, expect, it } from 'vitest';
 import TopBarModals from '@/components/TopBar/Modals/TopBarModals.vue';
+import { seedBrokerMarket } from '../../../fixtures/brokerMarket';
 import { useModalStore } from '@/stores/modalStore';
 import type { Market } from '@/types/contracts';
 
@@ -49,6 +50,7 @@ beforeEach(() => setActivePinia(createPinia()));
 it('offers the same history dialog after broker creation and from its market menu', async () => {
   useModalStore().openModal('symbolForm');
   const wrapper = render();
+  seedBrokerMarket(broker);
   wrapper.getComponent(form).vm.$emit('created', broker);
   await nextTick();
   expect(wrapper.getComponent(history).props()).toEqual({
@@ -65,6 +67,20 @@ it('offers the same history dialog after broker creation and from its market men
   });
   wrapper.unmount();
 });
+it('ignores a delayed creation from a previous account with the same symbol', async () => {
+  seedBrokerMarket({ symbol_id: 2 });
+  useModalStore().openModal('symbolForm');
+  const wrapper = render();
+  wrapper.getComponent(form).vm.$emit('created', {
+    ...broker,
+    broker_account_id: '23',
+    broker_environment: 'live',
+  });
+  await nextTick();
+  expect(wrapper.findComponent(history).exists()).toBe(false);
+  wrapper.unmount();
+});
+
 it('does not offer broker downloads for custom market creation or menu events', async () => {
   useModalStore().openModal('symbolForm');
   const wrapper = render();

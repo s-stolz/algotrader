@@ -32,7 +32,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { useMarketsStore } from '@/stores/marketsStore';
+import { computed, watch, onUnmounted, ref } from 'vue';
 import { NButton } from 'naive-ui';
 import BaseSelect from '@/components/Common/BaseSelect.vue';
 import {
@@ -46,6 +47,7 @@ import type {
   BrokerSymbol,
 } from '@/types/brokerContracts';
 
+const markets = useMarketsStore();
 const emit = defineEmits<{ verified: [instrument: BrokerInstrument | null] }>();
 const connection = ref<BrokerConnection | null>(null);
 const symbols = ref<BrokerSymbol[]>([]);
@@ -69,8 +71,18 @@ async function loadSymbols() {
   emit('verified', null);
   error.value = '';
   try {
-    const account = await fetchBrokerConnection();
-    const instruments = await fetchBrokerSymbols(account.account_id);
+    const selected = markets.viewed;
+    if (!selected) throw new Error('Select an account to load instruments.');
+    const account = await fetchBrokerConnection(selected.account_id);
+    if (request !== generation) return;
+    if (account.environment !== selected.environment)
+      throw new Error(
+        'Broker environment changed. Reload the instrument list.',
+      );
+    const instruments = await fetchBrokerSymbols(
+      account.account_id,
+      account.environment,
+    );
     if (request !== generation) return;
     connection.value = account;
     symbols.value = instruments;
@@ -110,7 +122,7 @@ async function selectInstrument(id: number | null) {
   }
 }
 
-onMounted(loadSymbols);
+watch(() => markets.viewed, loadSymbols, { immediate: true, flush: 'sync' });
 onUnmounted(() => {
   generation += 1;
 });

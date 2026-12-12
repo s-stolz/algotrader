@@ -49,7 +49,7 @@ async def intervene(
 ) -> dict:
     if action.account_id != str(account_id):
         raise HTTPException(403, "Account mismatch")
-    entry = enrolled_account(container, action.account_id)
+    entry = enrolled_account(container, action.account_id, action.environment)
     broker = entry.host.broker_client
     try:
         session = broker.trading_session(int(account_id))
@@ -72,3 +72,25 @@ async def readback(
     if action.account_id != str(account_id):
         raise HTTPException(403, "Account mismatch")
     return await host.broker_client.intervene(action, readback=True)
+
+
+@router.get("/{environment}/{account_id}")
+async def selected_snapshot(
+    environment: str,
+    account_id: str,
+    history_from: int | None = None,
+    container: ServiceContainer = Depends(get_container),
+) -> dict[str, Any]:
+    entry = container.accounts.get(account_id)
+    if entry is None or entry.environment != environment:
+        raise HTTPException(403, "Account unauthorized")
+    if not entry.available:
+        if entry.lifecycle.health_component()["status"] != "up":
+            raise HTTPException(403, "Renew account authorization")
+        raise HTTPException(503, "Broker disconnected")
+    try:
+        return await entry.host.broker_client.account_snapshot(int(account_id), history_from)
+    except PermissionError as exc:
+        raise HTTPException(403, "Account unauthorized") from exc
+    except (RuntimeError, TimeoutError) as exc:
+        raise HTTPException(503, "Broker disconnected") from exc

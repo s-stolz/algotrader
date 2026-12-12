@@ -4,6 +4,9 @@ import { createPinia, setActivePinia } from 'pinia';
 import { defineComponent, h } from 'vue';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { useMarketsStore } from '@/stores/marketsStore';
+import { seedBrokerMarket } from '../../../fixtures/brokerMarket';
+import { deferred } from '../../../executionLogFixtures';
 import { deleteCandles } from '@/api/candleClient';
 import { deleteMarket, fetchMarkets } from '@/api/marketClient';
 import type { Market } from '@/types/contracts';
@@ -96,13 +99,30 @@ describe('RemoveMarketModal', () => {
     },
   );
 
+  it('does not reopen the previous account chart after a delayed deletion', async () => {
+    const broker = seedBrokerMarket();
+    const result = deferred<Awaited<ReturnType<typeof deleteCandles>>>();
+    vi.mocked(deleteCandles).mockReturnValueOnce(result.promise);
+    const wrapper = mountModal();
+    await wrapper.setProps({ market: broker });
+    await wrapper.find('.button-remove').trigger('click');
+    const markets = useMarketsStore();
+    markets.selectAccount({ ...markets.viewed!, account_id: '23' });
+    result.resolve({ status: 'deleted', deleted_count: 1 });
+    await flushPromises();
+    expect(wrapper.emitted('market-removed')).toBeUndefined();
+  });
+
   it('deletes candle data through the typed client and emits market-removed', async () => {
     const wrapper = mountModal();
 
     await wrapper.findAll('.button-remove')[0].trigger('click');
     await flushPromises();
 
-    expect(deleteCandles).toHaveBeenCalledWith('EURUSD', { exchange: 'FX' });
+    expect(deleteCandles).toHaveBeenCalledWith('EURUSD', {
+      exchange: 'FX',
+      marketId: 1,
+    });
     expect(wrapper.emitted('market-removed')).toEqual([[market]]);
   });
 
@@ -112,7 +132,10 @@ describe('RemoveMarketModal', () => {
     await wrapper.findAll('.button-remove')[1].trigger('click');
     await flushPromises();
 
-    expect(deleteMarket).toHaveBeenCalledWith('EURUSD', { exchange: 'FX' });
+    expect(deleteMarket).toHaveBeenCalledWith('EURUSD', {
+      exchange: 'FX',
+      marketId: 1,
+    });
     expect(fetchMarkets).toHaveBeenCalledOnce();
     expect(wrapper.emitted('market-removed')).toBeUndefined();
   });

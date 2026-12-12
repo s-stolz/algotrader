@@ -15,7 +15,6 @@ import { flushPromises } from '@vue/test-utils';
 import { describe, expect, it } from 'vitest';
 import { type CandleUpdateMessage } from '@/types/contracts';
 import { useBacktestOverlayStore } from '@/stores/backtestOverlayStore';
-import { useMarketsStore } from '@/stores/marketsStore';
 
 describe('ChartArea overlays', () => {
   setupChartAreaTests();
@@ -87,17 +86,6 @@ describe('ChartArea overlays', () => {
 
   it('hides mismatched overlays and offers a compact restore control', async () => {
     const { currentTimeframeStore } = setupStores('M15');
-    useMarketsStore().all = [
-      {
-        symbol_id: 1,
-        source_type: 'broker',
-        symbol: 'EURUSD',
-        exchange: 'FX',
-        market_type: 'forex',
-        min_move: 0.0001,
-        timezone: 'UTC',
-      },
-    ];
     const store = useBacktestOverlayStore();
     store.selectedRun = backtestRun();
     store.selectedRunId = store.selectedRun.run_id;

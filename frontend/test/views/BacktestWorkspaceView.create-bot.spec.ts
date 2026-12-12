@@ -59,7 +59,7 @@ async function sweep() {
   }));
   const records: unknown[] = [];
   vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
-    if (path.endsWith('/account'))
+    if (path.split('?')[0].endsWith('/account'))
       return Response.json({
         accountId: '77',
         environment: 'demo',

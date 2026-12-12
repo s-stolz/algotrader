@@ -67,7 +67,7 @@ async def recover_snapshot(
     boundary = supervisor.history_boundary(snapshot.environment, snapshot.account_id)
     if boundary is None or snapshot.history_from <= boundary:
         return snapshot
-    result = await client.get("/accounts/configured", params={"history_from": boundary})
+    result = await client.get(result.request.url.path, params={"history_from": boundary})
     if result.status_code in (401, 403):
         raise HTTPException(403, "Unauthorized")
     result.raise_for_status()
@@ -77,11 +77,19 @@ async def recover_snapshot(
     return recovered
 
 
+def snapshot_path(environment: str | None, account_id: str | None) -> str:
+    if environment is None and account_id is None:
+        return "/accounts/configured"
+    if not environment or not account_id or not account_id.isascii() or not account_id.isdecimal():
+        raise HTTPException(422, "Expected account and environment")
+    return f"/accounts/{environment}/{account_id}"
+
+
 async def baseline(
     broker_url: str, transport: httpx.AsyncBaseTransport | None, supervisor: Supervisor, route: str
 ) -> dict:
     async with httpx.AsyncClient(base_url=broker_url, transport=transport, timeout=45) as client:
-        result = await client.get("/accounts/configured")
+        result = await client.get(snapshot_path(*route.split(":", 1)))
         result.raise_for_status()
         snapshot = await recover_snapshot(client, result, supervisor)
         if not snapshot.cursor or f"{snapshot.environment}:{snapshot.account_id}" != route:
@@ -157,24 +165,37 @@ def create_app(
         return {"status": "ok"}
 
     @app.get("/account", response_model_exclude_unset=True)
-    async def account(response: Response, refresh: bool = False) -> Snapshot:
+    async def account(
+        response: Response,
+        refresh: bool = False,
+        environment: Literal["demo", "live"] | None = None,
+        account_id: str | None = None,
+    ) -> Snapshot:
+        path = snapshot_path(environment, account_id)
         response.headers["Cache-Control"] = "no-store"
         try:
             async with httpx.AsyncClient(
                 base_url=broker_url, transport=transport, timeout=45
             ) as client:
-                result = await client.get("/accounts/configured")
+                result = await client.get(path)
                 if result.status_code in (401, 403):
                     raise HTTPException(403, "Unauthorized")
                 result.raise_for_status()
+                identity = Snapshot.model_validate_json(result.content)
+                if account_id and (identity.environment, identity.account_id) != (
+                    environment,
+                    account_id,
+                ):
+                    raise ContinuityError
                 if supervisor:
                     return await workspace_snapshot(client, result, supervisor, actions, refresh)
-                return Snapshot.model_validate_json(result.content)
+                return identity
         except (httpx.HTTPError, ValidationError, ContinuityError, TimeoutError) as exc:
             raise HTTPException(503, "Broker disconnected") from exc
 
-    async def trading_account():
-        return (await account(Response())).model_dump(by_alias=True)
+    async def trading_account(environment, account_id):
+        snapshot = await account(Response(), environment=environment, account_id=account_id)
+        return snapshot.model_dump(by_alias=True)
 
     executions = Executions(supervisor, trading_account)
     app.include_router(bot_router(directory, executions))

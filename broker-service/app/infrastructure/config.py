@@ -185,8 +185,10 @@ class ServiceContainer:
         await self.redis.aclose()
 
     @property
-    def broker_connected(self) -> bool:
-        return all(host.broker_client.is_connected for host in self.hosts.values())
+    def ctrader_connections(self) -> dict[str, bool]:
+        return {
+            environment: host.broker_client.is_connected for environment, host in self.hosts.items()
+        }
 
     @property
     def active_streams(self) -> int:

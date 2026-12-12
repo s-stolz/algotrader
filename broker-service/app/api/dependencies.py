@@ -65,15 +65,17 @@ async def resolve_broker_host(
         selected = request.query_params.get("account_id", container.credentials.account_id)
     else:
         selected = request.headers.get("X-Account-Id", "")
-    entry = enrolled_account(container, selected)
+    entry = enrolled_account(container, selected, request.headers.get("X-Broker-Environment"))
     if request.method not in {"GET", "HEAD"}:
         await verify_access(entry, require_trading=require_trading)
     return entry.host
 
 
-def enrolled_account(container: ServiceContainer, selected: str) -> EnrolledAccount:
+def enrolled_account(
+    container: ServiceContainer, selected: str, expected: str | None = None
+) -> EnrolledAccount:
     entry = container.accounts.get(selected)
-    if entry is None:
+    if entry is None or (expected is not None and expected != entry.environment):
         raise HTTPException(403, "Broker account is not enrolled")
     if not entry.available:
         raise account_unavailable()

@@ -16,6 +16,7 @@ from app.indicator_api_client import IndicatorApiClient
 from app.redis_consumer import RedisConsumer
 from app.subscription_manager import SubscriptionManager
 from app.workspace_events import WorkspaceBridge
+from db_accessor_client import AsyncDatabaseAccessorClient
 from db_accessor_client.market_sources import BrokerMarketResolver
 from redis.asyncio import Redis
 from websockets.asyncio.server import ServerConnection
@@ -35,6 +36,7 @@ class WebSocketServer:
         self.indicator_api_client: Optional[IndicatorApiClient] = None
         self.redis_consumer: Optional[RedisConsumer] = None
         self.subscription_manager: Optional[SubscriptionManager] = None
+        self.additional: dict[str, SubscriptionManager] = {}
         self.health_app: Optional[web.Application] = None
         self.health_runner: Optional[web.AppRunner] = None
         self._shutdown_lock = asyncio.Lock()
@@ -43,33 +45,43 @@ class WebSocketServer:
         self.backtest_events: BacktestEventBridge | None = None
         self.history_download_events: HistoryDownloadEventBridge | None = None
 
-    async def initialize(self):
-        self.broker_client = BrokerClient(
-            self.config["broker_service_url"], self.config["account_id"]
-        )
-
-        self.indicator_api_client = IndicatorApiClient(
-            self.config["indicator_api_url"],
-            self.config["account_id"],
-        )
-
-        self.redis_consumer = RedisConsumer(
+    async def connect_market(self, account: str, environment: str) -> SubscriptionManager:
+        consumer = RedisConsumer(
             redis_host=self.config["redis_host"],
             redis_port=self.config["redis_port"],
-            account_id=self.config["account_id"],
+            account_id=account,
             block_ms=self.config["redis_block_ms"],
             batch_size=self.config["redis_batch_size"],
         )
-
-        self.subscription_manager = SubscriptionManager(
-            self.broker_client,
-            self.redis_consumer,
-            self.indicator_api_client,
-            BrokerMarketResolver(self.config["account_id"], self.config["broker_environment"]),
+        manager = SubscriptionManager(
+            BrokerClient(self.config["broker_service_url"], account),
+            consumer,
+            IndicatorApiClient(self.config["indicator_api_url"], account),
+            BrokerMarketResolver(account, environment),
         )
+        consumer.subscription_manager = manager
+        await consumer.connect()
+        return manager
 
-        self.redis_consumer.subscription_manager = self.subscription_manager
-        await self.redis_consumer.connect()
+    async def market_manager(self, market_id: int) -> SubscriptionManager:
+        assert self.subscription_manager is not None
+        if self.additional:
+            async with AsyncDatabaseAccessorClient() as client:
+                market = await client.get_market_by_id(market_id)
+            account = str(market.get("broker_account_id"))
+            if account in self.additional:
+                return self.additional[account]
+        return self.subscription_manager
+
+    async def initialize(self):
+        self.subscription_manager = await self.connect_market(
+            self.config["account_id"], self.config["broker_environment"]
+        )
+        self.broker_client = self.subscription_manager.broker_client
+        self.indicator_api_client = self.subscription_manager.indicator_api_client
+        self.redis_consumer = self.subscription_manager.redis_consumer
+        for account, environment in json.loads(os.getenv("BROKER_ADDITIONAL_ROUTES", "{}")).items():
+            self.additional[account] = await self.connect_market(account, environment)
         self.workspace = WorkspaceBridge(
             Redis.from_url(
                 os.getenv("REDIS_URL", "redis://redis:6379/0"),
@@ -111,6 +123,8 @@ class WebSocketServer:
     async def handle_client(self, websocket: ServerConnection):
         assert self.subscription_manager is not None
         client_id = self.subscription_manager.register_client(websocket)
+        for manager in self.additional.values():
+            manager.register_client(websocket, client_id)
         logger.info("Client connected", extra={"event": "client_connected", "client_id": client_id})
 
         try:
@@ -130,7 +144,8 @@ class WebSocketServer:
                 self.workspace.unsubscribe(websocket)
             if self.history_download_events is not None:
                 self.history_download_events.unsubscribe(websocket)
-            await self.subscription_manager.unregister_client(client_id)
+            for manager in (self.subscription_manager, *self.additional.values()):
+                await manager.unregister_client(client_id)
 
     async def handle_message(
         self, websocket: ServerConnection, client_id: int, message_data: Union[str, bytes]
@@ -171,7 +186,8 @@ class WebSocketServer:
         assert self.subscription_manager is not None
         market_id = self._market_id(message)
         if message["type"] == "subscribeHistoryDownloads":
-            await self.subscription_manager.market_resolver.resolve_stored(market_id)
+            manager = await self.market_manager(market_id)
+            await manager.market_resolver.resolve_stored(market_id)
             if self.history_download_events is not None:
                 await self.history_download_events.subscribe(websocket, market_id)
         elif self.history_download_events is not None:
@@ -199,9 +215,8 @@ class WebSocketServer:
         if not isinstance(timeframe, str):
             raise ValueError("Missing timeframe")
 
-        await self.subscription_manager.subscribe_candles(
-            client_id, market_id, timeframe, **self._handoff(message)
-        )
+        manager = await self.market_manager(market_id)
+        await manager.subscribe_candles(client_id, market_id, timeframe, **self._handoff(message))
         await websocket.send(
             json.dumps({"type": "subscribed", "market_id": market_id, "timeframe": timeframe})
         )
@@ -218,7 +233,8 @@ class WebSocketServer:
         if not isinstance(timeframe, str):
             raise ValueError("Missing timeframe")
 
-        await self.subscription_manager.unsubscribe_candles(client_id, market_id, timeframe)
+        for manager in (self.subscription_manager, *self.additional.values()):
+            await manager.unsubscribe_candles(client_id, market_id, timeframe)
 
     async def _handle_subscribe_indicator_message(
         self,
@@ -236,7 +252,8 @@ class WebSocketServer:
         if not isinstance(timeframe, str) or indicator_id is None or client_indicator_id is None:
             raise ValueError("Missing symbol, timeframe, indicatorId, or clientIndicatorId")
 
-        result = await self.subscription_manager.subscribe_indicator(
+        manager = await self.market_manager(market_id)
+        result = await manager.subscribe_indicator(
             client_id=client_id,
             market_id=market_id,
             timeframe=timeframe,
@@ -274,14 +291,15 @@ class WebSocketServer:
         if not isinstance(timeframe, str) or indicator_id is None or client_indicator_id is None:
             raise ValueError("Missing symbol, timeframe, indicatorId, or clientIndicatorId")
 
-        await self.subscription_manager.unsubscribe_indicator(
-            client_id=client_id,
-            market_id=market_id,
-            timeframe=timeframe,
-            indicator_id=int(indicator_id),
-            parameters=parameters,
-            **({"client_indicator_id": client_indicator_id} if self._handoff(message) else {}),
-        )
+        for manager in (self.subscription_manager, *self.additional.values()):
+            await manager.unsubscribe_indicator(
+                client_id=client_id,
+                market_id=market_id,
+                timeframe=timeframe,
+                indicator_id=int(indicator_id),
+                parameters=parameters,
+                **({"client_indicator_id": client_indicator_id} if self._handoff(message) else {}),
+            )
 
         await websocket.send(
             json.dumps(
@@ -350,6 +368,11 @@ class WebSocketServer:
                 await self.history_download_events.close()
                 self.history_download_events = None
 
+            for manager in self.additional.values():
+                await manager.redis_consumer.disconnect()
+                await manager.indicator_api_client.close()
+                await manager.broker_client.close()
+            self.additional.clear()
             if self.redis_consumer:
                 await self.redis_consumer.disconnect()
                 self.redis_consumer = None

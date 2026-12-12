@@ -69,7 +69,7 @@ class BackfillRangeTests(unittest.TestCase):
         ]:
             with self.subTest(latest=latest):
                 service.db_client.get_latest_m1_candle.return_value = latest
-                watermark = service._get_frozen_watermark("EURUSD", "")
+                watermark = service._get_frozen_watermark(service.runtime_states[0])
                 self.assertEqual(watermark, expected)
 
     def test_redis_socket_timeout_exceeds_block_window(self) -> None:

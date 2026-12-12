@@ -4,7 +4,17 @@ import type {
   WorkspaceMessage,
 } from '@/types/workspaceContracts';
 import { wsService } from '@/utils/websocketService';
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
+import type { ViewedAccount } from '@/types/brokerContracts';
+import { withQuery } from '@/api/http';
+import {
+  watch,
+  type Ref,
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  shallowRef,
+} from 'vue';
 
 export interface Activity {
   id: string;
@@ -43,7 +53,10 @@ export function utc(time: number | null) {
     : new Date(time).toISOString().replace('T', ' ').replace('Z', ' UTC');
 }
 
-export function useAccount() {
+export function useAccount(
+  viewed?: Ref<ViewedAccount | null>,
+  reloadAccounts?: (signal: AbortSignal) => Promise<void> | undefined,
+) {
   const account = shallowRef<Account | null>(null);
   const actions = useManualActions(account);
   const botRevision = ref(0);
@@ -78,14 +91,37 @@ export function useAccount() {
   function refresh() {
     void join(true);
   }
+  if (viewed)
+    watch(
+      viewed,
+      (next, previous) => {
+        if (
+          next?.account_id === previous?.account_id &&
+          next?.environment === previous?.environment
+        )
+          return;
+        if (
+          account.value?.accountId !== next?.account_id ||
+          account.value?.environment !== next?.environment
+        )
+          account.value = null;
+        refresh();
+      },
+      { flush: 'sync' },
+    );
   async function join(force: boolean) {
+    const selection = viewed?.value;
     invalidate();
     connection.value = 'Connecting';
     controller = new AbortController();
     const { signal } = controller;
     try {
       const response = await fetch(
-        force ? '/api/live/account?refresh=true' : '/api/live/account',
+        withQuery('/api/live/account', {
+          refresh: force ? 'true' : undefined,
+          environment: selection?.environment,
+          account_id: selection?.account_id,
+        }),
         { signal },
       );
       if (signal.aborted) return;
@@ -96,6 +132,16 @@ export function useAccount() {
       if (!response.ok) throw new Error();
       const snapshot: Account = await response.json();
       if (signal.aborted) return;
+      if (
+        selection &&
+        (selection.account_id !== snapshot.accountId ||
+          selection.environment !== snapshot.environment)
+      )
+        throw new Error();
+      if (selection && reloadAccounts) {
+        await reloadAccounts(signal);
+        if (signal.aborted) return;
+      }
       account.value = snapshot;
       actions.restore(snapshot);
       botRevision.value++;
@@ -190,7 +236,7 @@ export function useAccount() {
     if (connection.value === 'Unauthorized')
       return {
         label: 'Unauthorized',
-        detail: 'Authorize the configured cTrader account.',
+        detail: 'Reconnect this account in cTrader setup to renew access.',
         tone: 'error',
       } as const;
     if (connection.value === 'Disconnected')
@@ -211,7 +257,10 @@ export function useAccount() {
         detail: 'Refresh to see current account values.',
         tone: 'warning',
       } as const;
-    if (account.value?.permission === 'Monitoring only')
+    if (
+      account.value?.permission === 'Monitoring only' ||
+      viewed?.value?.can_trade === false
+    )
       return {
         label: 'Monitoring only',
         detail: 'Connected with view access only.',
@@ -223,12 +272,20 @@ export function useAccount() {
       tone: 'success',
     } as const;
   });
+  const canTrade = computed(
+    () =>
+      connection.value === 'Connected' &&
+      !stale.value &&
+      account.value?.permission === 'Trading' &&
+      (!viewed || !!viewed.value?.can_trade),
+  );
   return {
     account,
     connection,
     stale,
     refresh,
     status,
+    canTrade,
     botRevision,
     ...actions,
   };

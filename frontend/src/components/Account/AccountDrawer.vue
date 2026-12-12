@@ -12,26 +12,32 @@ import ChevronUpOutline from '@vicons/ionicons5/es/ChevronUpOutline';
 import { useExecutionLogStore } from '@/stores/executionLogStore';
 
 import RefreshOutline from '@vicons/ionicons5/es/RefreshOutline';
+import AccountPicker from './AccountPicker.vue';
+import { useMarketsStore } from '@/stores/marketsStore';
+import { storeToRefs } from 'pinia';
 import { useAccount, utc } from './useAccount';
 import StatusTag from './StatusTag.vue';
 import BacktestHistory from './BacktestHistory.vue';
 import RowAction from './RowAction.vue';
 import { unresolved, labels } from './useManualActions';
 import BotPanel from './bots/BotPanel.vue';
-import { accountKey, identity, type Account } from './bots/botConfiguration';
+import { accountKey, type Account } from './bots/botConfiguration';
 import './drawer.css';
 const log = useExecutionLogStore();
+const picker = ref<InstanceType<typeof AccountPicker>>();
+const { viewed: viewedAccount } = storeToRefs(useMarketsStore());
 const {
   account,
   connection,
   stale,
   status,
   refresh,
+  canTrade,
   results,
   submit,
   check,
   botRevision,
-} = useAccount();
+} = useAccount(viewedAccount, (signal) => picker.value?.load(signal));
 const expanded = defineModel<boolean>({ required: true });
 const section = ref('Positions');
 const action = computed(() =>
@@ -149,39 +155,14 @@ if (log.consumesSpace) open('Trades');
         @keydown="menuKey"
         @update:value="toggle"
       />
-      <div
-        v-if="otherAccount"
-        class="rail-account"
-        >{{ identity(otherAccount)
-        }}<n-button
-          size="small"
-          circle
-          quaternary
-          aria-label="Collapse drawer"
-          @click="close"
-          ><n-icon :component="ChevronDownOutline" /></n-button></div
-      ><div
-        v-else
-        class="rail-account"
-      >
+      <div class="rail-account">
         <StatusTag v-bind="status" />
-        <div
-          v-if="account"
-          class="account-trigger"
-        >
-          <span
-            >{{ account.broker }} · {{ account.accountId }} ·
-            {{ account.environment }}</span
-          >
-          <span class="equity-label">{{
-            stale ? 'Stale equity' : 'Equity'
-          }}</span>
-          <strong>{{
-            account.currency === 'USD'
-              ? '$' + amount(account.equity)
-              : amount(account.equity) + ' ' + (account.currency ?? '')
-          }}</strong>
-        </div>
+        <AccountPicker
+          ref="picker"
+          :account="account"
+          :amount="amount"
+          :stale="stale"
+        />
         <n-button
           quaternary
           circle
@@ -210,7 +191,11 @@ if (log.consumesSpace) open('Trades');
     <BotPanel
       :visible="botTab"
       :revision="botRevision"
-      :permission="account?.permission"
+      :permission="
+        viewedAccount?.can_trade === false
+          ? 'Monitoring only'
+          : account?.permission
+      "
       :connection="connection"
       :viewed="viewed ?? undefined"
       @account="botAccount = $event"
@@ -278,7 +263,7 @@ if (log.consumesSpace) open('Trades');
                       :account="account"
                       :action="action"
                       :disabled="
-                        status.label !== 'Ready' ||
+                        !canTrade ||
                         outcomes.some(
                           (item) =>
                             item.targetId === row.id && unresolved(item),

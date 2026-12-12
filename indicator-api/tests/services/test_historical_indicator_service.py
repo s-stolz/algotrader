@@ -42,7 +42,7 @@ class HistoricalIndicatorTests(unittest.IsolatedAsyncioTestCase):
             tensor.data[:, 0, :], index=self.times, columns=pd.Index(CurrencyStrength.spec.outputs)
         ).dropna()
 
-    async def _fetch(self, *, symbol, timeframe, start_ms, end_ms, limit, exchange):
+    async def _fetch(self, *, symbol, timeframe, start_ms, end_ms, limit, exchange, market_id=None):
         self.calls.append(
             dict(
                 symbol=symbol,

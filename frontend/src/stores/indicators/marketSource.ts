@@ -2,7 +2,7 @@ import { useMarketsStore } from '../marketsStore';
 import { useCurrentMarketStore } from '../currentMarketStore';
 
 export function findLiveMarket(symbol: string, exchange: string | null) {
-  const matches = useMarketsStore().all.filter(
+  const matches = useMarketsStore().visible.filter(
     (market) =>
       market.source_type === 'broker' &&
       market.symbol === symbol &&
@@ -15,7 +15,7 @@ export function resolveIndicatorInputs(
   chartMarketId: number,
   symbols: string[],
 ) {
-  const chart = useMarketsStore().all.find(
+  const chart = useMarketsStore().visible.find(
     (market) => market.symbol_id === chartMarketId,
   );
   if (chart?.source_type !== 'broker')

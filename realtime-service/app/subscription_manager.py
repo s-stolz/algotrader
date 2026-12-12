@@ -45,9 +45,10 @@ class SubscriptionManager:
         self.chart_channels: dict[str, ChartFanout] = {}
         self.next_client_id = 1
 
-    def register_client(self, ws: ServerConnection) -> int:
-        client_id = self.next_client_id
-        self.next_client_id += 1
+    def register_client(self, ws: ServerConnection, client_id: int | None = None) -> int:
+        if client_id is None:
+            client_id = self.next_client_id
+            self.next_client_id += 1
         self.clients[client_id] = ws
         self.client_subscriptions[client_id] = set()
         self.client_indicator_bindings[client_id] = {}

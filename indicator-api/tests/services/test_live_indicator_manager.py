@@ -13,6 +13,24 @@ from tests.live_market_fixtures import live_market_resolver, subscribed_candle_r
 
 
 class LiveCandleCompatibilityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_history_for_an_equal_symbol_cannot_seed_another_market(self):
+        cache = CandleCache()
+        frame = pd.DataFrame(
+            {field: [1.0, 2.0, 3.0] for field in ("open", "high", "low", "close", "volume")},
+            index=pd.to_datetime([0, 60000, 120000], unit="ms", utc=True),
+        )
+        cache.put(exchange="BROKER", symbol="BTCUSD", timeframe="M5", candles=frame, market_id=1)
+        manager = LiveIndicatorManager(cache)
+        spec = LiveStreamSpec("23", "BTCUSD", "M5", 1, "BROKER", {"window": 2}, 2)
+        with patch(
+            "app.services.live_indicator_manager.get_candles",
+            new=AsyncMock(return_value=frame * 10),
+        ):
+            engine, _, source = await manager._start_rolling(spec)
+        self.assertEqual(source, "database")
+        result = engine.on_bar("M5", 300000, np.full((1, 5), 40.0))
+        self.assertEqual(result["sma"].data[0, 0, 0, 0], 35.0)
+
     async def test_partial_cold_history_reaches_rsi_readiness_on_the_next_candle(self):
         manager = LiveIndicatorManager(CandleCache())
         spec = LiveStreamSpec("123", "TEST", "M1", 2, "BROKER", {"length": 3}, 1)
@@ -45,6 +63,7 @@ class LiveCandleCompatibilityTests(unittest.IsolatedAsyncioTestCase):
     async def test_compact_candles_update_indicator_values(self):
         cache = CandleCache()
         cache.put(
+            market_id=1,
             exchange="BROKER",
             symbol="EURUSD",
             timeframe="M1",

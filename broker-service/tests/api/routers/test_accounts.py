@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from app.api.dependencies import get_account_service
@@ -23,6 +24,32 @@ class AccountsRouterTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SnapshotTests(unittest.IsolatedAsyncioTestCase):
+    async def test_selected_snapshot_uses_the_enrolled_grant_and_environment(self):
+        with patch.object(CtraderClient, "_create_client"):
+            broker = CtraderClient(Mock(account_id="1", host_type="live", access_token="primary"))
+        broker.bind_account(1, lambda: "primary")
+        broker.bind_account(2, lambda: "selected")
+        app = FastAPI()
+        app.include_router(accounts.router)
+        app.state.container = SimpleNamespace(
+            accounts={
+                "2": SimpleNamespace(
+                    environment="live", host=SimpleNamespace(broker_client=broker), available=True
+                )
+            }
+        )
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            with patch.object(
+                broker,
+                "_send_request",
+                AsyncMock(return_value=api.ProtoOAGetAccountListByAccessTokenRes()),
+            ) as send:
+                self.assertEqual((await client.get("/accounts/demo/2")).status_code, 403)
+                self.assertEqual((await client.get("/accounts/live/2")).status_code, 403)
+                self.assertEqual(
+                    [call.args[0].accessToken for call in send.await_args_list], ["selected"]
+                )
+
     async def test_only_confirmed_access_failures_require_reauthorization(self):
         access = api.ProtoOAGetAccountListByAccessTokenRes()
         access.ctidTraderAccount.add(ctidTraderAccountId=123, isLive=False)
@@ -209,7 +236,9 @@ class InterventionTests(unittest.IsolatedAsyncioTestCase):
     async def test_unavailable_account_reports_non_dispatch_until_recovery(self):
         broker = Mock(intervene=AsyncMock())
         broker.intervene.return_value = {"status": "pending", "orderId": "5"}
-        entry = Mock(available=False, host=Mock(broker_client=broker), read=AsyncMock())
+        entry = Mock(
+            environment="demo", available=False, host=Mock(broker_client=broker), read=AsyncMock()
+        )
         app = FastAPI()
         app.state.container = Mock(accounts={"42": entry})
         app.include_router(accounts.router)
@@ -226,6 +255,9 @@ class InterventionTests(unittest.IsolatedAsyncioTestCase):
         )
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             client.headers["X-Account-Id"] = "42"
+            result = await client.post("/accounts/actions", json=dict(data, environment="live"))
+            self.assertEqual(result.status_code, 403)
+            broker.intervene.assert_not_awaited()
             entry.read.return_value = None
             for entry.available in (False, True):
                 result = await client.post("/accounts/actions", json=data)
@@ -246,7 +278,10 @@ class InterventionTests(unittest.IsolatedAsyncioTestCase):
         broker._authorized_accounts.add(42)
         access = Mock(can_trade=True)
         entry = Mock(
-            available=True, host=Mock(broker_client=broker), read=AsyncMock(return_value=access)
+            environment="demo",
+            available=True,
+            host=Mock(broker_client=broker),
+            read=AsyncMock(return_value=access),
         )
         app.state.container = Mock(accounts={"42": entry})
         book = api.ProtoOAReconcileRes(ctidTraderAccountId=42)
@@ -363,7 +398,9 @@ class SessionRaceTests(unittest.IsolatedAsyncioTestCase):
         self.broker = broker
         self.app = app
 
-        entry = Mock(available=True, host=Mock(broker_client=broker), read=self.verify)
+        entry = Mock(
+            environment="demo", available=True, host=Mock(broker_client=broker), read=self.verify
+        )
         app.state.container = Mock(accounts={"42": entry})
 
     def interrupt(self):

@@ -1,7 +1,8 @@
 """Configuration management for the ingestion service."""
 
+import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
 
@@ -25,6 +26,7 @@ class Config:
     recovery_backoff_max_seconds: int
 
     broker_environment: str = "demo"
+    additional_routes: dict[str, str] = field(default_factory=dict)
     api_port: int = 8080
     history_lookback_days: int | None = 90
     history_start_date: str | None = None
@@ -73,6 +75,7 @@ def load_config() -> Config:
     days = os.getenv("INGESTION_HISTORY_LOOKBACK_DAYS", "90").strip()
     start = os.getenv("INGESTION_HISTORY_START_DATE", "").strip()
     config = Config(
+        additional_routes=json.loads(os.getenv("BROKER_ADDITIONAL_ROUTES", "{}")),
         broker_environment=os.getenv("CTRADER_HOST_TYPE", "demo"),
         api_port=int(os.getenv("INGESTION_API_PORT", "8080")),
         history_lookback_days=int(days) if days else None,

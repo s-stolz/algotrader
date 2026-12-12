@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -441,6 +442,11 @@ def build_env(
         "ACCOUNT_ID": secrets.get("ACCOUNT_ID", ""),
         "CTRADER_HOST_TYPE": secrets.get("CTRADER_HOST_TYPE", ""),
     }
+    if additional := secrets.get("CTRADER_ADDITIONAL_ACCOUNTS"):
+        routes = {key: grant["CTRADER_HOST_TYPE"] for key, grant in json.loads(additional).items()}
+        if any(not key.isdecimal() or host not in ("demo", "live") for key, host in routes.items()):
+            raise ValueError("Invalid cTrader account route")
+        runtime_secrets_env["BROKER_ADDITIONAL_ROUTES"] = json.dumps(routes, separators=(",", ":"))
     broker_secrets_env = {
         "CTRADER_CLIENT_ID": secrets.get("CTRADER_CLIENT_ID", ""),
         "CTRADER_SECRET": secrets.get("CTRADER_SECRET", ""),

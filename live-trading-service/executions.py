@@ -157,7 +157,7 @@ class Executions:
                 return previous
         config = bot["configuration"]
         strategy = await asyncio.to_thread(revision, config)
-        view = await self.account()
+        view = await self.account(environment, account_id)
         if (view["environment"], view["accountId"]) != (environment, account_id):
             raise HTTPException(403, "Trading Account unavailable")
         if reason := restriction(view, bot["instrument_id"]):

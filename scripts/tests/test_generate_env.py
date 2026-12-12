@@ -41,6 +41,18 @@ class GeneratedEnvironmentPreservationTests(unittest.TestCase):
         self.assertNotIn("CTRADER_SECRET", shared | database | runtime)
         self.assertEqual(shared["VITE_PROXY_INGESTION_TARGET"], "http://ingestion-service:8080")
 
+    def test_additional_routes_exclude_credentials(self):
+        _, _, runtime, _ = generate_env.build_env(
+            generate_env.read_yaml(generate_env.TOPOLOGY_PATH),
+            {
+                "CTRADER_ADDITIONAL_ACCOUNTS": json.dumps(
+                    {"23": {"CTRADER_HOST_TYPE": "live", "CTRADER_SECRET": "hidden"}}
+                )
+            },
+        )
+        self.assertEqual(json.loads(runtime["BROKER_ADDITIONAL_ROUTES"]), {"23": "live"})
+        self.assertNotIn("hidden", str(runtime))
+
     def test_component_tuning_changes_only_its_runtime_variables(self) -> None:
         cases = (
             (

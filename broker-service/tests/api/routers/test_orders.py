@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from app.api.routers import orders
 from app.domain.value_objects import AccountId
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 
 from .fakes import FakeOrderService
 
@@ -31,6 +36,46 @@ def _request_with_json(payload: dict):
 
 
 class OrdersRouterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cancel_keeps_its_account_while_another_view_opens(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+        sent = []
+
+        async def cancel(account, order):
+            started.set()
+            await release.wait()
+            sent.append((int(account), int(order)))
+
+        def entry(environment, trading):
+            return SimpleNamespace(
+                environment=environment,
+                available=True,
+                read=AsyncMock(return_value=SimpleNamespace(can_trade=trading)),
+                host=SimpleNamespace(
+                    order_service=SimpleNamespace(
+                        cancel_order=cancel, get_open_orders=AsyncMock(return_value=[])
+                    )
+                ),
+            )
+
+        app = FastAPI()
+        app.include_router(orders.router)
+        app.state.container = SimpleNamespace(
+            accounts={"42": entry("demo", True), "23": entry("live", False)}
+        )
+        demo = {"X-Account-Id": "42", "X-Broker-Environment": "demo"}
+        live = {"X-Account-Id": "23", "X-Broker-Environment": "live"}
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            pending = asyncio.create_task(client.delete("/orders/44", headers=demo))
+            await asyncio.wait_for(started.wait(), 1)
+            self.assertEqual((await client.get("/orders/open", headers=live)).status_code, 200)
+            self.assertEqual((await client.delete("/orders/44", headers=live)).status_code, 403)
+            release.set()
+            self.assertEqual((await pending).status_code, 200)
+            wrong = demo | {"X-Broker-Environment": "live"}
+            self.assertEqual((await client.delete("/orders/44", headers=wrong)).status_code, 403)
+        self.assertEqual(sent, [(42, 44)])
+
     async def test_place_order(self) -> None:
         request = _request_with_json(
             {

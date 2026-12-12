@@ -69,7 +69,11 @@ describe('docked execution workspace', () => {
             deals: [],
           }),
         );
-      vi.stubGlobal('fetch', fetchSnapshot);
+      vi.stubGlobal('fetch', (input: string) =>
+        input === '/api/broker/connections'
+          ? Promise.resolve(new Response(null, { status: 503 }))
+          : fetchSnapshot(),
+      );
       const workspaceMounted = vi.fn();
       vi.mocked(wsService.close).mockClear();
       const chart = defineComponent({

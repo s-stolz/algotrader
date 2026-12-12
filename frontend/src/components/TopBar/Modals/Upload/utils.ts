@@ -1,6 +1,7 @@
 import { uploadCandleBatch } from '@/api/candleClient';
 import {
   type Candle,
+  type Market,
   type UploadColumnField,
   type UploadColumnMapping,
   type UploadFieldToIndexMapping,
@@ -291,9 +292,8 @@ function createCandleFromRow(
 }
 
 export async function uploadCandlesInBatches(
-  symbol: string,
+  market: Pick<Market, 'symbol_id' | 'symbol' | 'exchange'>,
   candles: Candle[],
-  exchange: string | null,
   onProgress?: UploadProgressCallback,
 ): Promise<void> {
   const batches: Candle[][] = [];
@@ -304,9 +304,10 @@ export async function uploadCandlesInBatches(
 
   for (let i = 0; i < batches.length; i++) {
     const payload = {
-      symbol,
+      market_id: market.symbol_id,
+      symbol: market.symbol,
+      exchange: market.exchange,
       candles: batches[i],
-      ...(exchange ? { exchange } : {}),
     };
 
     await uploadCandleBatch(payload);

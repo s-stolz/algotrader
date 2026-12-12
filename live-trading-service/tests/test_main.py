@@ -40,6 +40,55 @@ class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
             for status in (403, 503):
                 self.assertEqual((await client.get("/account")).status_code, status)
 
+    async def test_switch_and_recovery_keep_the_selected_broker_route(self):
+        from unittest.mock import AsyncMock, Mock
+
+        paths = []
+        state = dict(
+            accountId="42",
+            environment="live",
+            mode="HEDGED",
+            broker="B",
+            permission="Trading",
+            balance="0",
+            equity="0",
+            unrealized="0",
+            currency="USD",
+            usedMargin=None,
+            freeMargin=None,
+            positions=[],
+            orders=[],
+            deals=[],
+            moreDeals=False,
+            time=10,
+            cursor="1-0",
+            session="s",
+            balanceVersion=0,
+            symbols={},
+        )
+
+        def broker(request):
+            paths.append(str(request.url))
+            return httpx.Response(
+                200, json=dict(state, historyFrom=int(request.url.params.get("history_from", 5)))
+            )
+
+        supervisor = Mock(history_boundary=Mock(return_value=1), join=AsyncMock(return_value=state))
+        app = create_app("http://broker", httpx.MockTransport(broker), supervisor)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://live"
+        ) as client:
+            response = await client.get("/account?account_id=42&environment=live")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(
+                paths,
+                ["http://broker/accounts/live/42", "http://broker/accounts/live/42?history_from=1"],
+            )
+            self.assertEqual(
+                (await client.get("/account?account_id=42&environment=demo")).status_code, 503
+            )
+            self.assertEqual((await client.get("/account?account_id=42")).status_code, 422)
+
 
 class ManualActionTests(unittest.IsolatedAsyncioTestCase):
     async def test_delayed_ack_duplicate_and_permission_loss(self):

@@ -38,13 +38,16 @@ class CandleCache:
         )
 
     @staticmethod
-    def _cache_key(*, exchange: str | None, symbol: str, timeframe: str) -> str:
+    def _cache_key(
+        *, market_id: int | None, exchange: str | None, symbol: str, timeframe: str
+    ) -> str:
         exchange_part = (exchange or "na").upper()
-        return f"{exchange_part}:{symbol.upper()}:{timeframe.upper()}"
+        return f"{market_id}:{exchange_part}:{symbol.upper()}:{timeframe.upper()}"
 
     def put(
         self,
         *,
+        market_id: int | None = None,
         exchange: str | None,
         symbol: str,
         timeframe: str,
@@ -56,7 +59,9 @@ class CandleCache:
             return
 
         self._evict_expired()
-        key = self._cache_key(exchange=exchange, symbol=symbol, timeframe=timeframe)
+        key = self._cache_key(
+            market_id=market_id, exchange=exchange, symbol=symbol, timeframe=timeframe
+        )
         self._store.pop(key, None)
         expires_at = time.time() + self.ttl_seconds
         if valid_until is not None:
@@ -76,6 +81,7 @@ class CandleCache:
     def put_current(
         self,
         *,
+        market_id: int | None = None,
         exchange: str | None,
         symbol: str,
         timeframe: str,
@@ -101,6 +107,7 @@ class CandleCache:
             if end_ms < bucket_ms or not bucket_ms - period_ms <= last_ms <= bucket_ms:
                 return
         self.put(
+            market_id=market_id,
             exchange=exchange,
             symbol=symbol,
             timeframe=timeframe,
@@ -110,9 +117,18 @@ class CandleCache:
         )
 
     def get_handoff(
-        self, *, exchange: str | None, symbol: str, timeframe: str, engine_id: str, parameters: dict
+        self,
+        *,
+        market_id: int | None = None,
+        exchange: str | None,
+        symbol: str,
+        timeframe: str,
+        engine_id: str,
+        parameters: dict,
     ) -> IndicatorHandoff | None:
-        key = self._cache_key(exchange=exchange, symbol=symbol, timeframe=timeframe)
+        key = self._cache_key(
+            market_id=market_id, exchange=exchange, symbol=symbol, timeframe=timeframe
+        )
         seed_key = (key, engine_id, _handoff_parameters(parameters))
         item = self._handoffs.get(seed_key)
         if item is None:
@@ -127,6 +143,7 @@ class CandleCache:
     def get_tail(
         self,
         *,
+        market_id: int | None = None,
         exchange: str | None,
         symbol: str,
         timeframe: str,
@@ -134,7 +151,9 @@ class CandleCache:
         before_ms: int | None = None,
     ) -> pd.DataFrame | None:
         self._evict_expired()
-        key = self._cache_key(exchange=exchange, symbol=symbol, timeframe=timeframe)
+        key = self._cache_key(
+            market_id=market_id, exchange=exchange, symbol=symbol, timeframe=timeframe
+        )
         item = self._store.get(key)
         if item is None:
             return None

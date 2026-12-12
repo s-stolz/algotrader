@@ -1,13 +1,10 @@
-import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils';
-import { createPinia, setActivePinia } from 'pinia';
-import { createMemoryHistory, createRouter } from 'vue-router';
+import { flushPromises, enableAutoUnmount } from '@vue/test-utils';
 import { afterEach, expect, it, vi } from 'vitest';
-import AccountDrawer from '@/components/Account/AccountDrawer.vue';
 import { readFileSync } from 'node:fs';
 import BaseSelect from '@/components/Common/BaseSelect.vue';
-import ExecutionLogPanel from '@/components/Backtest/execution-log/ExecutionLogPanel.vue';
 import { useExecutionLogStore } from '@/stores/executionLogStore';
 import { useTradeNavigationStore } from '@/stores/tradeNavigationStore';
+import { drawer, routes } from './accountDrawerFixture';
 import { useMarketsStore } from '@/stores/marketsStore';
 import { listBacktests, listBacktestMembers } from '@/api/backtesterClient';
 import { backtestRun } from '../../api/backtesterClient.fixtures';
@@ -35,34 +32,6 @@ const groups = [
   { backtest_id: first.backtest_id, name: 'Alpha' },
   { backtest_id: 'other', name: 'Beta' },
 ] as Awaited<ReturnType<typeof listBacktests>>;
-async function drawer(account?: object) {
-  vi.stubGlobal('fetch', async () =>
-    account ? Response.json(account) : new Response(null, { status: 503 }),
-  );
-  const pinia = createPinia();
-  setActivePinia(pinia);
-  const router = createRouter({
-    history: createMemoryHistory(),
-    routes: ['/', '/backtests'].map((path) => ({
-      path,
-      component: { template: '<div/>' },
-    })),
-  });
-  await router.push('/backtests');
-  const wrapper = mount(AccountDrawer, {
-    props: {
-      modelValue: false,
-      'onUpdate:modelValue': (value: boolean) => {
-        void wrapper.setProps({ modelValue: value });
-      },
-    },
-    slots: { default: ExecutionLogPanel },
-    global: { plugins: [pinia, router] },
-    attachTo: document.body,
-  });
-  return wrapper;
-}
-
 it.each([first, second])(
   'restores the log and chart jumps when opening $run_id after browsing another backtest',
   async (run) => {
@@ -180,19 +149,21 @@ it('distinguishes load failures from empty results during backtest and run retri
 });
 
 it('groups account totals without rounding away broker precision', async () => {
-  const wrapper = await drawer({
-    broker: 'Example',
-    environment: 'demo',
-    accountId: '42',
-    balance: '10000',
-    equity: '10078.00001',
-    unrealized: '78.00001',
-    currency: 'USD',
-    time: Date.UTC(2026, 11, 12, 9, 42, 18),
-    positions: [],
-    orders: [],
-    deals: [],
-  });
+  const wrapper = await drawer(async () =>
+    Response.json({
+      broker: 'Example',
+      environment: 'demo',
+      accountId: '42',
+      balance: '10000',
+      equity: '10078.00001',
+      unrealized: '78.00001',
+      currency: 'USD',
+      time: Date.UTC(2026, 11, 12, 9, 42, 18),
+      positions: [],
+      orders: [],
+      deals: [],
+    }),
+  );
   await flushPromises();
   expect(wrapper.get('.account-trigger strong').text()).toBe('$10,078.00001');
   await wrapper.setProps({ modelValue: true });
@@ -227,6 +198,8 @@ it('reviews one external row, cancels locally and keeps an uncertain close locke
   wsService.connect('ws://example.test');
   socket.onopen();
   const wrapper = await drawer();
+  const markets = useMarketsStore();
+  markets.selectAccount({ ...routes[0], environment: 'demo' });
   const row = {
     id: '9007199254740993',
     symbol: 'BTCUSD',
@@ -251,6 +224,8 @@ it('reviews one external row, cancels locally and keeps an uncertain close locke
   const delayed = deferred<Response>();
   const requests: Record<string, string>[] = [];
   const fetch = vi.fn(async (url: string, options: RequestInit) => {
+    if (url === '/api/broker/connections')
+      return Response.json([{ ...routes[0], account_id: state.accountId }]);
     if (url.startsWith('/api/live/account')) return Response.json(state);
     const intent = JSON.parse(String(options.body));
     requests.push(intent);
@@ -350,7 +325,11 @@ it('reviews one external row, cancels locally and keeps an uncertain close locke
   await flushPromises();
   expect(wrapper.text()).toContain('Rejected · Order already filled');
   state.accountId = '43';
-  await wrapper.get('[aria-label="Refresh account"]').trigger('click');
+  markets.selectAccount({
+    ...routes[0],
+    account_id: '43',
+    environment: 'demo',
+  });
   await flushPromises();
   delayed.resolve(Response.json({ ...requests[1], status: 'unknown' }));
   await flushPromises();

@@ -67,7 +67,7 @@ class IngestionHistoryTests(unittest.IsolatedAsyncioTestCase):
         ]:
             service.db_client.get_latest_m1_candle.return_value = latest
             with patch.object(IngestionService, "_utc_now_ms", return_value=200000):
-                watermark = service._get_frozen_watermark("EURUSD", "FX")
+                watermark = service._get_frozen_watermark(service.runtime_states[0])
                 await service._backfill_symbol(1, "EURUSD", watermark, 200000)
             self.assertEqual(watermark, expected)
             self.assertEqual(service._backfill_symbol.call_args.args[2], expected)
@@ -137,7 +137,7 @@ class MarketSourceTests(unittest.IsolatedAsyncioTestCase):
         service._install_market_states(markets)
         self.assertEqual([state.symbol_id for state in service.runtime_states], [1])
         service.db_client.get_latest_m1_candle.return_value = None
-        self.assertEqual(service._get_frozen_watermark("EURUSD", "Broker"), 120000)
+        self.assertEqual(service._get_frozen_watermark(service.runtime_states[0]), 120000)
 
     async def test_new_market_is_discovered_without_restart_and_only_started_once(self):
         service = self.service()
@@ -173,4 +173,4 @@ class MarketSourceTests(unittest.IsolatedAsyncioTestCase):
             service._install_market_states([self.market()])
             service.db_client.get_latest_m1_candle.return_value = None
             with patch.object(IngestionService, "_utc_now_ms", return_value=900000):
-                self.assertEqual(service._get_frozen_watermark("EURUSD", "Broker"), 120000)
+                self.assertEqual(service._get_frozen_watermark(service.runtime_states[0]), 120000)

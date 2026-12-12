@@ -52,14 +52,17 @@ export const useCurrentMarketStore = defineStore('currentMarket', () => {
     };
   }
 
-  function setMarket(market: CurrentMarketInput): void {
+  function displayMarket(market: CurrentMarketInput): void {
     source_type.value = market.source_type ?? 'custom';
     exchange.value = market.exchange;
     market_type.value = market.market_type;
     min_move.value = market.min_move;
     symbol.value = market.symbol;
     symbol_id.value = market.symbol_id;
+  }
 
+  function setMarket(market: CurrentMarketInput): void {
+    displayMarket(market);
     setStoredState(STORAGE_KEYS.CURRENT_MARKET, snapshot());
   }
 
@@ -67,6 +70,8 @@ export const useCurrentMarketStore = defineStore('currentMarket', () => {
     if (!symbol.value) return false;
 
     return availableMarkets.some((market) => {
+      if (symbol_id.value !== null && market.symbol_id !== symbol_id.value)
+        return false;
       if (market.symbol !== symbol.value) return false;
       if (exchange.value) {
         return market.exchange === exchange.value;
@@ -83,6 +88,8 @@ export const useCurrentMarketStore = defineStore('currentMarket', () => {
     symbol,
     symbol_id,
     setMarket,
+    hideMarket: () => displayMarket(emptyMarket),
+    clear: () => setMarket(emptyMarket),
     isValid,
   };
 });

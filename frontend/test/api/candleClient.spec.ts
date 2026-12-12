@@ -98,6 +98,7 @@ describe('candle API client', () => {
     );
     await expect(
       uploadCandleBatch({
+        market_id: 17,
         symbol: 'EURUSD',
         exchange: 'FX',
         candles: [],
@@ -117,6 +118,7 @@ describe('candle API client', () => {
 
     await expect(
       uploadCandleBatch({
+        market_id: 17,
         symbol: 'EURUSD',
         exchange: 'FX',
         candles: [
@@ -132,7 +134,9 @@ describe('candle API client', () => {
       }),
     ).resolves.toEqual({ status: 'ok', added_candles: 1, total_candles: 1 });
 
-    await expect(deleteCandles('EURUSD', { exchange: 'FX' })).resolves.toEqual({
+    await expect(
+      deleteCandles('EURUSD', { exchange: 'FX', marketId: 17 }),
+    ).resolves.toEqual({
       status: 'deleted',
       deleted_count: 4,
     });
@@ -144,6 +148,7 @@ describe('candle API client', () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          market_id: 17,
           symbol: 'EURUSD',
           exchange: 'FX',
           candles: [
@@ -161,7 +166,7 @@ describe('candle API client', () => {
     );
     expect(fetchMock).toHaveBeenNthCalledWith(
       2,
-      '/api/data-accessor/candles/EURUSD?exchange=FX',
+      '/api/data-accessor/candles/EURUSD?exchange=FX&market_id=17',
       {
         method: 'DELETE',
       },

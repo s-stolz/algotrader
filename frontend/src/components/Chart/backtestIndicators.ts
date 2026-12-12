@@ -122,6 +122,7 @@ export function createBacktestIndicators({
           const response = await requestIndicator(
             match.id,
             {
+              market_id: key.market_id,
               symbol: key.symbol,
               exchange: key.exchange ?? undefined,
               timeframe: key.timeframe,

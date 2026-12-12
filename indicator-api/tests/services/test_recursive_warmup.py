@@ -53,6 +53,7 @@ class RollingWarmupTests(unittest.IsolatedAsyncioTestCase):
                 start_ms=start_ms,
                 end_ms=None,
                 limit=limit,
+                market_id=1,
                 candle_cache=cache,
             )
         return response["data"]["indicator_data"]

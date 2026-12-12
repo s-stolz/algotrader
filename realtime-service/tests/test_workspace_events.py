@@ -1,12 +1,28 @@
 import asyncio
 import json
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from app.workspace_events import WorkspaceBridge
 
 
 class WorkspaceEventsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_switch_joins_only_the_selected_enrolled_workspace(self):
+        redis = AsyncMock()
+        redis.xread.side_effect = OSError()
+        with patch.dict("os.environ", {"BROKER_ADDITIONAL_ROUTES": '{"23":"live"}'}):
+            bridge = WorkspaceBridge(redis, "demo", "42")
+            self.addAsyncCleanup(bridge.close)
+            socket = AsyncMock()
+            route = dict(cursor="1-0", subscription="a", environment="demo", accountId="42")
+            bridge.subscribe(socket, route)
+            bridge.subscribe(
+                socket, dict(route, subscription="b", environment="live", accountId="23")
+            )
+            await asyncio.sleep(0)
+            self.assertEqual(redis.xread.await_args.args[0], {"workspace:v1:live:23": "1-0"})
+            self.assertEqual(json.loads(socket.send.await_args.args[0])["subscription"], "b")
+
     async def test_open_socket_requires_rejoin_on_redis_gap_or_overflow(self):
         for fault in ("disconnect", "trim", "overflow", "reset"):
             with self.subTest(fault=fault):

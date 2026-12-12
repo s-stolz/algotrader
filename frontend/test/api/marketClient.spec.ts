@@ -101,12 +101,12 @@ describe('market API client', () => {
       exchange: 'NASDAQ',
     });
 
-    await expect(deleteMarket('AAPL', { exchange: 'NASDAQ' })).resolves.toEqual(
-      {
-        status: 'deleted',
-        deleted_count: 1,
-      },
-    );
+    await expect(
+      deleteMarket('AAPL', { exchange: 'NASDAQ', marketId: 17 }),
+    ).resolves.toEqual({
+      status: 'deleted',
+      deleted_count: 1,
+    });
 
     expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/data-accessor/markets', {
       method: 'POST',
@@ -125,7 +125,7 @@ describe('market API client', () => {
     });
     expect(fetchMock).toHaveBeenNthCalledWith(
       3,
-      '/api/data-accessor/markets/AAPL?exchange=NASDAQ',
+      '/api/data-accessor/markets/AAPL?exchange=NASDAQ&market_id=17',
       {
         method: 'DELETE',
       },

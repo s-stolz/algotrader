@@ -113,7 +113,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         path = request.url.path
         snapshots = {
             "/symbols/": [dict(symbolId=7, symbolName="BTCUSD")],
-            "/accounts/configured": self.account,
+            "/accounts/demo/42": self.account,
             "/manual-actions": [],
         }
         if path in snapshots:

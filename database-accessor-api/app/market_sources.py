@@ -1,5 +1,6 @@
 """Verify broker instrument identity and preserve a Market's original source."""
 
+import json
 import os
 from typing import Any
 
@@ -39,10 +40,10 @@ async def verify_broker_market(market: dict[str, Any]) -> None:
     environment = os.getenv("CTRADER_HOST_TYPE")
     if not account_id or not environment:
         raise BrokerVerificationUnavailableError("Broker connection is not configured")
-    if (market["broker_account_id"], market["broker_environment"]) != (
-        account_id,
-        environment,
-    ):
+    routes = json.loads(os.getenv("BROKER_ADDITIONAL_ROUTES", "{}"))
+    routes[account_id] = environment
+    account_id = market["broker_account_id"]
+    if routes.get(account_id) != market["broker_environment"]:
         raise MarketSourceConflictError("Market does not belong to the configured broker account")
     host = os.getenv("BROKER_SERVICE_HOST", "broker-service")
     port = os.getenv("BROKER_SERVICE_PORT", "8080")

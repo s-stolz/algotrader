@@ -178,7 +178,19 @@ class Lifecycle:
         selected = authorize(self.locations, self.docker, release, record, adding=True)
         render_configuration(self.locations, record)
         if not record.get("stopped"):
-            self.docker.compose(record, ["up", "--detach", "--wait", "broker-service"])
+            self.docker.compose(
+                record,
+                [
+                    "up",
+                    "--detach",
+                    "--wait",
+                    "broker-service",
+                    "database-accessor-api",
+                    "ingestion-service",
+                    "indicator-api",
+                    "realtime-service",
+                ],
+            )
             self.check_account(selected)
 
     def check_account(self, account_id: str) -> None:

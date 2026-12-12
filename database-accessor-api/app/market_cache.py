@@ -50,6 +50,10 @@ async def get_cached_markets(
     return markets
 
 
+class AmbiguousSourceError(ValueError):
+    pass
+
+
 def resolve_symbol_id(
     symbol: str,
     exchange: Optional[str] = None,
@@ -57,10 +61,9 @@ def resolve_symbol_id(
 ) -> int | None:
     markets = _MARKETS_BY_SYMBOL.get(symbol, [])
     if exchange:
-        for market in markets:
-            if market["exchange"] == exchange:
-                return market["symbol_id"]
-        return None
+        markets = [market for market in markets if market["exchange"] == exchange]
+    if len({market["exchange"] for market in markets}) < len(markets):
+        raise AmbiguousSourceError("Multiple accounts share this instrument. Provide market_id.")
     if reject_ambiguous and len(markets) > 1:
         raise ValueError(f"Ambiguous symbol '{symbol}': provide exchange")
     if markets:

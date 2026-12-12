@@ -23,6 +23,7 @@ export interface CandleFetchOptions {
 }
 
 export interface CandleBatchPayload {
+  market_id: number;
   symbol: string;
   exchange?: string | null;
   candles: Candle[];

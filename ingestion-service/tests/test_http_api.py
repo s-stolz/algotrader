@@ -34,7 +34,10 @@ class HistoryApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_chart_coverage_only_reads_existing_recovery(self):
         service = cast(
-            IngestionService, SimpleNamespace(config=SimpleNamespace(broker_account_id="12345"))
+            IngestionService,
+            SimpleNamespace(
+                config=SimpleNamespace(broker_account_id="12345", additional_routes={})
+            ),
         )
         with patch("app.http_api.recovery_overlaps", new=AsyncMock(return_value=True)) as read:
             async with httpx.AsyncClient(

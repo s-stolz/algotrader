@@ -23,6 +23,7 @@ async def get_candles(
     exchange: str | None = None,
     concurrency: int = 10,
     market_id: int | None = None,
+    market_ids: dict[str, int] | None = None,
 ) -> pd.DataFrame:
     """Fetch candles for one or many symbols.
 
@@ -61,6 +62,7 @@ async def get_candles(
     ) -> tuple[str, pd.DataFrame]:
         async with semaphore:
             data = await client.get_candles(
+                market_id=market_ids[symbol] if market_ids else None,
                 symbol=symbol,
                 timeframe=timeframe,
                 exchange=exchange,

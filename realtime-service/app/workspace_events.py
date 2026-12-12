@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import re
 from typing import cast
 
@@ -16,14 +17,19 @@ class WorkspaceBridge:
         self.environment = environment.lower()
         self.account_id = account_id
         self.key = f"workspace:v1:{self.environment}:{account_id}"
+        self.routes = json.loads(os.getenv("BROKER_ADDITIONAL_ROUTES", "{}"))
+        self.routes[account_id] = self.environment
         self.tasks: dict[object, asyncio.Task] = {}
 
     def subscribe(self, socket, message: dict):
         cursor = message.get("cursor")
         subscription = message.get("subscription")
+        account = message.get("accountId")
+        environment = message.get("environment")
         if (
-            message.get("environment") != self.environment
-            or message.get("accountId") != self.account_id
+            not isinstance(account, str)
+            or environment not in ("demo", "live")
+            or self.routes.get(account) != environment
             or not isinstance(cursor, str)
             or not re.fullmatch(r"[0-9]{1,20}-[0-9]{1,20}", cursor)
             or not isinstance(subscription, str)
@@ -31,13 +37,15 @@ class WorkspaceBridge:
         ):
             raise ValueError("Invalid account subscription")
         self.unsubscribe(socket)
-        self.tasks[socket] = asyncio.create_task(self.follow(socket, cursor, subscription))
+        self.tasks[socket] = asyncio.create_task(
+            self.follow(socket, cursor, subscription, f"workspace:v1:{environment}:{account}")
+        )
 
     def unsubscribe(self, socket):
         if task := self.tasks.pop(socket, None):
             task.cancel()
 
-    async def follow(self, socket, cursor: str, subscription: str):
+    async def follow(self, socket, cursor: str, subscription: str, key: str):
         async def send(fields):
             payload = json.dumps({**fields, "type": "workspace", "subscription": subscription})
             async with asyncio.timeout(4):
@@ -47,14 +55,12 @@ class WorkspaceBridge:
             while True:
                 result = cast(
                     list[tuple[str, Batch]],
-                    await self.redis.xread({self.key: cursor}, block=1500, count=129),
+                    await self.redis.xread({key: cursor}, block=1500, count=129),
                 )
                 batch = result[0][1] if result else []
-                if len(batch) > 128 or not await self.redis.xrange(
-                    self.key, min=cursor, max=cursor
-                ):
+                if len(batch) > 128 or not await self.redis.xrange(key, min=cursor, max=cursor):
                     break
-                if not await self.redis.get(self.key + ":ready"):
+                if not await self.redis.get(key + ":ready"):
                     break
                 for next_cursor, fields in batch:
                     if fields["kind"] == "reset":

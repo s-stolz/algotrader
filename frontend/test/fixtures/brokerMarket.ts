@@ -18,6 +18,14 @@ export function seedBrokerMarket(overrides: Partial<Market> = {}): Market {
     ...overrides,
   };
   const store = useMarketsStore();
+  store.selectAccount({
+    account_id: '42',
+    environment: 'demo',
+    broker_name: 'FX',
+    mode: 'hedged',
+    ready: true,
+    can_trade: true,
+  });
   store.all = [
     ...store.all.filter((item) => item.symbol_id !== market.symbol_id),
     market,

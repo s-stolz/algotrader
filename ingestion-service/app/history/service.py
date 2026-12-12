@@ -27,21 +27,31 @@ class HistoryDownloads:
         environment: str,
         concurrency: int,
         capacity: asyncio.Semaphore,
+        additional: dict[str, tuple[str, BrokerClient]] | None = None,
     ):
         self.store = store
         self.broker = broker
         self.events = events
         self.account_id = account_id
         self.environment = environment
+        self.routes = {**(additional or {}), account_id: (environment, broker)}
         self.concurrency = max(1, concurrency)
         self.capacity = capacity
         self.tasks: dict[str, asyncio.Task] = {}
         self.stopping = False
         self.revisions: dict[str, int] = {}
 
+    def source(self, market: Job) -> tuple[str, str, BrokerClient]:
+        account = str(market.get("broker_account_id"))
+        if account not in self.routes:
+            raise ValueError("Market account is not enrolled")
+        environment, broker = self.routes[account]
+        require_broker_market(market, account, environment)
+        return account, environment, broker
+
     async def create(self, request: HistoryRequest) -> Job:
         market = await self.store.get_market_by_id(request.market_id)
-        require_broker_market(market, self.account_id, self.environment)
+        self.source(market)
         return await self._mutate(self.store.create_history_download_job(request.storage_payload()))
 
     async def cancel(self, job_id: str) -> Job:
@@ -54,7 +64,7 @@ class HistoryDownloads:
     async def retry(self, job_id: str) -> Job:
         previous = await self.store.get_history_download_job(job_id)
         market = await self.store.get_market_by_id(previous["market_id"])
-        require_broker_market(market, self.account_id, self.environment)
+        self.source(market)
         return await self._mutate(self.store.retry_history_download_job(job_id))
 
     async def _mutate(self, operation: Awaitable[Job]) -> Job:
@@ -102,12 +112,17 @@ class HistoryDownloads:
             if len(self.tasks) >= self.concurrency:
                 break
             if job["id"] not in self.tasks:
+                source = job["source_snapshot"]
+                account = str(source["broker_account_id"])
+                if account not in self.routes:
+                    continue
+                environment, broker = self.routes[account]
                 worker = HistoryWorker(
                     self.store,
-                    self.broker,
+                    broker,
                     self.events,
-                    self.account_id,
-                    self.environment,
+                    account,
+                    environment,
                     self.capacity,
                 )
                 self.tasks[job["id"]] = asyncio.create_task(worker.run(job["id"]))
