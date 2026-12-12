@@ -1,6 +1,7 @@
 """The installer uses canonical configuration inputs without exposing secrets."""
 
 import copy
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -71,6 +72,59 @@ class ConfigurationTests(unittest.TestCase):
                         "environment": "demo",
                     },
                 )
+
+    def test_add_and_reconnect_only_update_the_selected_broker_grant(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            locations = Locations(root, root, root, root)
+            record = dict(account_id="12", environment="demo", project="local")
+            source = root / ".env.secrets.local"
+            primary = dict(
+                ACCOUNT_ID="12",
+                CTRADER_HOST_TYPE="demo",
+                CTRADER_CLIENT_ID="id",
+                CTRADER_SECRET="application",
+                CTRADER_ACCESS_TOKEN="original",
+            )
+            source.write_text(generate_env.format_env(primary))
+            (root / ".env.shared").write_text(
+                "BROKER_REDIS_URL=redis://redis:6379/0\nBROKER_TOKEN_REDIS_KEY=current\n"
+            )
+            docker = Mock()
+            docker.host_path.return_value = "/host/config"
+            release = Release("v1.0.0", manifest()["images"], 18)
+
+            def complete(command):
+                grant = dict(
+                    primary,
+                    ACCOUNT_ID="23",
+                    CTRADER_HOST_TYPE="live",
+                    CTRADER_ACCESS_TOKEN=(
+                        "renewed" if "--replace-token-state" in command else "initial"
+                    ),
+                )
+                (root / "broker.env").write_text(generate_env.format_env(grant))
+
+            docker.run.side_effect = complete
+            with patch(
+                "release.installer.configuration.choose",
+                side_effect=["live", "accounts", "trading"],
+            ):
+                authorize(locations, docker, release, record, adding=True)
+                self.assertNotIn("--replace-token-state", docker.run.call_args.args[0])
+                authorize(locations, docker, release, record, reconnect_id="23")
+                self.assertIn("23", docker.run.call_args.args[0])
+            environments = generate_env.build_env(
+                generate_env.load_topology(), generate_env.read_env(source)
+            )
+            broker = environments[-1]
+            self.assertEqual("original", broker["CTRADER_ACCESS_TOKEN"])
+            self.assertEqual(
+                "renewed",
+                json.loads(broker["CTRADER_ADDITIONAL_ACCOUNTS"])["23"]["CTRADER_ACCESS_TOKEN"],
+            )
+            self.assertNotIn("renewed", str(environments[:-1]))
+            self.assertNotIn("application", str(docker.run.call_args_list))
 
     def test_available_default_port_does_not_prompt(self):
         value = manifest()

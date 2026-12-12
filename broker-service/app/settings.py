@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 
@@ -97,6 +98,7 @@ class Settings:
     candle_stream_maxlen: int | None = None
     broker_max_symbol_streams: int = 20
     broker_max_trendbar_streams: int = 10
+    pending_reconnects: frozenset[str] = frozenset()
     broker_token_redis_key: str = "broker:auth:ctrader:current"
     broker_token_refresh_early_seconds: int = 604800
     broker_token_refresh_retry_delay_seconds: int = 30
@@ -116,6 +118,9 @@ class Settings:
             candle_stream_maxlen=_read_optional_int("BROKER_CANDLE_STREAM_MAXLEN"),
             broker_max_symbol_streams=_read_int("BROKER_MAX_SYMBOL_STREAMS", 20),
             broker_max_trendbar_streams=_read_int("BROKER_MAX_TRENDBAR_STREAMS", 10),
+            pending_reconnects=frozenset(
+                filter(None, _read_str("BROKER_PENDING_RECONNECTS", "").split(","))
+            ),
             broker_token_redis_key=_read_str(
                 "BROKER_TOKEN_REDIS_KEY",
                 "broker:auth:ctrader:current",
@@ -141,3 +146,29 @@ class Settings:
 
     def load_credentials(self) -> CtraderCredentials:
         return CtraderCredentials.from_env()
+
+    def enrolled_accounts(self, primary: CtraderCredentials) -> list[CtraderCredentials]:
+        accounts = [primary]
+        for account_id, grant in json.loads(os.getenv("CTRADER_ADDITIONAL_ACCOUNTS", "{}")).items():
+            environment = grant["CTRADER_HOST_TYPE"]
+            if (
+                not account_id.isdecimal()
+                or str(int(account_id)) != account_id
+                or int(account_id) <= 0
+                or account_id == primary.account_id
+                or account_id != grant["ACCOUNT_ID"]
+                or environment not in ("demo", "live")
+            ):
+                raise ValueError("Invalid additional broker account binding")
+            accounts.append(
+                replace(
+                    primary,
+                    account_id=account_id,
+                    host_type=environment,
+                    access_token=grant["CTRADER_ACCESS_TOKEN"],
+                    refresh_token=grant["CTRADER_REFRESH_TOKEN"],
+                    access_token_issued_at=int(grant["CTRADER_ACCESS_TOKEN_ISSUED_AT"]),
+                    access_token_expires_at=int(grant["CTRADER_ACCESS_TOKEN_EXPIRES_AT"]),
+                )
+            )
+        return accounts

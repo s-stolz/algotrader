@@ -16,3 +16,9 @@ class Account:
     max_leverage: int | None = None
     is_live: bool = False
     money_digits: int = 2
+    mode: str | None = None
+    permission_scope: str | None = None
+
+    @property
+    def can_trade(self) -> bool:
+        return self.permission_scope == "SCOPE_TRADE" and self.access_rights == "FULL_ACCESS"

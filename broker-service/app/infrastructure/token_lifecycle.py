@@ -121,7 +121,7 @@ class TokenLifecycleManager:
                     async with asyncio.timeout(5):
                         await self._persist_rotation(previous, rotated)
                 except Exception:
-                    logger.exception(
+                    logger.error(
                         "Could not persist rotated cTrader tokens before shutdown. "
                         "Broker reconnection may be required."
                     )
@@ -181,7 +181,7 @@ class TokenLifecycleManager:
         except asyncio.CancelledError:
             return
         except Exception:
-            logger.exception("Scheduled token refresh task failed")
+            logger.error("Scheduled token refresh task failed")
             async with self._lock:
                 if not self._stopped.is_set():
                     retry_delay = float(
@@ -199,9 +199,13 @@ class TokenLifecycleManager:
                 await self._refresh()
                 self._last_refresh_error = None
                 return
-            except Exception as exc:
-                self._last_refresh_error = str(exc)
-                logger.exception("Failed to refresh cTrader token (attempt=%s)", attempts)
+            except Exception:
+                self._last_refresh_error = "renewal failed"
+                logger.error(
+                    "Failed to refresh cTrader token (account=%s attempt=%s)",
+                    self._credentials.account_id,
+                    attempts,
+                )
                 # Exiting startup would discard the only copy of a rotated pair
                 # if Redis is temporarily unavailable.
                 awaiting_first_write = (

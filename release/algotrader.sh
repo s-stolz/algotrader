@@ -7,12 +7,12 @@ installation_dir=""
 upgrade_option=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    setup|start|stop|status|reconnect|upgrade) command_name="$1"; shift ;;
+    setup|start|stop|status|add-account|reconnect|upgrade) command_name="$1"; shift ;;
     --directory) installation_dir="${2:?--directory requires a path}"; shift 2 ;;
     --prerelease|--from-bundle)
       [[ -z "$upgrade_option" ]] || { echo "Choose one upgrade option." >&2; exit 2; }
       upgrade_option="$1"; shift ;;
-    *) echo "Usage: $0 [setup|start|stop|status|reconnect|upgrade] [--directory PATH] [--prerelease|--from-bundle]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [setup|start|stop|status|add-account|reconnect|upgrade] [--directory PATH] [--prerelease|--from-bundle]" >&2; exit 2 ;;
   esac
 done
 if [[ -n "$upgrade_option" && "$command_name" != upgrade ]]; then
