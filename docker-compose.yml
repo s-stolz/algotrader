@@ -141,6 +141,23 @@ services:
       retries: 5
       start_period: 10s
 
+  live-trading-service:
+    cpus: ${COMPOSE_LIVE_TRADING_SERVICE_CPUS:?Run make config}
+    mem_reservation: ${COMPOSE_LIVE_TRADING_SERVICE_MEMORY_RESERVATION:?Run make config}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:${LIVE_TRADING_PORT:-8080}/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    build:
+      context: .
+      dockerfile: live-trading-service/Dockerfile
+    ports:
+      - "127.0.0.1:${LIVE_TRADING_PUBLISHED_PORT:-18006}:${LIVE_TRADING_PORT:-8080}"
+    env_file:
+      - ./config/.env.shared
+
   broker-service:
     container_name: broker-service
     cpus: ${COMPOSE_BROKER_SERVICE_CPUS:?Run make config}

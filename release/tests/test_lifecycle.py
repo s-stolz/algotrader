@@ -104,6 +104,21 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.locations.installed()["ui_port"], 8088)
         self.assertEqual(self.locations.installed()["project"], self.record["project"])
 
+    def test_upgrade_from_release_without_live_trading(self):
+        old = manifest()
+        old["images"].pop("live-trading-service")
+        write_json(self.locations.release_dir("v1.0.0") / "release.json", old)
+        with (
+            patch.object(self.lifecycle, "backup", return_value=self.locations.state / "backup"),
+            patch.object(self.lifecycle, "check_ready"),
+        ):
+            self.lifecycle.upgrade(self.target)
+        for call in self.docker.compose.call_args_list:
+            record, args = call.args
+            if record["version"] == "v1.0.0":
+                self.assertNotIn("live-trading-service", args)
+        self.assertEqual(self.locations.installed()["version"], self.target.version)
+
     def test_downgrade_is_rejected_before_docker_mutation(self):
         old = manifest("v0.9.0")
         with self.assertRaisesRegex(InstallationError, "newer"):

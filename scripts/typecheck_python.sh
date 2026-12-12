@@ -10,6 +10,7 @@ CONFIGS=(
   "broker-service/pyrightconfig.json"
   "database-accessor-api/pyrightconfig.json"
   "indicator-api/pyrightconfig.json"
+  "live-trading-service/pyrightconfig.json"
   "ingestion-service/pyrightconfig.json"
   "realtime-service/pyrightconfig.json"
 )

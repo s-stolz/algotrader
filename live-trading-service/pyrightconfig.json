@@ -1,0 +1,6 @@
+{
+  "typeCheckingMode": "basic",
+  "venvPath": ".",
+  "venv": ".venv",
+  "pythonVersion": "3.12"
+}

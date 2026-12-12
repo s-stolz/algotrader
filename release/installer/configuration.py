@@ -59,7 +59,13 @@ def apply_release_network(topology: dict[str, Any]) -> None:
     """Packaged listeners and proxy targets are fixed, including legacy overrides."""
     topology["mode"] = "production"
     services = topology["services"]
-    for name in ("database_accessor_api", "indicator_api", "broker_service", "ingestion_service"):
+    for name in (
+        "database_accessor_api",
+        "indicator_api",
+        "live_trading",
+        "broker_service",
+        "ingestion_service",
+    ):
         services[name]["network"]["port"] = 8080
     services["backtester"]["api"]["network"]["port"] = 8080
     services["realtime_service"]["network"]["websocket"]["port"] = 8080

@@ -15,6 +15,11 @@ from app.domain.value_objects import (
     SymbolDescriptor,
     Timeframe,
 )
+from app.infrastructure.account_snapshot import (
+    AccountAccessDeniedError,
+    check_account_access,
+    read_snapshot,
+)
 from app.infrastructure.ctrader_mappers import (
     map_deal,
     map_order,
@@ -218,6 +223,23 @@ class CtraderClient(BrokerPort, MarketDataPort):
         self._request_subscription_restoration()
 
     # ------------------------------------------------------------- BrokerPort
+
+    async def configured_snapshot(self) -> dict[str, Any]:
+        account = self._credentials.account_id
+        if not account.isdecimal():
+            raise PermissionError("No account configured")
+        account_id = int(account)
+        try:
+            return await read_snapshot(
+                account_id,
+                self._credentials.host_type,
+                self._access_token_provider(),
+                self._send_request,
+                self._authorize_account,
+                self._symbol_cache_for(account_id),
+            )
+        except AccountAccessDeniedError as exc:
+            raise PermissionError("Account unauthorized") from exc
 
     async def list_accounts(self, selected: int | None = None) -> list[Account]:
         token = self._token(selected) if selected is not None else self._access_token_provider()
@@ -995,6 +1017,7 @@ class CtraderClient(BrokerPort, MarketDataPort):
             accessToken=self._token(account_id),
         )
         res = await self._send_account_session_request(account_id, req)
+        check_account_access(res)
         if isinstance(res, ProtoOAErrorRes):
             raise RuntimeError(f"cTrader account authorization failed (code {res.errorCode})")
         if not isinstance(res, ProtoOAAccountAuthRes) or res.ctidTraderAccountId != account_id:

@@ -32,6 +32,7 @@ SERVICES=(
   "broker-service"
   "database-accessor-api"
   "indicator-api"
+  "live-trading-service"
   "ingestion-service"
   "realtime-service"
 )

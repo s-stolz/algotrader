@@ -31,6 +31,7 @@ APPLICATION_SERVICES = [
     "ingestion-service",
     "realtime-service",
     "indicator-api",
+    "live-trading-service",
     "broker-service",
     "database-accessor-api",
 ]
@@ -40,6 +41,7 @@ INTERNAL_SERVICES = [
     "ingestion-service",
     "realtime-service",
     "indicator-api",
+    "live-trading-service",
 ]
 ADMISSION_SERVICES = ["backtester-api", "backtester-worker", "frontend"]
 BUSY_QUERY = """SELECT EXISTS (
@@ -346,7 +348,9 @@ class Lifecycle:
 
     def upgrade(self, target: Release) -> None:
         record = self.current()
-        old_release = Release.read(self.locations.release_dir(record["version"]) / "release.json")
+        old_release = Release.read(
+            self.locations.release_dir(record["version"]) / "release.json", installed=True
+        )
         if version_key(target.version) <= version_key(old_release.version):
             raise InstallationError(
                 "Upgrade requires a newer explicit release; downgrades are unsupported."
@@ -366,7 +370,10 @@ class Lifecycle:
                     "Finish or cancel queued/running backtests and resolve held "
                     "execution slots before upgrading."
                 )
-            self.docker.compose(record, ["stop", "--timeout", "60", *APPLICATION_SERVICES, "redis"])
+            services = APPLICATION_SERVICES.copy()
+            if "live-trading-service" not in old_release.images:
+                services.remove("live-trading-service")
+            self.docker.compose(record, ["stop", "--timeout", "60", *services, "redis"])
             backup = self.backup(record, old_release)
         except BaseException:
             if not record.get("stopped"):

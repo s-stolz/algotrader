@@ -188,6 +188,7 @@ def smoke(manifest: Path, platform: str) -> None:
                     item
                     for name in (
                         "indicator-api",
+                        "live-trading-service",
                         "backtester-api",
                         "broker-service",
                         "realtime-service",

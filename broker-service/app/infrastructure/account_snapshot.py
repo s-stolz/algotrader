@@ -1,0 +1,170 @@
+"""One account-bound broker read, preserving cTrader precision at the HTTP boundary."""
+
+import time
+from collections import defaultdict
+from decimal import Decimal
+from typing import Any, Awaitable, Callable
+
+from app.infrastructure.ctrader_symbol_cache import SymbolCache
+from ctrader_open_api.messages import OpenApiMessages_pb2 as api
+from ctrader_open_api.messages import OpenApiModelMessages_pb2 as model
+from google.protobuf.message import Message
+
+
+class AccountAccessDeniedError(RuntimeError):
+    """The broker explicitly rejected account access."""
+
+
+def check_account_access(response: Message) -> None:
+    if isinstance(response, api.ProtoOAErrorRes) and response.errorCode in {
+        "CH_ACCESS_TOKEN_INVALID",
+        "OA_AUTH_TOKEN_EXPIRED",
+        "ACCOUNT_NOT_AUTHORIZED",
+    }:
+        raise AccountAccessDeniedError(
+            f"cTrader account authorization failed (code {response.errorCode})"
+        )
+
+
+def amount(value: int, digits: int) -> Decimal:
+    return Decimal(value).scaleb(-digits)
+
+
+def used_margin(positions, trader, digits: int) -> Decimal | None:
+    sides = defaultdict(lambda: [Decimal(0), Decimal(0)])
+    for position in positions:
+        if not position.HasField("usedMargin"):
+            return None
+        data = position.tradeData
+        scale = position.moneyDigits if position.HasField("moneyDigits") else digits
+        sides[data.symbolId][data.tradeSide - 1] += amount(position.usedMargin, scale)
+    mode = model.ProtoOATotalMarginCalculationType.Name(trader.totalMarginCalculationType)
+    total = Decimal(0)
+    for buy, sell in sides.values():
+        total += {"MAX": max(buy, sell), "SUM": buy + sell, "NET": abs(buy - sell)}[mode]
+    return total
+
+
+def activity(symbols: SymbolCache, identity: int, trade, volume: int, price, timestamp) -> dict:
+    symbol = symbols.get_by_id(trade.symbolId)
+    return {
+        "id": str(identity),
+        "instrumentId": str(trade.symbolId),
+        "symbol": symbol.symbol_name if symbol else str(trade.symbolId),
+        "side": model.ProtoOATradeSide.Name(trade.tradeSide),
+        "quantity": str(amount(volume, 2)),
+        "price": format(Decimal(str(price)), "f") if price else None,
+        "time": timestamp or None,
+    }
+
+
+async def read_snapshot(
+    account: int,
+    environment: str,
+    token: str,
+    send: Callable[[Message], Awaitable[Message]],
+    authorize: Callable[[int], Awaitable[None]],
+    symbols: SymbolCache,
+) -> dict[str, Any]:
+    access = await send(api.ProtoOAGetAccountListByAccessTokenReq(accessToken=token))
+    check_account_access(access)
+    if not isinstance(access, api.ProtoOAGetAccountListByAccessTokenRes):
+        raise RuntimeError("Unexpected cTrader account list response")
+    if not any(
+        entry.ctidTraderAccountId == account and entry.isLive == (environment == "live")
+        for entry in access.ctidTraderAccount
+    ):
+        raise PermissionError("Account unauthorized")
+    await authorize(account)
+
+    async def read(request, expected) -> Any:
+        response = await send(request)
+        check_account_access(response)
+        if (
+            not isinstance(response, expected)
+            or getattr(response, "ctidTraderAccountId", None) != account
+        ):
+            raise RuntimeError("Unexpected account response")
+        return response
+
+    async def read_symbols(request: Message) -> Message:
+        return await read(request, api.ProtoOASymbolsListRes)
+
+    await symbols.ensure_populated(account, authorize, read_symbols)
+    assets = await read(
+        api.ProtoOAAssetListReq(ctidTraderAccountId=account), api.ProtoOAAssetListRes
+    )
+    now = time.time_ns() // 1_000_000
+    history = await read(
+        api.ProtoOADealListReq(
+            ctidTraderAccountId=account, fromTimestamp=now - 7 * 86400000, toTimestamp=now
+        ),
+        api.ProtoOADealListRes,
+    )
+    trader = (
+        await read(api.ProtoOATraderReq(ctidTraderAccountId=account), api.ProtoOATraderRes)
+    ).trader
+    if trader.ctidTraderAccountId != account:
+        raise RuntimeError("Unexpected trader")
+    book = await read(api.ProtoOAReconcileReq(ctidTraderAccountId=account), api.ProtoOAReconcileRes)
+    pnl = await read(
+        api.ProtoOAGetPositionUnrealizedPnLReq(ctidTraderAccountId=account),
+        api.ProtoOAGetPositionUnrealizedPnLRes,
+    )
+    if {p.positionId for p in book.position} != {v.positionId for v in pnl.positionUnrealizedPnL}:
+        raise RuntimeError("Positions changed during valuation")
+
+    digits = trader.moneyDigits if trader.HasField("moneyDigits") else 2
+    balance = amount(trader.balance, digits)
+    unrealized = amount(sum(v.netUnrealizedPnL for v in pnl.positionUnrealizedPnL), pnl.moneyDigits)
+    equity = balance + unrealized
+    margin = used_margin(book.position, trader, digits)
+    can_trade = (
+        access.HasField("permissionScope")
+        and model.ProtoOAClientPermissionScope.Name(access.permissionScope) == "SCOPE_TRADE"
+        and model.ProtoOAAccessRights.Name(trader.accessRights) == "FULL_ACCESS"
+    )
+    return {
+        "accountId": str(account),
+        "broker": trader.brokerName,
+        "environment": environment,
+        "mode": model.ProtoOAAccountType.Name(trader.accountType),
+        "permission": "Trading" if can_trade else "Monitoring only",
+        "currency": next(
+            (a.name for a in assets.asset if a.assetId == trader.depositAssetId), None
+        ),
+        "balance": str(balance),
+        "equity": str(equity),
+        "unrealized": str(unrealized),
+        "usedMargin": str(margin) if margin is not None else None,
+        "freeMargin": str(equity - margin) if margin is not None else None,
+        "time": now,
+        "positions": [
+            activity(
+                symbols,
+                p.positionId,
+                p.tradeData,
+                p.tradeData.volume,
+                p.price,
+                p.tradeData.openTimestamp,
+            )
+            for p in book.position
+        ],
+        "orders": [
+            activity(
+                symbols,
+                o.orderId,
+                o.tradeData,
+                o.tradeData.volume - o.executedVolume,
+                o.limitPrice or o.stopPrice,
+                o.tradeData.openTimestamp,
+            )
+            for o in book.order
+        ],
+        "deals": [
+            activity(symbols, d.dealId, d, d.filledVolume, d.executionPrice, d.executionTimestamp)
+            for d in history.deal
+            if d.filledVolume > 0
+        ],
+        "moreDeals": history.hasMore,
+    }

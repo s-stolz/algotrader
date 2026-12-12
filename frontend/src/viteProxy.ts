@@ -20,6 +20,18 @@ export function createDevServerProxy(
   env: DevServerEnv,
 ): Record<string, ProxyOptions> {
   return {
+    '/api/live': {
+      target: serviceTarget(
+        env,
+        'VITE_PROXY_LIVE_TARGET',
+        'LIVE_TRADING_HOST',
+        'live-trading-service',
+        'LIVE_TRADING_PORT',
+        '8080',
+      ),
+      changeOrigin: true,
+      rewrite: (path) => path.replace(/^\/api\/live/, ''),
+    },
     '/api/broker': {
       target: serviceTarget(
         env,

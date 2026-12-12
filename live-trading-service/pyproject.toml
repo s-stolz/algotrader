@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "live-trading-service"
+version = "0.0.0"
+requires-python = ">=3.12,<3.16"
+dependencies = [
+  "fastapi>=0.128.0",
+  "uvicorn[standard]>=0.40.0",
+  "httpx>=0.28.1",
+  "pydantic>=2",
+]
+
+[tool.setuptools]
+py-modules = ["main"]

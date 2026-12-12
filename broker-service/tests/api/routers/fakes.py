@@ -66,6 +66,9 @@ class FakePositionService:
 
 
 class FakeAccountService:
+    async def configured_snapshot(self) -> dict:
+        return {}
+
     async def list_accounts(self):
         return [
             Account(

@@ -1,0 +1,258 @@
+<script setup lang="ts">
+import { computed, h, ref, watch, type Component } from 'vue';
+import { NButton, NMenu, NIcon, NTable, NEmpty } from 'naive-ui';
+import type { MenuOption } from 'naive-ui';
+import BriefcaseOutline from '@vicons/ionicons5/es/BriefcaseOutline';
+import TimeOutline from '@vicons/ionicons5/es/TimeOutline';
+import SwapHorizontalOutline from '@vicons/ionicons5/es/SwapHorizontalOutline';
+import HardwareChipOutline from '@vicons/ionicons5/es/HardwareChipOutline';
+import BarChartOutline from '@vicons/ionicons5/es/BarChartOutline';
+import ChevronDownOutline from '@vicons/ionicons5/es/ChevronDownOutline';
+import ChevronUpOutline from '@vicons/ionicons5/es/ChevronUpOutline';
+import { useExecutionLogStore } from '@/stores/executionLogStore';
+
+import RefreshOutline from '@vicons/ionicons5/es/RefreshOutline';
+import { useAccount, utc } from './useAccount';
+import StatusTag from './StatusTag.vue';
+import BacktestHistory from './BacktestHistory.vue';
+import './drawer.css';
+const log = useExecutionLogStore();
+const { account, connection, stale, status, refresh } = useAccount();
+const expanded = defineModel<boolean>({ required: true });
+const section = ref('Positions');
+const rows = computed(() => {
+  if (!account.value) return [];
+  if (section.value === 'Positions') return account.value.positions;
+  if (section.value === 'Pending orders') return account.value.orders;
+  return account.value.deals;
+});
+function menuOption(label: string, icon: Component) {
+  return { key: label, label, icon: () => h(NIcon, { component: icon }) };
+}
+const menu = [
+  menuOption('Positions', BriefcaseOutline),
+  menuOption('Pending orders', TimeOutline),
+  menuOption('Deals', SwapHorizontalOutline),
+  menuOption('Bot', HardwareChipOutline),
+  menuOption('Trades', BarChartOutline),
+];
+function menuNode(option: MenuOption) {
+  return {
+    tabindex: 0,
+    'data-section': String(option.key),
+    'aria-expanded':
+      expanded.value && section.value === option.key ? 'true' : 'false',
+  } as const;
+}
+function menuKey(event: KeyboardEvent) {
+  const item = (event.target as HTMLElement).closest<HTMLElement>(
+    '[data-section]',
+  );
+  if (!item?.dataset.section) return;
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    toggle(item.dataset.section);
+  } else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+    event.preventDefault();
+    const items = Array.from(
+      (event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>(
+        '[data-section]',
+      ),
+    );
+    items[
+      (items.indexOf(item) +
+        (event.key === 'ArrowRight' ? 1 : -1) +
+        items.length) %
+        items.length
+    ].focus();
+  }
+}
+function open(name: string) {
+  section.value = name;
+  expanded.value = true;
+  log.isOpen = name === 'Trades' && !!log.selectedRun;
+}
+function toggle(name: string) {
+  if (expanded.value && section.value === name) close();
+  else open(name);
+}
+function close() {
+  expanded.value = false;
+  log.isOpen = false;
+}
+watch(
+  () => log.consumesSpace,
+  (visible) => {
+    if (visible) {
+      section.value = 'Trades';
+      expanded.value = true;
+    } else if (section.value === 'Trades') expanded.value = false;
+  },
+  { flush: 'sync' },
+);
+if (log.consumesSpace) open('Trades');
+</script>
+<template>
+  <section
+    class="account-drawer"
+    aria-label="Workspace drawer"
+    @keydown.esc="close"
+  >
+    <header class="drawer-rail">
+      <n-menu
+        mode="horizontal"
+        class="drawer-menu"
+        aria-label="Drawer sections"
+        :options="menu"
+        :icon-size="16"
+        :value="expanded ? section : null"
+        :node-props="menuNode"
+        @keydown="menuKey"
+        @update:value="toggle"
+      />
+      <div class="rail-account">
+        <StatusTag v-bind="status" />
+        <div
+          v-if="account"
+          class="account-trigger"
+        >
+          <span
+            >{{ account.broker }} · {{ account.accountId }} ·
+            {{ account.environment }}</span
+          >
+          <span class="equity-label">{{
+            stale ? 'Stale equity' : 'Equity'
+          }}</span>
+          <strong>{{ account.equity }} {{ account.currency }}</strong>
+        </div>
+        <n-button
+          quaternary
+          circle
+          size="small"
+          aria-label="Refresh account"
+          :disabled="connection === 'Connecting'"
+          @click="refresh"
+          ><template #icon><n-icon :component="RefreshOutline" /></template
+        ></n-button>
+        <n-button
+          quaternary
+          circle
+          size="small"
+          :aria-label="expanded ? 'Collapse drawer' : 'Expand drawer'"
+          :aria-expanded="expanded"
+          @click="expanded ? close() : open(section)"
+          ><template #icon
+            ><n-icon
+              :component="
+                expanded ? ChevronDownOutline : ChevronUpOutline
+              " /></template
+        ></n-button>
+      </div>
+    </header>
+
+    <template v-if="expanded && section !== 'Trades'">
+      <div class="drawer-scroll">
+        <n-empty
+          v-if="!account"
+          class="drawer-empty"
+          :description="status.detail"
+        />
+        <n-empty
+          v-else-if="section === 'Bot'"
+          class="drawer-empty"
+          description="No Bots"
+        />
+        <template v-else>
+          <small
+            v-if="section === 'Deals'"
+            class="deal-window"
+            >Last 7 days{{
+              account.moreDeals ? ' · More deals available at the broker' : ''
+            }}</small
+          >
+          <n-empty
+            v-if="!rows.length"
+            class="drawer-empty"
+            :description="'No ' + section.toLowerCase()"
+          />
+          <n-table
+            v-else
+            :bordered="false"
+            :single-line="true"
+            size="small"
+          >
+            <thead
+              ><tr
+                ><th>Instrument</th><th>Side</th><th>Quantity</th><th>Price</th
+                ><th>Time</th><th>ID</th></tr
+              ></thead
+            >
+            <tbody
+              ><tr
+                v-for="row in rows"
+                :key="row.id"
+                ><td
+                  >{{ row.symbol }}<small>{{ row.instrumentId }}</small></td
+                >
+                <td>{{ row.side }}</td
+                ><td>{{ row.quantity }}</td
+                ><td>{{ row.price ?? '—' }}</td
+                ><td>{{ utc(row.time) }}</td
+                ><td>{{ row.id }}</td></tr
+              ></tbody
+            >
+          </n-table>
+        </template>
+      </div>
+      <footer
+        v-if="account"
+        class="account-totals"
+        aria-label="Account valuation"
+      >
+        <dl>
+          <div
+            v-for="(value, label) in {
+              Balance: account.balance,
+              Equity: account.equity,
+              'Unrealized P&L': account.unrealized,
+              'Used margin': account.usedMargin,
+              'Free margin': account.freeMargin,
+            }"
+            :key="label"
+          >
+            <dt>{{ label }}</dt
+            ><dd
+              :class="
+                label === 'Unrealized P&L' && value
+                  ? value.startsWith('-')
+                    ? 'loss'
+                    : 'gain'
+                  : ''
+              "
+              >{{ value ?? '—' }}</dd
+            ></div
+          >
+        </dl>
+        <div
+          ><small
+            >{{ connection }} · {{ account.mode }} ·
+            {{ account.permission }}</small
+          >
+          <small
+            >{{ account.currency }} · {{ stale ? 'Stale' : 'Estimated' }}
+            {{ utc(account.time) }}</small
+          ></div
+        >
+      </footer>
+    </template>
+    <div
+      class="trades-section"
+      v-if="section === 'Trades' || log.selectedRun"
+      v-show="expanded && section === 'Trades'"
+    >
+      <BacktestHistory :visible="expanded && section === 'Trades'"
+        ><slot
+      /></BacktestHistory>
+    </div>
+  </section>
+</template>

@@ -8,3 +8,6 @@ class AccountService:
 
     async def list_accounts(self) -> list[Account]:
         return await self._broker.list_accounts()
+
+    async def configured_snapshot(self) -> dict:
+        return await self._broker.configured_snapshot()

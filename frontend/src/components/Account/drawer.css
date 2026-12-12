@@ -1,0 +1,240 @@
+.account-drawer {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  font-size: var(--design-text-body);
+}
+.drawer-rail {
+  box-sizing: border-box;
+  min-height: var(--rail-height);
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 0 12px 0 18px;
+  border-top: 1px solid var(--design-color-border);
+  background: var(--design-color-panel);
+}
+.account-drawer .drawer-menu {
+  min-width: 0;
+  overflow-x: auto;
+  flex-shrink: 1;
+  max-width: 100%;
+}
+.rail-account,
+.history-tools,
+.account-trigger {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.rail-account {
+  margin-left: auto;
+  gap: 6px;
+  flex: none;
+}
+.account-trigger .equity-label {
+  padding-left: 12px;
+  border-left: 1px solid var(--design-color-border);
+  color: var(--design-color-muted);
+}
+.account-trigger strong,
+.account-totals dd {
+  font-variant-numeric: tabular-nums;
+}
+.drawer-scroll,
+.history-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.account-drawer table {
+  width: 100%;
+  text-align: left;
+}
+.account-drawer .n-table th,
+.account-drawer .n-table td {
+  padding: 8px 16px;
+}
+.account-drawer .n-table th {
+  color: var(--design-color-muted);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.account-drawer small {
+  display: block;
+  color: var(--design-color-muted);
+  font-size: var(--design-text-secondary);
+}
+.account-drawer td small {
+  font-size: 11px;
+}
+.account-totals {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex: none;
+  padding: 7px 18px;
+  background: var(--design-color-inset);
+  border-top: 1px solid var(--design-color-border);
+  overflow: auto;
+}
+.account-totals dl {
+  display: flex;
+  align-items: baseline;
+  gap: clamp(16px, 3vw, 48px);
+  margin: 0;
+}
+.account-totals dt {
+  font-size: 11px;
+  color: var(--design-color-muted);
+}
+.account-totals dd {
+  margin: 2px 0 0;
+  font-weight: 500;
+}
+.account-totals :is(dt, small) {
+  white-space: nowrap;
+}
+.drawer-empty {
+  margin: 20px auto;
+}
+.history-tools {
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--design-color-border);
+}
+.history-tools .base-select {
+  width: min(270px, 46%);
+}
+.drawer-menu .n-menu-item {
+  flex: none;
+}
+.drawer-menu .n-menu-item:focus-visible,
+.status-tag:focus-visible {
+  outline: 2px solid var(--design-color-interactive);
+  outline-offset: -2px;
+}
+.status-tag {
+  cursor: help;
+  white-space: nowrap;
+}
+@media (max-width: 660px) {
+  .account-drawer .drawer-menu {
+    overflow-x: auto;
+  }
+  .drawer-menu .n-menu-item {
+    flex: 1 0 auto;
+  }
+  .drawer-menu .n-menu-item-content {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 2px;
+    padding: 2px 3px !important;
+  }
+  .drawer-menu .n-menu-item-content__icon {
+    margin: 0 !important;
+  }
+  .drawer-menu .n-menu-item-content-header {
+    font-size: 12px;
+    line-height: 1.2;
+  }
+}
+
+.app-split-workspace {
+  --rail-height: 48px;
+}
+.account-drawer {
+  font-family: var(--design-font-ui);
+  background: var(--design-color-panel);
+  color: var(--design-color-body);
+}
+.account-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  overflow-x: auto;
+  min-width: 0;
+}
+.rail-account {
+  min-width: 0;
+  max-width: 100%;
+}
+.account-drawer td {
+  white-space: nowrap;
+}
+.drawer-scroll,
+.account-totals,
+.history-tools {
+  box-sizing: border-box;
+}
+.deal-window,
+.history-tools,
+.account-drawer .notice {
+  padding: 10px 18px;
+}
+.history-scroll {
+  display: flex;
+  flex-direction: column;
+}
+@media (max-width: 1100px) {
+  .app-split-workspace {
+    --rail-height: 88px;
+  }
+  .drawer-rail {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    gap: 0;
+    padding: 0 8px;
+  }
+  .rail-account {
+    min-height: 40px;
+    margin-left: 0;
+    justify-content: space-between;
+  }
+  .account-drawer .drawer-menu {
+    flex: auto;
+  }
+  .account-totals {
+    padding: 6px 10px;
+  }
+}
+
+.trades-section {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+}
+@media (max-width: 660px) {
+  .account-trigger {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    column-gap: 4px;
+    row-gap: 1px;
+    font-size: 11px;
+  }
+  .account-trigger > span:first-child {
+    grid-column: span 2;
+  }
+  .account-trigger .equity-label {
+    padding: 0;
+    border: 0;
+  }
+  .rail-account {
+    gap: 3px;
+  }
+}
+
+.account-totals .gain {
+  color: var(--design-color-positive);
+}
+.account-totals .loss {
+  color: var(--design-color-negative);
+}

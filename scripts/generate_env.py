@@ -39,6 +39,7 @@ DOCKER_RESOURCE_PATHS = {
     "database_accessor_api": "services.database_accessor_api.resources",
     "indicator_api": "services.indicator_api.resources",
     "backtester_api": "services.backtester.api.resources",
+    "live_trading_service": "services.live_trading.resources",
     "broker_service": "services.broker_service.resources",
     "realtime_service": "services.realtime_service.resources",
     "frontend": "services.frontend.resources",
@@ -192,6 +193,7 @@ def validate_network_ports(topology: dict[str, Any]) -> None:
         "services.database_accessor_api.network",
         "services.indicator_api.network",
         "services.backtester.api.network",
+        "services.live_trading.network",
         "services.broker_service.network",
         "services.ingestion_service.network",
         "services.realtime_service.network.websocket",
@@ -245,6 +247,8 @@ def build_env(
     backtester_log_level = required(topology, "services.backtester.logging.level")
     backtester_log_format = required(topology, "services.backtester.logging.format")
 
+    live_host = required(topology, "services.live_trading.network.host")
+    live_port = required(topology, "services.live_trading.network.port")
     broker_host = required(topology, "services.broker_service.network.host")
     broker_port = required(topology, "services.broker_service.network.port")
     broker_published_port = required(topology, "services.broker_service.network.published_port")
@@ -359,6 +363,12 @@ def build_env(
         "BACKTESTER_MAX_BACKTEST_CANDIDATE_COUNT": stringify(
             backtester_max_backtest_candidate_count
         ),
+        "LIVE_TRADING_HOST": stringify(live_host),
+        "LIVE_TRADING_PORT": stringify(live_port),
+        "LIVE_TRADING_PUBLISHED_PORT": stringify(
+            required(topology, "services.live_trading.network.published_port")
+        ),
+        "VITE_PROXY_LIVE_TARGET": f"http://{live_host}:{live_port}",
         "BROKER_SERVICE_HOST": stringify(broker_host),
         "BROKER_SERVICE_PORT": stringify(broker_port),
         "BROKER_SERVICE_PUBLISHED_PORT": stringify(broker_published_port),

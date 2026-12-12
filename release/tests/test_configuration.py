@@ -203,6 +203,7 @@ class LegacyReleaseConfigurationTests(unittest.TestCase):
                     "indicator_api": {"network": {"port": 8010, "published_port": 8000}},
                     "backtester": {"api": {"network": {"port": 8020}}},
                     "broker_service": {"network": {"port": 8050}},
+                    "live_trading": {"network": {"port": 8060}},
                     "ingestion_service": {"network": {"port": 8000}},
                     "realtime_service": {
                         "network": {
@@ -226,6 +227,7 @@ class LegacyReleaseConfigurationTests(unittest.TestCase):
                 "INDICATOR_API_PORT",
                 "BACKTESTER_API_PORT",
                 "BROKER_SERVICE_PORT",
+                "LIVE_TRADING_PORT",
                 "INGESTION_API_PORT",
                 "REALTIME_SERVICE_WS_PORT",
                 "FRONTEND_PORT",

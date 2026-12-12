@@ -18,6 +18,7 @@ IMAGE_NAMES = frozenset(
         "database-accessor-api",
         "backtester",
         "indicator-api",
+        "live-trading-service",
         "timescaledb",
         "broker-service",
         "ingestion-service",
@@ -56,13 +57,16 @@ class Release:
     database_major: int
 
     @classmethod
-    def read(cls, path: Path) -> Release:
+    def read(cls, path: Path, *, installed: bool = False) -> Release:
         try:
             value = json.loads(path.read_text())
             if value["schema_version"] != 1 or not VERSION.fullmatch(value["version"]):
                 raise ValueError("unsupported release format")
             images = value["images"]
-            if set(images) != IMAGE_NAMES or any(not IMAGE.fullmatch(v) for v in images.values()):
+            required = IMAGE_NAMES
+            if installed and "live-trading-service" not in images:
+                required = IMAGE_NAMES - {"live-trading-service"}
+            if set(images) != required or any(not IMAGE.fullmatch(v) for v in images.values()):
                 raise ValueError("every release image must be pinned by digest")
             if value["database_major"] != 18:
                 raise ValueError("unsupported PostgreSQL major version")

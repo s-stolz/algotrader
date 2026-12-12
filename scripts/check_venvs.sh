@@ -7,6 +7,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 SERVICES=(
   "broker-service"
   "indicator-api"
+  "live-trading-service"
   "database-accessor-api"
   "ingestion-service"
   "realtime-service"

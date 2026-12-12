@@ -16,6 +16,8 @@ from app.domain.value_objects import (
 
 
 class AccountServicePort(Protocol):
+    async def configured_snapshot(self) -> dict[str, Any]: ...
+
     async def list_accounts(self) -> list[Account]: ...
 
 

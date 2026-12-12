@@ -50,6 +50,15 @@ services:
     backtests:
       max_candidate_count: 1000
 
+  live_trading:
+    network:
+      host: live-trading-service
+      port: 8080
+      published_port: 18006
+    resources:
+      cpus: 0.5
+      memory_reservation_mb: 256
+
   broker_service:
     network:
       host: broker-service

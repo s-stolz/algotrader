@@ -29,6 +29,7 @@ class ReleaseComposeTests(unittest.TestCase):
             "database-accessor-api",
             "backtester-api",
             "indicator-api",
+            "live-trading-service",
             "broker-service",
             "ingestion-service",
             "realtime-service",
