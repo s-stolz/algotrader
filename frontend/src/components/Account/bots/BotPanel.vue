@@ -6,6 +6,7 @@ import BaseStepModal from '@/components/Common/BaseStepModal.vue';
 import BaseSelect from '@/components/Common/BaseSelect.vue';
 import { useModalStore } from '@/stores/modalStore';
 import StatusTag from '../StatusTag.vue';
+import ExecutionHistory from './ExecutionHistory.vue';
 import BotFlow from './BotFlow.vue';
 import BotConfigurationSummary from './BotConfigurationSummary.vue';
 import {
@@ -14,9 +15,16 @@ import {
   botRequest,
   type Account,
   type Bot,
+  type BotExecution,
   type Catalog,
 } from './botConfiguration';
-const props = defineProps<{ visible: boolean; viewed?: string }>();
+const props = defineProps<{
+  visible: boolean;
+  viewed?: string;
+  revision: number;
+  permission?: string;
+  connection: string;
+}>();
 const emit = defineEmits<{ saved: []; account: [Account | undefined] }>();
 const modals = useModalStore();
 const creating = computed(() => modals.isModalOpen('createBot'));
@@ -35,6 +43,83 @@ const newName = ref('');
 const error = ref('');
 const loading = ref(false);
 const renaming = ref(false);
+const action = ref<'configuration' | 'start' | 'stop'>('configuration');
+const pending = ref(false);
+const notice = ref('');
+const confirmation = ref('');
+const reload = ref(0);
+function running(bot: Bot) {
+  return bot.history?.[0]?.ended_ms === null;
+}
+function restriction(bot: Bot) {
+  if (running(bot)) return '';
+  if (props.connection !== 'Connected') return props.connection;
+  if (selected.value !== props.viewed) return 'Account not connected';
+  if (props.permission !== 'Trading')
+    return props.permission || 'Trading permission unavailable';
+  if (
+    !catalog.value?.strategies.some(
+      (s) =>
+        s.strategy_id === bot.configuration.strategy_id &&
+        s.strategy_version === bot.configuration.strategy_version,
+    )
+  )
+    return 'Saved strategy revision unavailable.';
+  if (
+    bot.configuration.strategy_id !== 'sma_crossover' ||
+    ['W1', 'MN1'].includes(bot.configuration.timeframe)
+  )
+    return 'Recording supports SMA crossover on intraday and daily bars.';
+  if (
+    bots.value.some(
+      (other) => other.instrument_id === bot.instrument_id && running(other),
+    )
+  )
+    return 'Another Bot is running on this instrument.';
+  return '';
+}
+function inspect(bot: Bot, next: typeof action.value) {
+  notice.value = '';
+  action.value = next;
+  inspected.value = bot;
+  confirmation.value = crypto.randomUUID();
+}
+async function confirm() {
+  const bot = inspected.value;
+  if (!bot || pending.value || restriction(bot)) return;
+  const stopping = running(bot);
+  const key = selected.value;
+  const execution_id = stopping
+    ? bot.history![0].execution_id
+    : confirmation.value;
+  pending.value = true;
+  try {
+    const result = await botRequest<BotExecution>(
+      key + '/' + bot.id + (stopping ? '/stop' : '/start'),
+      { execution_id },
+    );
+    if (key !== selected.value) return;
+    bot.history = [
+      result,
+      ...(bot.history ?? []).filter((r) => r.execution_id !== execution_id),
+    ];
+    if (inspected.value === bot) {
+      if (stopping) {
+        action.value = 'configuration';
+        notice.value = 'Execution ' + bot.history.length + ' stopped.';
+        confirmation.value = crypto.randomUUID();
+      } else inspected.value = undefined;
+    }
+  } catch (e) {
+    if (inspected.value === bot) notice.value = (e as Error).message;
+  } finally {
+    pending.value = false;
+    reload.value++;
+  }
+}
+watch(selected, () => {
+  inspected.value = undefined;
+});
 watch(account, (a) => emit('account', a));
 watch(
   [() => props.visible, creating],
@@ -64,20 +149,34 @@ watch(
   { immediate: true },
 );
 watch(
-  [() => props.visible, selected, latest],
+  [() => props.visible, selected, latest, () => props.revision, reload],
   async ([visible, key, saved], previous, cleanup) => {
-    editing.value = undefined;
     if (!visible || !key) return;
     let current = true;
     cleanup(() => (current = false));
-    bots.value =
-      saved && saved !== previous[2] && saved.key === key ? [saved.bot] : [];
-    if (panel.value) panel.value.scrollTop = 0;
+    if (!previous[0] || key !== previous[1] || saved !== previous[2]) {
+      editing.value = undefined;
+      bots.value =
+        saved && saved !== previous[2] && saved.key === key ? [saved.bot] : [];
+      if (panel.value) panel.value.scrollTop = 0;
+    }
     error.value = '';
     loading.value = true;
     try {
       const result = await botRequest<Bot[]>(key);
-      if (current) bots.value = result.reverse();
+      if (current) {
+        bots.value = result.reverse();
+        if (editing.value)
+          editing.value = bots.value.find((b) => b.id === editing.value?.id);
+        if (
+          inspected.value &&
+          !pending.value &&
+          action.value === 'configuration'
+        )
+          inspected.value = bots.value.find(
+            (b) => b.id === inspected.value?.id,
+          );
+      }
     } catch (e) {
       if (current) error.value = (e as Error).message;
     } finally {
@@ -169,17 +268,42 @@ async function rename() {
               v-model:value="newName"
               :maxlength="128"
               :input-props="{ 'aria-label': 'Bot name' }"
-            /><b v-else>{{ bot.name }}</b
+            /><b v-else
+              >{{ bot.name }}
+              <n-button
+                text
+                size="tiny"
+                :disabled="!!editing"
+                @click="
+                  editing = bot;
+                  newName = bot.name;
+                "
+                >Rename</n-button
+              ></b
             ><small>{{ bot.configuration.display_name }}</small></td
           >
           <td class="bot-instrument">{{ bot.configuration.symbol }}</td
           ><td class="bot-timeframe">{{ bot.configuration.timeframe }}</td>
-          <td class="bot-status"
-            ><StatusTag
-              label="Stopped"
-              tone="default"
-              :detail="identity(account)"
-          /></td>
+          <td class="bot-status">
+            <div class="bot-states">
+              <StatusTag
+                :label="running(bot) ? 'Running' : 'Stopped'"
+                :tone="running(bot) ? 'success' : 'default'"
+                :detail="identity(account)"
+              />
+              <StatusTag
+                v-if="restriction(bot) || bot.reason"
+                :label="
+                  restriction(bot)
+                    ? 'Start blocked'
+                    : bot.reason === 'Recording targets'
+                      ? 'Recording'
+                      : 'Waiting'
+                "
+                tone="warning"
+                :detail="restriction(bot) || bot.reason || ''"
+              /> </div
+          ></td>
           <td class="bot-action-cell"
             ><div class="bot-actions">
               <template v-if="editing === bot">
@@ -201,17 +325,14 @@ async function rename() {
                 <n-button
                   size="small"
                   :disabled="!!editing"
-                  @click="inspected = bot"
+                  @click="inspect(bot, 'configuration')"
                   >View configuration</n-button
                 >
                 <n-button
                   size="small"
-                  :disabled="!!editing"
-                  @click="
-                    editing = bot;
-                    newName = bot.name;
-                  "
-                  >Rename</n-button
+                  :disabled="!!editing || !!restriction(bot) || pending"
+                  @click="inspect(bot, running(bot) ? 'stop' : 'start')"
+                  >{{ running(bot) ? 'Stop Bot' : 'Start Bot' }}</n-button
                 >
               </template>
             </div></td
@@ -242,24 +363,101 @@ async function rename() {
     v-else-if="inspected && account"
     class="bot-inspection"
     :show="true"
-    title="Bot configuration"
+    :title="
+      action === 'start'
+        ? 'Confirm Start'
+        : action === 'stop'
+          ? 'Stop Bot'
+          : 'Bot configuration'
+    "
     @update:show="inspected = undefined"
   >
-    <BotConfigurationSummary
-      :account="account"
-      :bot="inspected"
-      :strategy="
-        catalog?.strategies.find(
-          (s) =>
-            s.strategy_id === inspected?.configuration.strategy_id &&
-            s.strategy_version === inspected.configuration.strategy_version,
-        )
-      "
-    />
-    <template #footer
-      ><div class="flow-foot"
-        ><n-button @click="copy">Copy configuration</n-button></div
-      ></template
+    <p
+      v-if="action === 'stop'"
+      class="bot-source"
+      >{{ identity(account) }} · {{ inspected.name }} ·
+      {{ inspected.configuration.symbol }} · Running</p
     >
+    <main class="flow-body">
+      <p
+        v-if="notice"
+        role="status"
+        class="flow-feedback"
+        >{{ notice }}</p
+      >
+      <template v-if="action === 'stop'">
+        <h3>Execution {{ inspected.history?.length }}</h3>
+        <p
+          >0 managed positions stay open with broker protections. Active
+          strategy management ends.</p
+        >
+        <p>No pending entries for this execution.</p>
+      </template>
+      <template v-else>
+        <ExecutionHistory
+          v-if="action === 'configuration' && inspected.history?.length"
+          :runs="inspected.history"
+        />
+        <BotConfigurationSummary
+          :account="account"
+          :bot="inspected"
+          :strategy="
+            catalog?.strategies.find(
+              (s) =>
+                s.strategy_id === inspected?.configuration.strategy_id &&
+                s.strategy_version === inspected.configuration.strategy_version,
+            )
+          "
+        />
+        <p
+          v-if="restriction(inspected)"
+          class="flow-hint"
+          ><b>Start unavailable</b> · {{ restriction(inspected) }}</p
+        >
+        <p
+          v-else-if="!running(inspected)"
+          class="bot-source"
+          >Records strategy targets only. No broker orders will be placed.</p
+        >
+      </template>
+    </main>
+    <template #footer>
+      <div class="flow-foot">
+        <template v-if="action === 'stop'">
+          <n-button
+            :disabled="pending"
+            @click="action = 'configuration'"
+            >Back to configuration</n-button
+          >
+          <n-button
+            type="primary"
+            :loading="pending"
+            @click="confirm"
+            >Confirm Stop</n-button
+          >
+        </template>
+        <template v-else>
+          <n-button
+            :disabled="pending"
+            @click="copy"
+            >Copy configuration</n-button
+          >
+          <n-button
+            v-if="running(inspected)"
+            type="primary"
+            @click="action = 'stop'"
+            >Stop Bot</n-button
+          >
+          <n-button
+            v-else
+            type="primary"
+            :disabled="!!restriction(inspected)"
+            :loading="pending"
+            @click="confirm"
+            >Confirm Start</n-button
+          >
+        </template>
+      </div>
+    </template>
   </BaseStepModal>
 </template>

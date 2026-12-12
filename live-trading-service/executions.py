@@ -1,0 +1,188 @@
+"""Confirmed execution lifecycle and simulation-only dispatch."""
+
+import asyncio
+import logging
+from dataclasses import dataclass, field
+from functools import partial
+from uuid import UUID
+
+from candle_feed import CandleFeed, broker_market
+from domain.types import StrategyConfig
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict
+from strategies.registry import StrategyVersionUnavailableError, build_strategy, current_strategy
+from workspace import Decision, Runtime, Supervisor
+
+logger = logging.getLogger(__name__)
+
+
+class Confirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    execution_id: UUID
+
+
+def revision(config):
+    if config["strategy_id"] != "sma_crossover" or config["timeframe"] in ("W1", "MN1"):
+        raise HTTPException(409, "Recording supports SMA crossover on intraday and daily bars.")
+    try:
+        entry = current_strategy(config["strategy_id"])
+        strategy, _ = build_strategy(
+            StrategyConfig(entry.strategy_id, config["parameters"], config["strategy_version"]),
+            entry,
+        )
+        return strategy
+    except (ValueError, StrategyVersionUnavailableError) as exc:
+        raise HTTPException(409, "Saved strategy revision unavailable.") from exc
+
+
+def restriction(view, instrument):
+    if not view:
+        return "Reconciling account"
+    if view["permission"] != "Trading":
+        return "Monitoring only"
+    if view["mode"] == "NETTED" and any(
+        item["instrumentId"] == instrument for item in view["positions"] + view["orders"]
+    ):
+        return "Waiting for a flat instrument with no pending orders"
+    return None
+
+
+@dataclass
+class RecordingAdapter:
+    targets: list[dict] = field(default_factory=list)
+
+    def dispatch(self, boundary, target):
+        self.targets.append(dict(boundary_ms=boundary, target=target))
+
+
+@dataclass
+class Execution:
+    url: str
+    bot_id: int
+    run: dict
+    runtime: Runtime
+    feed: CandleFeed
+    adapter: RecordingAdapter = field(default_factory=RecordingAdapter)
+    reason: str = "Waiting for completed candles"
+    task: asyncio.Task | None = None
+    stopped: bool = False
+
+    def notify(self):
+        self.runtime.bot_changed(self.bot_id)
+
+    def status(self, reason):
+        if reason != self.reason:
+            self.reason = reason
+            self.notify()
+
+    def dispatch(self, boundary, target, view):
+        if not self.stopped and not restriction(view, self.feed.instrument):
+            self.adapter.dispatch(boundary, target)
+            self.notify()
+
+    async def follow(self):
+        consumed = self.run["started_ms"]
+        while not self.stopped:
+            try:
+                async for boundary, target in self.feed.follow():
+                    if boundary <= consumed:
+                        continue
+                    consumed = boundary
+                    self.status("Recording targets")
+                    if self.stopped or target is None:
+                        continue
+                    await self.runtime.inbox.put(Decision(partial(self.dispatch, boundary, target)))
+            except Exception:
+                logger.warning("Missing candle continuity for Bot %s", self.bot_id, exc_info=True)
+                self.status("Waiting for candle history and a continuous feed")
+                await asyncio.sleep(3)
+
+
+class Executions:
+    def __init__(self, supervisor: Supervisor | None, account):
+        self.supervisor = supervisor
+        self.account = account
+        self.active: dict[str, Execution] = {}
+        self.stopped: set[tuple[str, str]] = set()
+
+    def describe(self, rows):
+        for bot in rows:
+            history = bot.get("history")
+            if not history or history[0]["ended_ms"] is not None:
+                continue
+            execution = self.active.get(history[0]["execution_id"])
+            if execution:
+                bot["targets"] = execution.adapter.targets
+                bot["reason"] = (
+                    restriction(execution.runtime.current_view(), bot["instrument_id"])
+                    or execution.reason
+                )
+            else:
+                bot["reason"] = "Execution unavailable. Stop before restarting."
+        return rows
+
+    async def start(self, directory, url, bot_id, confirmation, environment, account_id):
+        rows = await directory.request("GET", url)
+        bot = next((row for row in rows if row["id"] == bot_id), None)
+        if not bot:
+            raise HTTPException(404, "Bot not found")
+        for previous in bot.get("history", []):
+            if previous["execution_id"] == confirmation["execution_id"]:
+                return previous
+        config = bot["configuration"]
+        strategy = revision(config)
+        view = await self.account()
+        if (view["environment"], view["accountId"]) != (environment, account_id):
+            raise HTTPException(403, "Trading Account unavailable")
+        if reason := restriction(view, bot["instrument_id"]):
+            raise HTTPException(403, reason)
+        if not self.supervisor:
+            raise HTTPException(503, "Account reconciliation unavailable")
+        instruments = await directory.instruments(account_id)
+        if {"id": bot["instrument_id"], "symbol": config["symbol"]} not in instruments:
+            raise HTTPException(409, "Broker instrument unavailable")
+        market = await broker_market(directory, view, bot["instrument_id"], config["symbol"])
+        runtime = self.supervisor.runtimes[f"{environment}:{account_id}"]
+        feed = CandleFeed(directory, self.supervisor.broker, view, bot, market, strategy)
+        # Replay opens that arrive while the database records Start.
+        await feed.capture_tail()
+        if reason := restriction(runtime.current_view(), bot["instrument_id"]):
+            raise HTTPException(409, reason)
+        path = f"{url}/{bot_id}"
+        run = await directory.request("POST", path + "/start", json=confirmation)
+        identity = run["execution_id"]
+        if (
+            run["ended_ms"] is None
+            and identity not in self.active
+            and (path, identity) not in self.stopped
+        ):
+            execution = Execution(path, bot_id, run, runtime, feed)
+            self.active[identity] = execution
+            execution.task = asyncio.create_task(execution.follow())
+            execution.notify()
+        return run
+
+    async def stop(self, directory, path, confirmation):
+        identity = confirmation["execution_id"]
+        execution = self.active.get(identity)
+        self.stopped.add((path, identity))
+        if execution and execution.url == path:
+            execution.stopped = True
+            if execution.task:
+                execution.task.cancel()
+            self.active.pop(identity)
+        run = await directory.request("POST", path + "/stop", json=confirmation)
+        if execution and execution.url == path:
+            execution.notify()
+        return run
+
+    async def close(self, directory):
+        await asyncio.gather(
+            *(
+                self.stop(
+                    directory, execution.url, dict(execution_id=identity, reason="Service shutdown")
+                )
+                for identity, execution in list(self.active.items())
+            ),
+            return_exceptions=True,
+        )

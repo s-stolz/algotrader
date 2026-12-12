@@ -39,6 +39,7 @@ export function utc(time: number | null) {
 
 export function useAccount() {
   const account = shallowRef<Account | null>(null);
+  const botRevision = ref(0);
   const connection = ref('Connecting');
   const stale = ref(true);
   let subscription = '';
@@ -89,6 +90,7 @@ export function useAccount() {
       const snapshot: Account = await response.json();
       if (signal.aborted) return;
       account.value = snapshot;
+      botRevision.value++;
       if (!snapshot.cursor) throw new Error();
       subscription = crypto.randomUUID();
       watchdog = setTimeout(recover, 10000);
@@ -127,7 +129,8 @@ export function useAccount() {
     if (message.cursor === current.cursor) return;
     if (message.previous !== current.cursor) return refresh();
     const next = { ...current, cursor: message.cursor };
-    if (message.kind === 'balance') next.balance = message.balance;
+    if (message.kind === 'bot') botRevision.value++;
+    else if (message.kind === 'balance') next.balance = message.balance;
     else {
       const collection =
         message.kind === 'deal'
@@ -202,5 +205,5 @@ export function useAccount() {
       tone: 'success',
     } as const;
   });
-  return { account, connection, stale, refresh, status };
+  return { account, connection, stale, refresh, status, botRevision };
 }

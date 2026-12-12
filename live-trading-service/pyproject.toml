@@ -16,4 +16,4 @@ dependencies = [
 ]
 
 [tool.setuptools]
-py-modules = ["main", "workspace", "bot_configuration", "bots"]
+py-modules = ["main", "workspace", "bot_configuration", "bots", "executions", "candle_feed"]

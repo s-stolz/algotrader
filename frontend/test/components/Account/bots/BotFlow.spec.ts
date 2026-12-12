@@ -1,6 +1,8 @@
 import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { it, expect, vi, afterEach } from 'vitest';
+import type { WorkspaceMessage } from '@/types/workspaceContracts';
+import { wsService } from '@/utils/websocketService';
 import TheTopBar from '@/components/TopBar/TheTopBar.vue';
 import AccountDrawer from '@/components/Account/AccountDrawer.vue';
 import { useCurrentMarketStore } from '@/stores/currentMarketStore';
@@ -10,6 +12,7 @@ import { useCurrentTimeframeStore } from '@/stores/currentTimeframeStore';
 enableAutoUnmount(afterEach);
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 const account = {
   environment: 'demo',
@@ -29,10 +32,17 @@ const strategy = {
 };
 async function setup(source_type: 'broker' | 'custom') {
   const records: unknown[] = [];
+  const history: {
+    execution_id: string;
+    started_ms: number;
+    ended_ms: number | null;
+  }[] = [];
   vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
-    if (path.endsWith('/account'))
+    if (path.includes('/live/account'))
       return Response.json({
         accountId: '2048',
+        cursor: '1-0',
+        permission: 'Trading',
         environment: 'demo',
         time: Date.now(),
         positions: [],
@@ -43,6 +53,21 @@ async function setup(source_type: 'broker' | 'custom') {
       return Response.json({ accounts: [account], strategies: [strategy] });
     if (path.endsWith('/instruments'))
       return Response.json([{ id: '42', symbol: 'BTCUSD' }]);
+    if (path.endsWith('/start')) {
+      history.unshift({
+        ...JSON.parse(String(init?.body)),
+        started_ms: Date.now(),
+        ended_ms: null,
+      });
+      return Response.json(history[0]);
+    }
+    if (path.endsWith('/stop')) {
+      expect(JSON.parse(String(init?.body)).execution_id).toBe(
+        history[0].execution_id,
+      );
+      history[0].ended_ms = Date.now();
+      return Response.json(history[0]);
+    }
     if (init?.method === 'POST') {
       const { name, instrument_id, ...settings } = JSON.parse(
         String(init.body),
@@ -50,6 +75,7 @@ async function setup(source_type: 'broker' | 'custom') {
       const bot = {
         name,
         instrument_id,
+        history,
         id: records.length + 1,
         ...account,
         configuration: {
@@ -272,4 +298,71 @@ it('blocks review until the exact leverage reaches 1', async () => {
   await edit('Leverage', '0.1e1');
   await press('Review');
   expect(document.querySelector('.flow-facts')?.textContent).toContain('0.1e1');
+});
+
+it('dismisses Start and preserves collapsed history on Stop', async () => {
+  const send = vi.spyOn(wsService, 'send').mockResolvedValue(undefined);
+  const on = vi.spyOn(wsService, 'on');
+  const { drawer, records } = await setup('broker');
+  await edit('Bot name', 'Morning');
+  await press('Review');
+  await press('Create Bot');
+  const receive = on.mock.calls.find(
+    ([event]) => event === 'workspace',
+  )![1] as (message: WorkspaceMessage) => void;
+  async function workspace(kind: 'ready' | 'gap') {
+    const data = send.mock.calls
+      .filter(([event]) => event === 'subscribeWorkspace')
+      .at(-1)![1]!;
+    receive({
+      type: 'workspace',
+      subscription: String(data.subscription),
+      ...(kind === 'ready' ? { kind, cursor: '1-0' } : { kind }),
+    });
+    await flushPromises();
+  }
+  expect(
+    drawer.findAll('button').find((b) => b.text() === 'Start Bot')!.element
+      .disabled,
+  ).toBe(true);
+  await workspace('ready');
+  async function start() {
+    const button = drawer
+      .findAll('button')
+      .find((b) => b.text() === 'Start Bot');
+    expect(button).toBeDefined();
+    await button!.trigger('click');
+    await flushPromises();
+  }
+  await start();
+  expect(document.querySelector('.flow-facts')?.textContent).toContain(
+    'Morning',
+  );
+  document
+    .querySelector<HTMLButtonElement>('.base-step-modal .n-card-header__close')!
+    .click();
+  await flushPromises();
+  expect(records[0]).toMatchObject({ history: [] });
+  await start();
+  await workspace('gap');
+  await press('Confirm Start');
+  expect(records[0]).toMatchObject({ history: [] });
+  await workspace('ready');
+  await press('Confirm Start');
+  expect(drawer.text()).toContain('Running');
+  await workspace('gap');
+  await drawer
+    .findAll('button')
+    .find((b) => b.text() === 'Stop Bot')!
+    .trigger('click');
+  await flushPromises();
+  expect(document.body.textContent).toContain(
+    'Active strategy management ends.',
+  );
+  await press('Confirm Stop');
+  expect(drawer.text()).toContain('Stopped');
+  expect(document.querySelector<HTMLDetailsElement>('.run-history')?.open).toBe(
+    false,
+  );
+  expect(document.body.textContent).toContain('Times in UTC');
 });

@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 import httpx
 from bot_configuration import BotName, Draft
+from executions import Confirmation, Executions
 from fastapi import APIRouter, Depends, HTTPException, Path
 from strategies.registry import StrategyVersionUnavailableError, strategy_catalog
 
@@ -25,6 +26,8 @@ class BotDirectory:
                 response = await client.request(method, url, **kwargs)
                 if response.status_code == 404:
                     raise HTTPException(404, "Bot or broker instrument unavailable")
+                if response.status_code == 409:
+                    raise HTTPException(409, response.json()["detail"])
                 response.raise_for_status()
                 return response.json()
         except (httpx.HTTPError, ValueError) as exc:
@@ -69,11 +72,10 @@ class BotDirectory:
         raise HTTPException(422, "Choose an available broker instrument.")
 
 
-def bot_router(broker_url: str, database_url: str, transport: httpx.AsyncBaseTransport | None):
+def bot_router(directory: BotDirectory, executions: Executions):
     router = APIRouter(prefix="/bots")
     scope = "/{environment}/{account_id}"
 
-    directory = BotDirectory(broker_url, database_url, transport)
     router.get(scope + "/instruments", dependencies=[Depends(directory.authorize)])(
         directory.instruments
     )
@@ -89,7 +91,26 @@ def bot_router(broker_url: str, database_url: str, transport: httpx.AsyncBaseTra
 
     @router.get(scope)
     async def list_bots(url: str = Depends(directory.authorize)):
-        return await directory.request("GET", url)
+        return executions.describe(await directory.request("GET", url))
+
+    @router.post(scope + "/{bot_id}/start")
+    async def start(
+        environment: Environment,
+        account_id: AccountId,
+        bot_id: int,
+        request: Confirmation,
+        url: str = Depends(directory.authorize),
+    ):
+        return await executions.start(
+            directory, url, bot_id, request.model_dump(mode="json"), environment, account_id
+        )
+
+    @router.post(scope + "/{bot_id}/stop")
+    async def stop(
+        environment: Environment, account_id: AccountId, bot_id: int, request: Confirmation
+    ):
+        path = f"{directory.database_url}/bots/{environment}/{account_id}/{bot_id}"
+        return await executions.stop(directory, path, request.model_dump(mode="json"))
 
     @router.patch(scope + "/{bot_id}")
     async def rename(bot_id: int, change: BotName, url: str = Depends(directory.authorize)):

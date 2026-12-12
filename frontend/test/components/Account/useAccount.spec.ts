@@ -84,6 +84,17 @@ it('recovers on an open socket and discards obsolete updates', async () => {
   socket.receive(fill);
   expect(state.account.value?.deals).toHaveLength(1);
   expect(fetch).toHaveBeenCalledTimes(1);
+  const revision = state.botRevision.value;
+  const change = {
+    subscription,
+    kind: 'bot',
+    id: '42',
+    previous: '2-0',
+    cursor: '3-0',
+  };
+  socket.receive(change);
+  socket.receive(change);
+  expect(state.botRevision.value).toBe(revision + 1);
   socket.receive({ subscription, kind: 'gap' });
   expect(state.stale.value).toBe(true);
   expect(state.account.value?.balance).toBe('42');
@@ -92,6 +103,7 @@ it('recovers on an open socket and discards obsolete updates', async () => {
   const next = sends.at(-1)!.subscription;
   expect(next).not.toBe(subscription);
   socket.receive({ subscription: next, kind: 'ready', cursor: '4-0' });
+  expect(state.botRevision.value).toBe(revision + 2);
   expect(state.account.value?.balance).toBe('51');
   expect(state.account.value?.deals).toHaveLength(0);
   expect(state.stale.value).toBe(false);

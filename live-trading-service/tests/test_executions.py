@@ -1,0 +1,200 @@
+import asyncio
+import json
+import unittest
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import httpx
+from main import create_app
+from workspace import Supervisor
+
+MINUTE = 60_000
+PRICES = [*range(121, 100, -1), *range(102, 116), *range(114, 98, -1)]
+CONFIRMATION = {"execution_id": "c01e6589-8411-41c5-b487-011b5e3fc68a"}
+
+
+def candle(index):
+    price = PRICES[index // 5]
+    return dict(t=str(index * MINUTE), o=price, h=price, l=price, c=price, v=1)
+
+
+class ExecutionTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.events = asyncio.Queue()
+        self.redis = AsyncMock()
+        self.redis.get.return_value = "broker"
+        self.redis.xadd.return_value = "20-0"
+        self.redis.xrange.return_value = [("10-0", {"kind": "checkpoint"})]
+        self.redis.xread.side_effect = self.read
+        self.redis.hgetall.return_value = dict(
+            current=json.dumps(candle(149)),
+            previous=json.dumps(candle(148)),
+            cursor="10-0",
+            instrument="7",
+            environment="demo",
+            continuity="session",
+        )
+        self.account = dict(
+            accountId="42",
+            environment="demo",
+            mode="HEDGED",
+            permission="Trading",
+            broker="Example",
+            currency="USD",
+            balance="42",
+            equity="42",
+            unrealized="0",
+            usedMargin="0",
+            freeMargin="42",
+            positions=[],
+            orders=[],
+            deals=[],
+            moreDeals=False,
+            time=149 * MINUTE,
+            historyFrom=0,
+            cursor="10-0",
+            symbols={"7": "BTCUSD"},
+            session="broker",
+            balanceVersion=0,
+        )
+        self.config = dict(
+            strategy_id="sma_crossover",
+            strategy_version=2,
+            symbol="BTCUSD",
+            timeframe="M5",
+            parameters=dict(fast_window=8, slow_window=21),
+            execution=dict(allowed_directions="long_only"),
+        )
+        self.started_ms = 149 * MINUTE + 10
+        self.history = []
+        self.path = "/bots/demo/42/1"
+        supervisor = Supervisor(self.redis, self.redis, limit=17)
+        self.addAsyncCleanup(supervisor.close)
+        app = create_app(
+            "http://broker",
+            httpx.MockTransport(self.upstream),
+            supervisor,
+            database_url="http://db",
+        )
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://live"
+        )
+        self.addAsyncCleanup(self.client.aclose)
+
+    async def read(self, streams, **kwargs):
+        key = next(iter(streams))
+        if key.startswith("account-events"):
+            await asyncio.Future()
+        self.assertEqual(key, "candles:42:BTCUSD:M1")
+        batch = await self.events.get()
+        return [] if batch[0][0] == streams[key] else [(key, batch)]
+
+    def upstream(self, request):
+        path = request.url.path
+        if path == "/connections":
+            result = [
+                dict(
+                    account_id="42",
+                    environment="demo",
+                    ready=True,
+                    broker_name="Example",
+                    mode="HEDGED",
+                )
+            ]
+        elif path == "/symbols/":
+            result = [dict(symbolId=7, symbolName="BTCUSD")]
+        elif path == "/accounts/configured":
+            result = self.account
+        elif path == "/bots/demo/42":
+            result = [
+                dict(id=1, instrument_id="7", configuration=self.config, history=self.history)
+            ]
+        elif path == "/markets":
+            result = [
+                dict(
+                    symbol_id=9,
+                    source_type="broker",
+                    broker_provider="ctrader",
+                    broker_account_id="42",
+                    broker_environment="demo",
+                    broker_symbol_id=7,
+                    symbol="BTCUSD",
+                )
+            ]
+        elif path == "/candles/BTCUSD":
+            self.assertEqual(request.url.params["market_id"], "9")
+            result = [
+                dict(timestamp_ms=i * MINUTE, open=p, high=p, low=p, close=p, volume=1)
+                for i in range(149)
+                for p in (PRICES[i // 5],)
+            ]
+        elif path == self.path + "/start":
+            if not self.history:
+                self.history.append(
+                    dict(**json.loads(request.content), started_ms=self.started_ms, ended_ms=None)
+                )
+            result = self.history[0]
+        elif path == self.path + "/stop":
+            self.history[0]["ended_ms"] = 221 * MINUTE
+            result = self.history[0]
+        else:
+            self.fail(str(request.url))
+        return httpx.Response(200, json=result)
+
+    async def test_start_bridges_the_open_during_persistence_once(self):
+        initial = self.redis.hgetall.return_value
+        advanced = dict(
+            initial,
+            current=json.dumps(candle(150)),
+            previous=json.dumps(candle(149)),
+            cursor="150-0",
+        )
+        self.redis.hgetall.side_effect = lambda key: advanced if self.history else initial
+        for started, expected in (
+            (149 * MINUTE + 10, [dict(boundary_ms=150 * MINUTE, target=1)]),
+            (150 * MINUTE, []),
+        ):
+            with self.subTest(started=started):
+                self.started_ms = started
+                confirmation = dict(execution_id=str(uuid4()))
+                self.history.clear()
+                (await self.client.post(self.path + "/start", json=confirmation)).raise_for_status()
+                for i in range(150, 221):
+                    await self.events.put([(str(i) + "-0", candle(i))])
+                async with asyncio.timeout(5):
+                    while True:
+                        await asyncio.sleep(0.01)
+                        bot = (await self.client.get("/bots/demo/42")).json()[0]
+                        if bot["targets"] and bot["targets"][-1]["boundary_ms"] == 220 * MINUTE:
+                            break
+                self.assertEqual(
+                    bot["targets"], [*expected, dict(boundary_ms=220 * MINUTE, target=0)]
+                )
+                (await self.client.post(self.path + "/stop", json=confirmation)).raise_for_status()
+
+    async def test_unattended_targets_at_next_open_and_stop(self):
+        start = self.path + "/start"
+        self.account["permission"] = "Monitoring only"
+        self.assertEqual((await self.client.post(start, json=CONFIRMATION)).status_code, 403)
+        self.account["permission"] = "Trading"
+        self.config["strategy_version"] = 1
+        self.assertEqual((await self.client.post(start, json=CONFIRMATION)).status_code, 409)
+        self.config["strategy_version"] = 2
+        for _ in range(2):
+            (await self.client.post(start, json=CONFIRMATION)).raise_for_status()
+        for i in range(150, 221):
+            await self.events.put([(str(i) + "-0", candle(i))])
+        async with asyncio.timeout(5):
+            while True:
+                await asyncio.sleep(0.01)
+                bot = (await self.client.get("/bots/demo/42")).json()[0]
+                if len(bot["targets"]) >= 2:
+                    break
+        self.assertEqual(
+            bot["targets"],
+            [dict(boundary_ms=150 * MINUTE, target=1), dict(boundary_ms=220 * MINUTE, target=0)],
+        )
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+        self.redis.xadd.assert_any_await(
+            "workspace:v1:demo:42", {"kind": "bot", "id": "1"}, maxlen=17, approximate=True
+        )

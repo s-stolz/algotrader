@@ -5,7 +5,8 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 import httpx
-from bots import bot_router
+from bots import BotDirectory, bot_router
+from executions import Executions
 from fastapi import FastAPI, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, ValidationError
 from pydantic.alias_generators import to_camel
@@ -83,12 +84,13 @@ def create_app(
         try:
             yield
         finally:
+            await executions.close(directory)
             if supervisor:
                 await supervisor.close()
 
     app = FastAPI(title="Live Trading Service", lifespan=lifespan)
 
-    app.include_router(bot_router(broker_url, database_url, transport))
+    directory = BotDirectory(broker_url, database_url, transport)
 
     @app.get("/health")
     async def health() -> dict:
@@ -115,6 +117,11 @@ def create_app(
         except (httpx.HTTPError, ValidationError, ContinuityError, TimeoutError) as exc:
             raise HTTPException(503, "Broker disconnected") from exc
 
+    async def trading_account():
+        return (await account(Response())).model_dump(by_alias=True)
+
+    executions = Executions(supervisor, trading_account)
+    app.include_router(bot_router(directory, executions))
     return app
 
 

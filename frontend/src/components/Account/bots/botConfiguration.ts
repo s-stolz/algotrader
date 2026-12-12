@@ -29,7 +29,16 @@ type Execution = Risk & {
   max_position_quantity: string | null;
   daily_schedule: TradingRules['schedule'];
 };
+export interface BotExecution {
+  execution_id: string;
+  started_ms: number;
+  start_reason: string;
+  ended_ms: number | null;
+  end_reason: string | null;
+}
 export interface Bot {
+  history?: BotExecution[];
+  reason?: string;
   id: number;
   name: string;
   instrument_id: string;

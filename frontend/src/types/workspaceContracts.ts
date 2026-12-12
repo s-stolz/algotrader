@@ -20,6 +20,7 @@ export type WorkspaceMessage = Envelope &
     | (Delta &
         (
           | ActivityChange
+          | { kind: 'bot'; id: string }
           | { kind: 'removeOrder' | 'removePosition'; id: string }
           | { kind: 'balance'; balance: string }
         ))
@@ -38,6 +39,7 @@ export function isWorkspaceMessage(value: unknown): value is WorkspaceMessage {
   if (!isNonEmptyString(value.previous)) return false;
   if (value.kind === 'balance') return isNonEmptyString(value.balance);
   if (!isNonEmptyString(value.id)) return false;
+  if (value.kind === 'bot') return /^[1-9][0-9]*$/.test(value.id);
   if (value.kind === 'removeOrder' || value.kind === 'removePosition')
     return true;
   return (

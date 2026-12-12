@@ -19,7 +19,8 @@ import BotPanel from './bots/BotPanel.vue';
 import { accountKey, identity, type Account } from './bots/botConfiguration';
 import './drawer.css';
 const log = useExecutionLogStore();
-const { account, connection, stale, status, refresh } = useAccount();
+const { account, connection, stale, status, refresh, botRevision } =
+  useAccount();
 const expanded = defineModel<boolean>({ required: true });
 const section = ref('Positions');
 const botAccount = ref<Account>();
@@ -181,6 +182,9 @@ if (log.consumesSpace) open('Trades');
 
     <BotPanel
       :visible="botTab"
+      :revision="botRevision"
+      :permission="account?.permission"
+      :connection="connection"
       :viewed="viewed ?? undefined"
       @account="botAccount = $event"
       @saved="open('Bot')"

@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections import deque
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import cast
@@ -200,6 +201,11 @@ class Published:
     cursor: str | None | Exception
 
 
+@dataclass
+class Decision:
+    dispatch: Callable[[dict | None], None]
+
+
 class Runtime:
     def __init__(self, broker: Redis, workspace: Redis, route: str, limit: int):
         self.broker = broker
@@ -207,7 +213,7 @@ class Runtime:
         self.source = "account-events:v1:" + route
         self.target = "workspace:v1:" + route
         self.limit = limit
-        self.inbox: asyncio.Queue[Join | Delivery | Published] = asyncio.Queue(64)
+        self.inbox: asyncio.Queue[Join | Delivery | Published | Decision] = asyncio.Queue(64)
         self.writer = asyncio.create_task(self.run())
         self.reader: asyncio.Task | None = None
         self.publisher: asyncio.Task | None = None
@@ -220,11 +226,23 @@ class Runtime:
         self.confirmed: dict[str, dict] = {}
         self.evidence = Evidence()
 
+    def current_view(self):
+        return self.book.view if self.book and not self.loading else None
+
+    def bot_changed(self, bot_id: int):
+        if self.book and not self.loading:
+            try:
+                self.enqueue(Publication(self.generation, [{"kind": "bot", "id": str(bot_id)}]))
+            except ContinuityError:
+                self.invalidate()
+
     async def run(self) -> None:
         while True:
             message = await self.inbox.get()
             try:
-                if isinstance(message, Join):
+                if isinstance(message, Decision):
+                    message.dispatch(self.current_view())
+                elif isinstance(message, Join):
                     self.join(message)
                 elif isinstance(message, Published):
                     self.published(message)
