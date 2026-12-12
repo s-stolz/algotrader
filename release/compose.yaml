@@ -151,6 +151,13 @@ services:
     volumes:
     - timescaledb_data:/var/lib/postgresql
   live-trading-service:
+    environment:
+      STRATEGY_ARCHIVE_DIR: /strategy-archive
+    volumes:
+    - type: bind
+      source: ${STRATEGY_DATA_MOUNT:?Use the release launcher}/strategy-archive
+      target: /strategy-archive
+      read_only: true
     cpus: ${COMPOSE_LIVE_TRADING_SERVICE_CPUS:?Run make config}
     mem_reservation: ${COMPOSE_LIVE_TRADING_SERVICE_MEMORY_RESERVATION:?Run make config}
     restart: unless-stopped

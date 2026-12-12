@@ -1,5 +1,6 @@
 """Account-scoped setup and persistence. Creation has no broker command path."""
 
+import asyncio
 from typing import Annotated, Literal
 
 import httpx
@@ -7,7 +8,8 @@ from bot_configuration import BotName, Draft
 from candle_feed import validate_inputs
 from executions import Confirmation, Executions
 from fastapi import APIRouter, Depends, HTTPException, Path
-from strategies.registry import StrategyVersionUnavailableError, strategy_catalog
+from strategies.registry import StrategyVersionUnavailableError
+from strategy_catalog import strategy_catalog
 
 AccountId = Annotated[str, Path(pattern=r"^[1-9][0-9]{0,18}$")]
 Environment = Literal["demo", "live"]
@@ -65,7 +67,7 @@ class BotDirectory:
         for instrument in available:
             if instrument["id"] == draft.instrument_id:
                 try:
-                    preview = draft.resolve(instrument["symbol"])
+                    preview = await asyncio.to_thread(draft.resolve, instrument["symbol"])
                     await validate_inputs(
                         self,
                         dict(environment=environment, accountId=account_id),
@@ -91,7 +93,10 @@ def bot_router(directory: BotDirectory, executions: Executions):
 
     @router.get("/catalog")
     async def catalog():
-        return {"accounts": await directory.accounts(), "strategies": strategy_catalog()}
+        return {
+            "accounts": await directory.accounts(),
+            "strategies": await asyncio.to_thread(strategy_catalog),
+        }
 
     @router.post(scope)
     async def create(

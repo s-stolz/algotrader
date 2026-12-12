@@ -103,17 +103,21 @@ const fields = computed(
           "
           @update:value="chooseStrategy"
       /></label>
+      <p
+        v-if="!draft.strategy"
+        class="flow-hint bot-wide"
+      >
+        <template v-if="draft.unavailable"
+          >{{ draft.unavailable }} is unavailable.</template
+        >
+        Choose an installed strategy.
+      </p>
       <label
         >Timeframe<BaseSelect
           v-model:value="draft.timeframe"
           :input-props="{ 'aria-label': 'Timeframe' }"
           :options="timeframeOptions"
       /></label>
-      <p
-        v-if="!draft.strategy"
-        class="flow-hint bot-wide"
-        >Choose an installed strategy version.</p
-      >
     </template>
     <template v-else-if="step === 1">
       <p v-if="!fields.length">This strategy has no configurable parameters.</p>

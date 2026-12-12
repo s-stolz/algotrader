@@ -8,7 +8,8 @@ from domain.schedule import DailyTradingSchedule
 from domain.types import StrategyConfig
 from indicator_engine import get_registry
 from pydantic import BaseModel, ConfigDict, Field
-from strategies.registry import build_strategy, current_strategy
+from strategies.registry import build_strategy
+from strategy_catalog import current_strategy, parameter_labels
 from strategy_engine.indicator_inputs import validate_session_timeframes
 
 DecimalText = Annotated[str, Field(pattern=r"^[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$", max_length=64)]
@@ -115,6 +116,7 @@ class Draft(BotName):
                 "strategy_version": entry.strategy_version,
                 "display_name": entry.display_name or entry.strategy_id,
                 "parameters": resolved.parameters,
+                "parameter_labels": parameter_labels(entry),
                 "execution": self.execution.model_dump(),
                 "execution_mode": entry.execution_mode,
             },

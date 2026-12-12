@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
 import { NButton, NInput, NEmpty } from 'naive-ui';
 import BaseDataTable from '@/components/Common/BaseDataTable.vue';
 import BaseStepModal from '@/components/Common/BaseStepModal.vue';
@@ -29,7 +29,6 @@ const emit = defineEmits<{ saved: []; account: [Account | undefined] }>();
 const modals = useModalStore();
 const creating = computed(() => modals.isModalOpen('createBot'));
 const catalog = ref<Catalog>();
-const refreshingDraft = ref(false);
 const selected = ref('');
 const account = computed(() =>
   catalog.value?.accounts.find((a) => accountKey(a) === selected.value),
@@ -54,10 +53,6 @@ function running(bot: Bot) {
 }
 function restriction(bot: Bot) {
   if (running(bot)) return '';
-  if (props.connection !== 'Connected') return props.connection;
-  if (selected.value !== props.viewed) return 'Account not connected';
-  if (props.permission !== 'Trading')
-    return props.permission || 'Trading permission unavailable';
   if (
     !catalog.value?.strategies.some(
       (s) =>
@@ -65,7 +60,11 @@ function restriction(bot: Bot) {
         s.strategy_version === bot.configuration.strategy_version,
     )
   )
-    return 'Saved strategy revision unavailable.';
+    return 'Revision unavailable. Copy the configuration to choose the current revision.';
+  if (props.connection !== 'Connected') return props.connection;
+  if (selected.value !== props.viewed) return 'Account not connected';
+  if (props.permission !== 'Trading')
+    return props.permission || 'Trading permission unavailable';
   if (['W1', 'MN1'].includes(bot.configuration.timeframe))
     return 'Recording supports strategies on intraday and daily bars.';
   if (
@@ -119,10 +118,20 @@ watch(selected, () => {
   inspected.value = undefined;
 });
 watch(account, (a) => emit('account', a));
+const catalogRevision = ref(0);
+function refreshCatalog() {
+  catalogRevision.value++;
+}
+onMounted(() => window.addEventListener('strategies-reloaded', refreshCatalog));
+onUnmounted(() =>
+  window.removeEventListener('strategies-reloaded', refreshCatalog),
+);
+const openingDraft = ref(false);
 watch(
-  [() => props.visible, creating],
-  async ([visible, draft], _, cleanup) => {
-    refreshingDraft.value = draft;
+  [() => props.visible, creating, catalogRevision, () => props.connection],
+  async ([visible, draft], previous, cleanup) => {
+    if (!draft) openingDraft.value = false;
+    else if (!previous[1]) openingDraft.value = true;
     if (!visible && !draft) return;
     let current = true;
     cleanup(() => (current = false));
@@ -144,7 +153,7 @@ watch(
         error.value = (e as Error).message;
       }
     } finally {
-      if (current) refreshingDraft.value = false;
+      if (current) openingDraft.value = false;
     }
   },
   { immediate: true },
@@ -345,7 +354,7 @@ async function rename() {
   </div>
   <template v-if="creating">
     <BotFlow
-      v-if="catalog && account && !refreshingDraft"
+      v-if="catalog && account && !openingDraft"
       :account="account"
       :catalog="catalog"
       :original="original"
@@ -419,7 +428,7 @@ async function rename() {
         <p
           v-else-if="!running(inspected)"
           class="bot-source"
-          >Records strategy targets only. No broker orders will be placed.</p
+          >Records strategy decisions only. No broker orders will be placed.</p
         >
       </template>
     </main>

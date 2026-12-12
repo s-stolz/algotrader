@@ -11,7 +11,8 @@ from candle_feed import CandleFeed, broker_market, validate_inputs
 from domain.types import StrategyConfig
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict
-from strategies.registry import StrategyVersionUnavailableError, build_strategy, current_strategy
+from strategies.registry import StrategyVersionUnavailableError, build_strategy
+from strategy_catalog import current_strategy
 from strategy_engine.evaluation import OrderDecision
 from strategy_engine.indicator_inputs import validate_session_timeframes
 from workspace import Decision, Runtime, Supervisor
@@ -36,7 +37,10 @@ def revision(config):
         validate_session_timeframes(strategy, config["timeframe"], 0)
         return strategy
     except (ValueError, StrategyVersionUnavailableError) as exc:
-        raise HTTPException(409, "Saved strategy revision unavailable.") from exc
+        raise HTTPException(
+            409,
+            "Saved strategy revision unavailable. Copy configuration to choose an active version.",
+        ) from exc
 
 
 def restriction(view, instrument):
@@ -152,7 +156,7 @@ class Executions:
             if previous["execution_id"] == confirmation["execution_id"]:
                 return previous
         config = bot["configuration"]
-        strategy = revision(config)
+        strategy = await asyncio.to_thread(revision, config)
         view = await self.account()
         if (view["environment"], view["accountId"]) != (environment, account_id):
             raise HTTPException(403, "Trading Account unavailable")

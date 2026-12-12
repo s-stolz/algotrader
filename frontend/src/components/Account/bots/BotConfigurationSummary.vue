@@ -32,11 +32,12 @@ const rows = computed(() => {
       : []),
     ['Strategy', c.display_name + ' · v' + c.strategy_version],
     ...Object.entries(c.parameters).map(([key, value]) => [
-      parameterLabel(
-        key,
-        c.strategy_id,
-        props.strategy?.parameters.find((p) => p.name === key),
-      ),
+      c.parameter_labels?.[key] ??
+        parameterLabel(
+          key,
+          c.strategy_id,
+          props.strategy?.parameters.find((p) => p.name === key),
+        ),
       String(value),
     ]),
     ...riskRows(e),

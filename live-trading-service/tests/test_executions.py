@@ -1,7 +1,12 @@
 import asyncio
+import importlib
 import json
+import os
+import sys
 import unittest
-from unittest.mock import AsyncMock
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
@@ -155,6 +160,87 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         else:
             self.fail(str(request.url))
         return httpx.Response(200, json=result)
+
+    def archive(self, example):
+        root = Path(__file__).resolve().parents[2]
+        with patch.object(sys, "path", [str(root / "backtester/src"), *sys.path]):
+            catalog = importlib.import_module("adapters.strategy_catalog")
+
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, STRATEGY_ARCHIVE_DIR=str(folder)))
+        source = root / "libs/strategy_engine/src/strategies/examples" / (example + ".py")
+        file = folder / "mine.py"
+        file.write_text(source.read_text().replace(f'"{example}"', '"mine"'))
+
+        def reload():
+            with patch.dict(os.environ, STRATEGY_PRIVATE_DIR=str(folder)):
+                return catalog.reload_private_strategies()
+
+        self.assertEqual(reload(), [])
+        return file, reload
+
+    async def test_accepted_revision_survives_reload_and_reconnect(self):
+        file, reload = self.archive("sma_crossover")
+        self.config.update(strategy_id="mine", strategy_version=1)
+        original = file.read_text()
+        file.write_text("invalid(")
+        self.assertIn("mine.py:1:", reload()[0])
+        start = self.path + "/start"
+        (await self.client.post(start, json=CONFIRMATION)).raise_for_status()
+
+        async def versions():
+            catalog = (await self.client.get("/bots/catalog")).json()
+            return [
+                s["strategy_version"] for s in catalog["strategies"] if s["strategy_id"] == "mine"
+            ]
+
+        self.assertEqual(await versions(), [1])
+        file.write_text(original.replace('"window": fast_window', '"window": 5'))
+        self.assertEqual(reload(), [])
+        self.assertEqual(await versions(), [2])
+        for available in (True, False):
+            if not available:
+                file.unlink()
+                self.assertEqual(reload(), [])
+                self.assertEqual(await versions(), [])
+            response = await self.client.post(start, json=dict(execution_id=str(uuid4())))
+            self.assertEqual(response.status_code, 409)
+            self.assertIn("revision", response.json()["detail"])
+
+        await self.events.put([("11-0", {"event": "interrupted"})])
+        await self.events.put([("150-0", candle(150))])
+        async with asyncio.timeout(6):
+            while True:
+                await asyncio.sleep(0.05)
+                bot = (await self.client.get("/bots/demo/42")).json()[0]
+                if bot["targets"]:
+                    break
+        self.assertEqual(bot["targets"], [dict(boundary_ms=150 * MINUTE, target=1)])
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+        response = await self.client.post(start, json=dict(execution_id=str(uuid4())))
+        self.assertEqual(response.status_code, 409)
+
+    async def test_private_order_review_keeps_parameter_labels(self):
+        self.archive("opening_range_breakout")
+        draft = dict(
+            name="Opening range",
+            instrument_id="7",
+            timeframe="M5",
+            strategy_id="mine",
+            strategy_version=1,
+            parameters=dict(start_time="08:00", end_time="08:30", close_time="15:00"),
+            execution=dict(
+                sizing=dict(mode="units", value="1", leverage="1"),
+                stop_loss=dict(mode="strategy"),
+                take_profit=dict(mode="strategy"),
+                allowed_directions="long_and_short",
+            ),
+        )
+        response = await self.client.post("/bots/demo/42/preview", json=draft)
+        review = response.raise_for_status().json()["configuration"]
+        self.assertEqual(review["parameters"], draft["parameters"])
+        self.assertEqual(review["execution_mode"], "orders")
+        self.assertEqual(review["parameter_labels"]["start_time"], "Range start (UTC)")
 
     async def test_review_and_start_require_aligned_daily_capture(self):
         self.config.update(strategy_id="daily_capture_test", strategy_version=1, parameters={})

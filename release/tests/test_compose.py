@@ -41,6 +41,18 @@ class ReleaseComposeTests(unittest.TestCase):
             str(compose["services"]["realtime-service"]["healthcheck"]),
         )
 
+    def test_only_reload_can_change_the_shared_strategy_archive(self):
+        services = yaml.safe_load((ROOT / "release/compose.yaml").read_text())["services"]
+        writer = services["backtester-api"]
+        archive = writer["environment"]["STRATEGY_ARCHIVE_DIR"]
+        mount = next(v for v in writer["volumes"] if v["target"] == archive)
+        self.assertFalse(mount["read_only"])
+        for name in ("backtester-worker", "live-trading-service"):
+            reader = services[name]
+            self.assertEqual(reader["environment"]["STRATEGY_ARCHIVE_DIR"], archive)
+            self.assertNotIn("STRATEGY_PRIVATE_DIR", reader["environment"])
+            self.assertEqual(reader["volumes"], [{**mount, "read_only": True}])
+
     def test_persistent_state_is_independent_of_release_files(self):
         compose = yaml.safe_load((ROOT / "release/compose.yaml").read_text())
         self.assertEqual(set(compose["volumes"]), {"timescaledb_data", "redis_data"})

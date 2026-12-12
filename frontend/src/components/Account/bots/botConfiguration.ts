@@ -56,6 +56,7 @@ export interface Bot {
     strategy_id: string;
     strategy_version: number;
     display_name: string;
+    parameter_labels?: Record<string, string>;
     parameters: ReturnType<typeof defaults>;
     execution: Execution;
   };
@@ -139,6 +140,10 @@ export function draftFrom(
     name: original ? original.name + ' copy' : '',
     timeframe: saved?.timeframe ?? timeframe,
     strategy,
+    unavailable:
+      saved && !strategy
+        ? saved.display_name + ' · v' + saved.strategy_version
+        : '',
     parameters: saved
       ? { ...saved.parameters }
       : strategy

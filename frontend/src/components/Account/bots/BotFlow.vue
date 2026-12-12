@@ -61,10 +61,28 @@ const source = runSource
         .filter(Boolean)
         .join(' · ');
 const step = ref(0);
+const saving = ref(false);
+watch([() => props.catalog.strategies, saving], ([strategies, pending]) => {
+  if (pending) return;
+  const selected = draft.value.strategy;
+  if (
+    !selected ||
+    strategies.some(
+      (s) =>
+        s.strategy_id === selected.strategy_id &&
+        s.strategy_version === selected.strategy_version,
+    )
+  )
+    return;
+  draft.value.unavailable =
+    selected.display_name + ' · v' + selected.strategy_version;
+  draft.value.strategy = undefined;
+  draft.value.parameters = {};
+  step.value = 0;
+});
 const instruments = ref<Instrument[]>([]);
 const review = ref<Bot>();
 const error = ref('');
-const saving = ref(false);
 const key = computed(() => accountKey(draft.value.account));
 watch(
   key,
