@@ -78,6 +78,8 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
         position.tradeData.volume = 1234
         position.tradeData.tradeSide = 1
         order = book.order.add(orderId=7, limitPrice=100, executedVolume=123)
+        position.utcLastUpdateTimestamp = 125
+        order.utcLastUpdateTimestamp = 126
         order.tradeData.CopyFrom(position.tradeData)
         pnl = api.ProtoOAGetPositionUnrealizedPnLRes(ctidTraderAccountId=account, moneyDigits=4)
         pnl.positionUnrealizedPnL.add(positionId=account + 2, netUnrealizedPnL=-123)
@@ -100,7 +102,20 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
             DealList=deals,
         )
 
+        windows = []
+        truncated = False
+
         async def send(request):
+            if isinstance(request, api.ProtoOADealListReq):
+                windows.append((request.fromTimestamp, request.toTimestamp))
+                page = api.ProtoOADealListRes(ctidTraderAccountId=account)
+                page.CopyFrom(deals)
+                page.hasMore = truncated or len(windows) == 1
+                if len(windows) == 2:
+                    page.deal.add(
+                        dealId=3, symbolId=2, filledVolume=100, executionTimestamp=1750000000000
+                    )
+                return page
             return replies[type(request).__name__[7:-3]]
 
         with patch.object(CtraderClient, "_create_client"):
@@ -114,7 +129,12 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
             async with AsyncClient(
                 transport=ASGITransport(app=app), base_url="http://test"
             ) as client:
-                response = await client.get("/accounts/configured")
+                start = 1749300000000
+                with patch(
+                    "app.infrastructure.account_snapshot.time.time_ns",
+                    return_value=1750000001000000000,
+                ):
+                    response = await client.get(f"/accounts/configured?history_from={start}")
                 self.assertEqual(response.status_code, 200)
                 data = response.json()
                 self.assertEqual(data["accountId"], str(account))
@@ -122,12 +142,21 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(data["currency"], "USD")
                 self.assertEqual(data["equity"], "123.4437")
                 self.assertEqual(data["freeMargin"], "122.2137")
+                self.assertEqual(data["positionUpdates"], {str(account + 2): 125})
+                self.assertEqual(data["orderUpdates"], {"7": 126})
                 self.assertEqual(data["positions"][0]["quantity"], "12.34")
                 self.assertEqual(data["positions"][0]["symbol"], "BTCUSD")
                 self.assertEqual(data["orders"][0]["quantity"], "11.11")
                 self.assertEqual(data["deals"][0]["id"], str(account + 4))
                 self.assertEqual(data["deals"][0]["time"], 1750000000123)
                 self.assertEqual(data["deals"][0]["price"], "102.123456789")
+                self.assertEqual([d["id"] for d in data["deals"]], [str(account + 4), "3"])
+                self.assertFalse(data["moreDeals"])
+                self.assertEqual(data["historyFrom"], start)
+                self.assertEqual(min(low for low, _ in windows), start)
+                self.assertTrue(all(high - low <= 7 * 86400000 for low, high in windows))
+                truncated = True
+                self.assertEqual((await client.get("/accounts/configured")).status_code, 503)
                 token.ClearField("ctidTraderAccount")
                 self.assertEqual((await client.get("/accounts/configured")).status_code, 403)
 

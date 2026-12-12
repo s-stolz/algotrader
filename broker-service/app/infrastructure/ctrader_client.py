@@ -15,6 +15,7 @@ from app.domain.value_objects import (
     SymbolDescriptor,
     Timeframe,
 )
+from app.infrastructure.account_events import INTERRUPTED, AccountPublisher
 from app.infrastructure.account_snapshot import (
     AccountAccessDeniedError,
     check_account_access,
@@ -51,6 +52,7 @@ from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOADealListReq,
     ProtoOADealListRes,
     ProtoOAErrorRes,
+    ProtoOAExecutionEvent,
     ProtoOAGetAccountListByAccessTokenReq,
     ProtoOAGetAccountListByAccessTokenRes,
     ProtoOAGetTrendbarsReq,
@@ -65,6 +67,7 @@ from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOASubscribeSpotsReq,
     ProtoOATraderReq,
     ProtoOATraderRes,
+    ProtoOATraderUpdatedEvent,
     ProtoOAUnsubscribeLiveTrendbarReq,
     ProtoOAUnsubscribeSpotsReq,
 )
@@ -119,6 +122,7 @@ class CtraderClient(BrokerPort, MarketDataPort):
         access_token_provider: Callable[[], str] | None = None,
     ) -> None:
         self._credentials = credentials
+        self.publishers: dict[int, AccountPublisher] = {}
         self._account_tokens: dict[int, Callable[[], str]] = {}
         self._request_timeout = max(1.0, float(request_timeout))
         self._access_token_provider = access_token_provider or (
@@ -196,6 +200,8 @@ class CtraderClient(BrokerPort, MarketDataPort):
 
     async def disconnect(self) -> None:
         self._shutting_down = True
+        for publisher in self.publishers.values():
+            await publisher.close()
         if self._application_auth_task is not None:
             self._application_auth_task.cancel()
             await asyncio.gather(self._application_auth_task, return_exceptions=True)
@@ -224,20 +230,33 @@ class CtraderClient(BrokerPort, MarketDataPort):
 
     # ------------------------------------------------------------- BrokerPort
 
-    async def configured_snapshot(self) -> dict[str, Any]:
+    async def configured_snapshot(self, history_from: int | None = None) -> dict[str, Any]:
         account = self._credentials.account_id
         if not account.isdecimal():
             raise PermissionError("No account configured")
         account_id = int(account)
         try:
-            return await read_snapshot(
+            publisher = self.publishers.get(account_id)
+            cursor = await publisher.checkpoint() if publisher else None
+            snapshot = await read_snapshot(
                 account_id,
                 self._credentials.host_type,
                 self._access_token_provider(),
                 self._send_request,
                 self._authorize_account,
                 self._symbol_cache_for(account_id),
+                history_from,
             )
+            if publisher:
+                snapshot.update(
+                    cursor=cursor,
+                    session=publisher.session,
+                    symbols={
+                        str(d.symbol_id): d.symbol_name
+                        for d in self._symbol_cache_for(account_id).get_all_descriptors()
+                    },
+                )
+            return snapshot
         except AccountAccessDeniedError as exc:
             raise PermissionError("Account unauthorized") from exc
 
@@ -716,6 +735,8 @@ class CtraderClient(BrokerPort, MarketDataPort):
         self._app_authenticated.clear()
         if self._application_auth_task is not None:
             self._application_auth_task.cancel()
+        for publisher in self.publishers.values():
+            publisher.enqueue(INTERRUPTED)
         self._authorized_accounts.clear()
         self._active_tick_streams.clear()
         self._active_trendbar_streams.clear()
@@ -791,6 +812,9 @@ class CtraderClient(BrokerPort, MarketDataPort):
         return self._account_sessions.get(account_id, self._connection_session)
 
     def _invalidate_account_subscriptions(self, accounts: set[int]) -> None:
+        for account in accounts:
+            if account in self.publishers:
+                self.publishers[account].enqueue(INTERRUPTED)
         self._authorized_accounts.difference_update(accounts)
         self._active_tick_streams = {k for k in self._active_tick_streams if k[0] not in accounts}
         self._active_trendbar_streams = {
@@ -819,6 +843,20 @@ class CtraderClient(BrokerPort, MarketDataPort):
             for account in accounts:
                 self._account_sessions[account] = "v1:" + uuid.uuid4().hex
             self._loop.call_soon_threadsafe(self._invalidate_account_subscriptions, accounts)
+            return
+
+        if payload_type in (
+            ProtoOAExecutionEvent().payloadType,
+            ProtoOATraderUpdatedEvent().payloadType,
+        ):
+            fact = cast(
+                ProtoOAExecutionEvent | ProtoOATraderUpdatedEvent, Protobuf.extract(message)
+            )
+            account = fact.ctidTraderAccountId
+            if publisher := self.publishers.get(account):
+                self._loop.call_soon_threadsafe(
+                    publisher.receive, fact, self._symbol_cache_for(account)
+                )
             return
 
         if payload_type == ProtoOASpotEvent().payloadType:

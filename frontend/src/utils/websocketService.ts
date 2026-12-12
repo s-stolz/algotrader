@@ -1,3 +1,4 @@
+import type { WorkspaceMessage } from '@/types/workspaceContracts';
 import type { IndicatorSnapshot } from '@/types/chartSnapshot';
 import type {
   HistoryDownloadChanged,
@@ -23,6 +24,7 @@ import {
 
 export interface WebSocketServiceEventMap {
   ready: undefined;
+  workspace: WorkspaceMessage;
   historyDownloadChanged: HistoryDownloadChanged;
   historyDownloadsConnection: HistoryDownloadsConnection;
   backtestChanged: BacktestChangedMessage;
@@ -120,6 +122,9 @@ export class WebSocketService {
       }
 
       switch (message.type) {
+        case 'workspace':
+          this.emit('workspace', message);
+          return;
         case 'historyDownloadChanged':
           this.emit('historyDownloadChanged', message);
           return;
@@ -285,7 +290,7 @@ function subscriptionKey(
 ): string | null {
   const topic = type.replace(/^(un)?subscribe/, '');
   if (topic === type) return null;
-  if (topic === 'Backtests') return topic;
+  if (topic === 'Backtests' || topic === 'Workspace') return topic;
   if (topic === 'HistoryDownloads') return `${topic}:${data.market_id}`;
   if (topic === 'Candles')
     return `${topic}:${data.market_id}:${data.timeframe}`;

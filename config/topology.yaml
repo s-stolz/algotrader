@@ -51,6 +51,9 @@ services:
       max_candidate_count: 1000
 
   live_trading:
+    streams:
+      workspace:
+        max_length: 1000
     network:
       host: live-trading-service
       port: 8080
@@ -75,6 +78,8 @@ services:
       ticks:
         queue_size: 1000
         max_length: null
+      accounts:
+        max_length: 10000
       candles:
         max_length: null
       limits:

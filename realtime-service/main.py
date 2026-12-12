@@ -15,6 +15,7 @@ from app.history_download_events import HistoryDownloadEventBridge
 from app.indicator_api_client import IndicatorApiClient
 from app.redis_consumer import RedisConsumer
 from app.subscription_manager import SubscriptionManager
+from app.workspace_events import WorkspaceBridge
 from db_accessor_client.market_sources import BrokerMarketResolver
 from redis.asyncio import Redis
 from websockets.asyncio.server import ServerConnection
@@ -38,6 +39,7 @@ class WebSocketServer:
         self.health_runner: Optional[web.AppRunner] = None
         self._shutdown_lock = asyncio.Lock()
         self._is_shutdown = False
+        self.workspace: WorkspaceBridge | None = None
         self.backtest_events: BacktestEventBridge | None = None
         self.history_download_events: HistoryDownloadEventBridge | None = None
 
@@ -68,6 +70,17 @@ class WebSocketServer:
 
         self.redis_consumer.subscription_manager = self.subscription_manager
         await self.redis_consumer.connect()
+        self.workspace = WorkspaceBridge(
+            Redis.from_url(
+                os.getenv("REDIS_URL", "redis://redis:6379/0"),
+                decode_responses=True,
+                protocol=2,
+                socket_connect_timeout=3,
+                socket_timeout=5,
+            ),
+            self.config["broker_environment"],
+            self.config["account_id"],
+        )
         self.backtest_events = BacktestEventBridge(
             Redis.from_url(
                 os.getenv(
@@ -113,6 +126,8 @@ class WebSocketServer:
         finally:
             if self.backtest_events is not None:
                 self.backtest_events.unsubscribe(websocket)
+            if self.workspace:
+                self.workspace.unsubscribe(websocket)
             if self.history_download_events is not None:
                 self.history_download_events.unsubscribe(websocket)
             await self.subscription_manager.unregister_client(client_id)
@@ -124,13 +139,15 @@ class WebSocketServer:
         message = json.loads(message_data)
         message_type = message.get("type")
 
-        if message_type == "subscribeBacktests":
-            if self.backtest_events is not None:
-                await self.backtest_events.subscribe(websocket)
+        if message_type == "subscribeWorkspace" and self.workspace:
+            self.workspace.subscribe(websocket, message)
+        elif message_type == "unsubscribeWorkspace" and self.workspace:
+            self.workspace.unsubscribe(websocket)
+        elif message_type == "subscribeBacktests" and self.backtest_events is not None:
+            await self.backtest_events.subscribe(websocket)
 
-        elif message_type == "unsubscribeBacktests":
-            if self.backtest_events is not None:
-                self.backtest_events.unsubscribe(websocket)
+        elif message_type == "unsubscribeBacktests" and self.backtest_events is not None:
+            self.backtest_events.unsubscribe(websocket)
 
         elif message_type in {"subscribeHistoryDownloads", "unsubscribeHistoryDownloads"}:
             await self._handle_history_download_message(websocket, message)
@@ -325,6 +342,9 @@ class WebSocketServer:
             if self.backtest_events is not None:
                 await self.backtest_events.close()
                 self.backtest_events = None
+            if self.workspace:
+                await self.workspace.close()
+                self.workspace = None
 
             if self.history_download_events is not None:
                 await self.history_download_events.close()

@@ -1,12 +1,15 @@
 """Read-only account workspace served independently of backtests and charts."""
 
 import os
+from contextlib import asynccontextmanager
 from typing import Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, ValidationError
 from pydantic.alias_generators import to_camel
+from redis.asyncio import Redis
+from workspace import ContinuityError, Supervisor
 
 
 class Activity(BaseModel):
@@ -38,17 +41,56 @@ class Snapshot(BaseModel):
     orders: list[Activity]
     deals: list[Activity]
     more_deals: bool
+    cursor: str | None = None
 
 
-def create_app(broker_url: str, transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
-    app = FastAPI(title="Live Trading Service")
+class BrokerSnapshot(Snapshot):
+    history_from: int
+    session: str
+    symbols: dict[str, str]
+    balance_version: int
+    position_updates: dict[str, int] = {}
+    order_updates: dict[str, int] = {}
+
+
+async def recover_snapshot(
+    client: httpx.AsyncClient, result: httpx.Response, supervisor: Supervisor
+) -> BrokerSnapshot:
+    snapshot = BrokerSnapshot.model_validate_json(result.content)
+    boundary = supervisor.history_boundary(snapshot.environment, snapshot.account_id)
+    if boundary is None or snapshot.history_from <= boundary:
+        return snapshot
+    result = await client.get("/accounts/configured", params={"history_from": boundary})
+    if result.status_code in (401, 403):
+        raise HTTPException(403, "Unauthorized")
+    result.raise_for_status()
+    recovered = BrokerSnapshot.model_validate_json(result.content)
+    if (recovered.environment, recovered.account_id) != (snapshot.environment, snapshot.account_id):
+        raise ContinuityError
+    return recovered
+
+
+def create_app(
+    broker_url: str,
+    transport: httpx.AsyncBaseTransport | None = None,
+    supervisor: Supervisor | None = None,
+) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app):
+        try:
+            yield
+        finally:
+            if supervisor:
+                await supervisor.close()
+
+    app = FastAPI(title="Live Trading Service", lifespan=lifespan)
 
     @app.get("/health")
     async def health() -> dict:
         return {"status": "ok"}
 
-    @app.get("/account")
-    async def account(response: Response) -> Snapshot:
+    @app.get("/account", response_model_exclude_unset=True)
+    async def account(response: Response, refresh: bool = False) -> Snapshot:
         response.headers["Cache-Control"] = "no-store"
         try:
             async with httpx.AsyncClient(
@@ -58,12 +100,32 @@ def create_app(broker_url: str, transport: httpx.AsyncBaseTransport | None = Non
                 if result.status_code in (401, 403):
                     raise HTTPException(403, "Unauthorized")
                 result.raise_for_status()
+                if supervisor:
+                    snapshot = await recover_snapshot(client, result, supervisor)
+                    if not snapshot.cursor:
+                        raise ContinuityError
+                    joined = await supervisor.join(snapshot.model_dump(by_alias=True), refresh)
+                    return Snapshot.model_validate(joined)
                 return Snapshot.model_validate_json(result.content)
-        except (httpx.HTTPError, ValidationError) as exc:
+        except (httpx.HTTPError, ValidationError, ContinuityError, TimeoutError) as exc:
             raise HTTPException(503, "Broker disconnected") from exc
 
     return app
 
 
 def configured_app() -> FastAPI:
-    return create_app(os.environ["BROKER_SERVICE_BASE_URL"])
+    def connect(name: str):
+        return Redis.from_url(
+            os.environ[name],
+            decode_responses=True,
+            protocol=2,
+            socket_connect_timeout=3,
+            socket_timeout=5,
+        )
+
+    supervisor = Supervisor(
+        connect("BROKER_REDIS_URL"),
+        connect("REDIS_URL"),
+        max(1, int(os.getenv("WORKSPACE_STREAM_MAXLEN", "1000"))),
+    )
+    return create_app(os.environ["BROKER_SERVICE_BASE_URL"], supervisor=supervisor)

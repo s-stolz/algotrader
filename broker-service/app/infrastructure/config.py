@@ -9,6 +9,7 @@ from app.application.services import (
     PositionService,
 )
 from app.domain.models import Account
+from app.infrastructure.account_events import AccountPublisher
 from app.infrastructure.ctrader_client import CtraderClient
 from app.infrastructure.ctrader_oauth_client import CtraderOAuthClient
 from app.infrastructure.redis_streams_publisher import RedisStreamsPublisher
@@ -138,6 +139,10 @@ class ServiceContainer:
             environment = credentials.host_type
             if environment not in self.hosts:
                 self.hosts[environment] = BrokerHost(credentials, settings, self.redis)
+            account_id = int(credentials.account_id)
+            self.hosts[environment].broker_client.publishers[account_id] = AccountPublisher(
+                self.redis, environment, account_id, settings.account_stream_maxlen
+            )
             key = settings.broker_token_redis_key
             if credentials.account_id != self.credentials.account_id:
                 key += f":{environment}:{credentials.account_id}"

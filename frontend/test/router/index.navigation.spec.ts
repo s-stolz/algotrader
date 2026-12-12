@@ -11,7 +11,6 @@ const loading = vi.hoisted(() => {
   });
   return { finish, pending, started: vi.fn(), mounted: vi.fn() };
 });
-vi.mock('@/utils/websocketService', () => ({ wsService: { close: vi.fn() } }));
 vi.mock('@/views/ChartView.vue', () => ({
   default: { template: '<input aria-label="Chart selection" />' },
 }));

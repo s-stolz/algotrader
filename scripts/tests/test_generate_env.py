@@ -70,6 +70,12 @@ class GeneratedEnvironmentPreservationTests(unittest.TestCase):
             ),
             ("services.ingestion_service.consumer.block_ms", 2345, "CONSUMER_BLOCK_MS"),
             ("services.ingestion_service.consumer.batch_size", 19, "CONSUMER_BATCH_SIZE"),
+            (
+                "services.broker_service.streams.accounts.max_length",
+                45,
+                "BROKER_ACCOUNT_STREAM_MAXLEN",
+            ),
+            ("services.live_trading.streams.workspace.max_length", 67, "WORKSPACE_STREAM_MAXLEN"),
             ("services.broker_service.streams.ticks.queue_size", 37, "BROKER_TICK_QUEUE_SIZE"),
             ("services.broker_service.streams.ticks.max_length", 321, "BROKER_TICK_STREAM_MAXLEN"),
             (

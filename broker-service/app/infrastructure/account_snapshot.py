@@ -58,6 +58,38 @@ def activity(symbols: SymbolCache, identity: int, trade, volume: int, price, tim
     }
 
 
+async def read_history(account: int, now: int, history_from: int | None, read) -> tuple[int, dict]:
+    week = 7 * 86400000
+    start = now - week
+    if history_from is not None:
+        if not 0 <= history_from <= now:
+            raise RuntimeError("Invalid history boundary")
+        start = min(start, history_from)
+    deals = {}
+    windows = [(start, now)]
+    while windows:
+        low, high = windows.pop()
+        if high - low > week:
+            windows.extend([(low, high - week), (high - week, high)])
+            continue
+        page = await read(
+            api.ProtoOADealListReq(
+                ctidTraderAccountId=account, fromTimestamp=low, toTimestamp=high
+            ),
+            api.ProtoOADealListRes,
+        )
+        for deal in page.deal:
+            if deal.filledVolume > 0:
+                deals[deal.dealId] = deal
+        if page.hasMore:
+            # Time windows overlap so tied executions survive either page ordering.
+            if high - low <= 1:
+                raise RuntimeError("Broker history is incomplete")
+            middle = (low + high) // 2
+            windows.extend([(low, middle), (middle, high)])
+    return start, deals
+
+
 async def read_snapshot(
     account: int,
     environment: str,
@@ -65,6 +97,7 @@ async def read_snapshot(
     send: Callable[[Message], Awaitable[Message]],
     authorize: Callable[[int], Awaitable[None]],
     symbols: SymbolCache,
+    history_from: int | None = None,
 ) -> dict[str, Any]:
     access = await send(api.ProtoOAGetAccountListByAccessTokenReq(accessToken=token))
     check_account_access(access)
@@ -95,12 +128,7 @@ async def read_snapshot(
         api.ProtoOAAssetListReq(ctidTraderAccountId=account), api.ProtoOAAssetListRes
     )
     now = time.time_ns() // 1_000_000
-    history = await read(
-        api.ProtoOADealListReq(
-            ctidTraderAccountId=account, fromTimestamp=now - 7 * 86400000, toTimestamp=now
-        ),
-        api.ProtoOADealListRes,
-    )
+    start, deals = await read_history(account, now, history_from, read)
     trader = (
         await read(api.ProtoOATraderReq(ctidTraderAccountId=account), api.ProtoOATraderRes)
     ).trader
@@ -133,12 +161,15 @@ async def read_snapshot(
         "currency": next(
             (a.name for a in assets.asset if a.assetId == trader.depositAssetId), None
         ),
+        "balanceVersion": trader.balanceVersion,
         "balance": str(balance),
         "equity": str(equity),
         "unrealized": str(unrealized),
         "usedMargin": str(margin) if margin is not None else None,
         "freeMargin": str(equity - margin) if margin is not None else None,
         "time": now,
+        "positionUpdates": {str(p.positionId): p.utcLastUpdateTimestamp for p in book.position},
+        "orderUpdates": {str(o.orderId): o.utcLastUpdateTimestamp for o in book.order},
         "positions": [
             activity(
                 symbols,
@@ -163,8 +194,8 @@ async def read_snapshot(
         ],
         "deals": [
             activity(symbols, d.dealId, d, d.filledVolume, d.executionPrice, d.executionTimestamp)
-            for d in history.deal
-            if d.filledVolume > 0
+            for d in sorted(deals.values(), key=lambda deal: deal.executionTimestamp, reverse=True)
         ],
-        "moreDeals": history.hasMore,
+        "moreDeals": False,
+        "historyFrom": start,
     }

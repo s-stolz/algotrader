@@ -11,7 +11,6 @@ const chart = vi.hoisted(() => {
   });
   return { pending, finish, loaded: vi.fn(), mounted: vi.fn() };
 });
-vi.mock('@/utils/websocketService', () => ({ wsService: { close: vi.fn() } }));
 vi.mock('@/views/BacktestWorkspaceView.vue', () => ({
   default: { template: '<input aria-label="Backtest draft" />' },
 }));

@@ -1,3 +1,7 @@
+import {
+  isWorkspaceMessage,
+  type WorkspaceMessage,
+} from './workspaceContracts';
 import { isChartSnapshot, type ChartSnapshot } from './chartSnapshot';
 import {
   isHistoryEvent,
@@ -79,6 +83,7 @@ export type WebSocketControlMessage =
   | WebSocketErrorMessage;
 
 export type WebSocketInboundMessage =
+  | WorkspaceMessage
   | ChartSnapshot
   | HistoryDownloadChanged
   | HistoryDownloadsConnection
@@ -211,6 +216,7 @@ export function isWebSocketInboundMessage(
   value: unknown,
 ): value is WebSocketInboundMessage {
   return (
+    isWorkspaceMessage(value) ||
     isChartSnapshot(value) ||
     isHistoryEvent(value) ||
     isBacktestEventMessage(value) ||

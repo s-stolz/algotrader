@@ -1,3 +1,5 @@
+import type { WorkspaceMessage } from '@/types/workspaceContracts';
+import { wsService } from '@/utils/websocketService';
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 
 interface Activity {
@@ -10,6 +12,7 @@ interface Activity {
   time: number | null;
 }
 interface Account {
+  cursor: string;
   accountId: string;
   broker: string;
   mode: string;
@@ -38,41 +41,129 @@ export function useAccount() {
   const account = shallowRef<Account | null>(null);
   const connection = ref('Connecting');
   const stale = ref(true);
+  let subscription = '';
+  let controller: AbortController | undefined;
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
-  const controller = new AbortController();
-  async function refresh() {
-    connection.value = 'Connecting';
-    stale.value = true;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+
+  function invalidate() {
+    if (subscription) void wsService.send('unsubscribeWorkspace');
+    subscription = '';
+    controller?.abort();
+    clearTimeout(watchdog);
     clearTimeout(expiry);
+    clearTimeout(retry);
+    stale.value = true;
+  }
+
+  function disconnected() {
+    invalidate();
+    connection.value = 'Disconnected';
+  }
+
+  function recover() {
+    disconnected();
+    retry = setTimeout(refresh, 2000);
+  }
+
+  function refresh() {
+    void join(true);
+  }
+  async function join(force: boolean) {
+    invalidate();
+    connection.value = 'Connecting';
+    controller = new AbortController();
+    const { signal } = controller;
     try {
-      const response = await fetch('/api/live/account', {
-        signal: controller.signal,
-      });
+      const response = await fetch(
+        force ? '/api/live/account?refresh=true' : '/api/live/account',
+        { signal },
+      );
+      if (signal.aborted) return;
       if (response.status === 403) {
-        account.value = null;
         connection.value = 'Unauthorized';
         return;
       }
       if (!response.ok) throw new Error();
       const snapshot: Account = await response.json();
-      if (controller.signal.aborted) return;
+      if (signal.aborted) return;
       account.value = snapshot;
+      if (!snapshot.cursor) throw new Error();
+      subscription = crypto.randomUUID();
+      watchdog = setTimeout(recover, 10000);
+      await wsService.send('subscribeWorkspace', {
+        subscription,
+        accountId: snapshot.accountId,
+        environment: snapshot.environment,
+        cursor: snapshot.cursor,
+      });
+    } catch {
+      if (!signal.aborted) recover();
+    }
+  }
+
+  function receive(message: WorkspaceMessage) {
+    const current = account.value;
+    if (!current || message.subscription !== subscription) return;
+    if (!('cursor' in message)) {
+      void join(message.kind === 'gap');
+      return;
+    }
+    if (message.kind === 'ready') {
+      if (message.cursor !== current.cursor) return refresh();
+      clearTimeout(watchdog);
+      watchdog = setTimeout(recover, 10000);
       connection.value = 'Connected';
-      const lifetime = snapshot.time + 60000 - Date.now();
-      if (lifetime > 0) {
-        stale.value = false;
+      const lifetime = current.time + 60000 - Date.now();
+      stale.value = lifetime <= 0;
+      clearTimeout(expiry);
+      if (lifetime > 0)
         expiry = setTimeout(() => {
           stale.value = true;
         }, lifetime);
-      }
-    } catch {
-      connection.value = 'Disconnected';
+      return;
     }
+    if (message.cursor === current.cursor) return;
+    if (message.previous !== current.cursor) return refresh();
+    const next = { ...current, cursor: message.cursor };
+    if (message.kind === 'balance') next.balance = message.balance;
+    else {
+      const collection =
+        message.kind === 'deal'
+          ? 'deals'
+          : message.kind === 'order' || message.kind === 'removeOrder'
+            ? 'orders'
+            : 'positions';
+      const rows = next[collection].filter((row) => row.id !== message.id);
+      if ('instrumentId' in message) {
+        const { id, instrumentId, symbol, side, quantity, price, time } =
+          message;
+        rows.unshift({
+          id,
+          instrumentId,
+          symbol,
+          side,
+          quantity,
+          price: price ?? null,
+          time: Number(time),
+        });
+      }
+      next[collection] = rows;
+    }
+    account.value = next;
   }
-  onMounted(refresh);
+  onMounted(() => {
+    wsService.on('workspace', receive);
+    wsService.on('ready', refresh);
+    wsService.on('disconnected', disconnected);
+    refresh();
+  });
   onBeforeUnmount(() => {
-    controller.abort();
-    clearTimeout(expiry);
+    wsService.off('workspace', receive);
+    wsService.off('ready', refresh);
+    wsService.off('disconnected', disconnected);
+    invalidate();
   });
   const status = computed(() => {
     if (connection.value === 'Unauthorized')

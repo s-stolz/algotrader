@@ -10,7 +10,22 @@ import { wsService } from '@/utils/websocketService';
 import { useExecutionLogStore } from '@/stores/executionLogStore';
 import { backtestRun } from './api/backtesterClient.fixtures';
 import { logPage } from './executionLogFixtures';
-vi.mock('@/utils/websocketService', () => ({ wsService: { close: vi.fn() } }));
+vi.mock('@/utils/websocketService', () => {
+  let receive: (event: unknown) => void;
+  return {
+    wsService: {
+      close: vi.fn(),
+      on(type: string, listener: typeof receive) {
+        if (type === 'workspace') receive = listener;
+      },
+      off: vi.fn(),
+      send(type: string, data: { subscription: string; cursor: string }) {
+        if (type === 'subscribeWorkspace')
+          receive({ ...data, kind: 'ready', type: 'workspace' });
+      },
+    },
+  };
+});
 vi.mock('@/api/executionLogClient', () => ({
   fetchExecutionLog: vi.fn(async () => logPage()),
 }));
@@ -27,6 +42,7 @@ describe('docked execution workspace', () => {
         .mockResolvedValueOnce(
           Response.json({
             broker: 'Demo broker',
+            cursor: '1-0',
             accountId: '9007199254740993',
             environment: 'demo',
             mode: 'HEDGED',

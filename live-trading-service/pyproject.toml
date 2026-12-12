@@ -11,7 +11,8 @@ dependencies = [
   "uvicorn[standard]>=0.40.0",
   "httpx>=0.28.1",
   "pydantic>=2",
+  "redis>=7.1.0",
 ]
 
 [tool.setuptools]
-py-modules = ["main"]
+py-modules = ["main", "workspace"]

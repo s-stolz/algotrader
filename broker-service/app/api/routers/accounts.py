@@ -20,10 +20,11 @@ async def list_accounts(
 
 @router.get("/configured")
 async def configured_snapshot(
+    history_from: int | None = None,
     service: AccountServicePort = Depends(get_account_service),
 ) -> dict[str, Any]:
     try:
-        return await service.configured_snapshot()
+        return await service.configured_snapshot(history_from)
     except PermissionError as exc:
         raise HTTPException(403, "Account unauthorized") from exc
     except (RuntimeError, TimeoutError) as exc:

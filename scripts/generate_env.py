@@ -323,6 +323,12 @@ def build_env(
     broker_candle_stream_maxlen = required(
         topology, "services.broker_service.streams.candles.max_length"
     )
+    account_stream_maxlen = required(
+        topology, "services.broker_service.streams.accounts.max_length"
+    )
+    workspace_stream_maxlen = required(
+        topology, "services.live_trading.streams.workspace.max_length"
+    )
     broker_max_symbol_streams = required(
         topology, "services.broker_service.streams.limits.max_symbol_streams"
     )
@@ -418,6 +424,8 @@ def build_env(
         "BROKER_TICK_QUEUE_SIZE": stringify(broker_tick_queue_size),
         "BROKER_TICK_STREAM_MAXLEN": stringify(broker_tick_stream_maxlen),
         "BROKER_CANDLE_STREAM_MAXLEN": stringify(broker_candle_stream_maxlen),
+        "BROKER_ACCOUNT_STREAM_MAXLEN": stringify(account_stream_maxlen),
+        "WORKSPACE_STREAM_MAXLEN": stringify(workspace_stream_maxlen),
         "BROKER_MAX_SYMBOL_STREAMS": stringify(broker_max_symbol_streams),
         "BROKER_MAX_TRENDBAR_STREAMS": stringify(broker_max_trendbar_streams),
         "BROKER_CTRADER_REQUEST_TIMEOUT_SECONDS": stringify(broker_request_timeout),
