@@ -1,0 +1,147 @@
+.bot-setup.base-step-modal.n-card,
+.bot-inspection.base-step-modal.n-card {
+  height: min(550px, calc(100dvh - 110px));
+}
+.bot-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--design-space-lg);
+}
+.bot-fields label {
+  display: grid;
+  align-content: start;
+  gap: var(--design-space-xs);
+  min-width: 0;
+}
+.bot-wide {
+  grid-column: 1 / -1;
+}
+.bot-source {
+  color: var(--design-color-muted);
+  overflow-wrap: anywhere;
+  margin: 0 0 var(--design-space-md);
+}
+.bot-fields .bot-source {
+  margin: 0;
+}
+.flow-foot {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--design-space-sm);
+}
+.flow-facts {
+  display: grid;
+  grid-template-columns: minmax(90px, 1fr) minmax(0, 2fr);
+  margin: 0;
+}
+.flow-facts dt,
+.flow-facts dd {
+  margin: 0;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--design-color-border);
+  overflow-wrap: anywhere;
+}
+.flow-facts dt {
+  color: var(--design-color-muted);
+}
+.flow-feedback,
+.flow-hint {
+  border-left: 3px solid var(--design-color-interactive);
+  padding: 8px 12px;
+  background: var(--design-color-inset);
+}
+.flow-hint {
+  border-color: var(--design-color-warning);
+}
+@media (max-width: 600px) {
+  .bot-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 550px) {
+  .bot-setup .steps-navigation .n-steps {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--design-space-xs) var(--design-space-sm);
+  }
+  .bot-setup .steps-navigation .n-step-splitor {
+    display: none;
+  }
+}
+.bot-states,
+.bot-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bot-actions {
+  justify-content: flex-end;
+  white-space: nowrap;
+}
+.account-drawer .bot-action-cell {
+  text-align: right;
+  width: 1%;
+}
+.bot-actions .n-button:last-child {
+  min-width: 76px;
+}
+.account-drawer .bot-name {
+  min-width: 130px;
+}
+@media (max-width: 660px) {
+  .bot-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .bot-table :is(table, tbody) {
+    display: block;
+  }
+  .bot-table tbody tr {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    grid-template-areas: 'name name status' 'instrument timeframe actions';
+    align-items: center;
+    gap: 8px;
+    padding: 12px 8px;
+    border-bottom: 1px solid var(--design-color-border);
+  }
+  .account-drawer .bot-table .n-table td {
+    width: auto;
+    padding: 0;
+    border: 0;
+  }
+  .bot-table .bot-name {
+    grid-area: name;
+  }
+  .bot-table .bot-status {
+    grid-area: status;
+    justify-self: end;
+  }
+  .bot-table .bot-instrument {
+    grid-area: instrument;
+  }
+  .bot-table .bot-timeframe {
+    grid-area: timeframe;
+  }
+  .bot-table .bot-action-cell {
+    grid-area: actions;
+  }
+  .bot-states {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .bot-actions {
+    gap: 4px;
+  }
+  .bot-actions .n-button {
+    padding-inline: 7px;
+  }
+  .bot-actions .n-button:last-child {
+    min-width: 0;
+  }
+}

@@ -1,10 +1,11 @@
-"""Read-only account workspace served independently of backtests and charts."""
+"""Account and Bot workspace served independently of backtests and charts."""
 
 import os
 from contextlib import asynccontextmanager
 from typing import Literal
 
 import httpx
+from bots import bot_router
 from fastapi import FastAPI, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, ValidationError
 from pydantic.alias_generators import to_camel
@@ -74,6 +75,8 @@ def create_app(
     broker_url: str,
     transport: httpx.AsyncBaseTransport | None = None,
     supervisor: Supervisor | None = None,
+    *,
+    database_url: str = "http://database-accessor-api:8080",
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app):
@@ -84,6 +87,8 @@ def create_app(
                 await supervisor.close()
 
     app = FastAPI(title="Live Trading Service", lifespan=lifespan)
+
+    app.include_router(bot_router(broker_url, database_url, transport))
 
     @app.get("/health")
     async def health() -> dict:
@@ -128,4 +133,8 @@ def configured_app() -> FastAPI:
         connect("REDIS_URL"),
         max(1, int(os.getenv("WORKSPACE_STREAM_MAXLEN", "1000"))),
     )
-    return create_app(os.environ["BROKER_SERVICE_BASE_URL"], supervisor=supervisor)
+    return create_app(
+        os.environ["BROKER_SERVICE_BASE_URL"],
+        supervisor=supervisor,
+        database_url=os.environ["DATABASE_ACCESSOR_API_BASE_URL"],
+    )

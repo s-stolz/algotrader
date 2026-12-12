@@ -1,0 +1,100 @@
+"""Account-scoped setup and persistence. Creation has no broker command path."""
+
+from typing import Annotated, Literal
+
+import httpx
+from bot_configuration import BotName, Draft
+from fastapi import APIRouter, Depends, HTTPException, Path
+from strategies.registry import StrategyVersionUnavailableError, strategy_catalog
+
+AccountId = Annotated[str, Path(pattern=r"^[1-9][0-9]{0,18}$")]
+Environment = Literal["demo", "live"]
+
+
+class BotDirectory:
+    def __init__(
+        self, broker_url: str, database_url: str, transport: httpx.AsyncBaseTransport | None
+    ):
+        self.broker_url = broker_url
+        self.database_url = database_url
+        self.transport = transport
+
+    async def request(self, method: str, url: str, **kwargs):
+        try:
+            async with httpx.AsyncClient(transport=self.transport, timeout=45) as client:
+                response = await client.request(method, url, **kwargs)
+                if response.status_code == 404:
+                    raise HTTPException(404, "Bot or broker instrument unavailable")
+                response.raise_for_status()
+                return response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise HTTPException(503, "Bot service dependency unavailable") from exc
+
+    async def accounts(self):
+        connections = await self.request("GET", f"{self.broker_url}/connections")
+        return [
+            {key: item[key] for key in ("environment", "account_id", "broker_name", "mode")}
+            for item in connections
+            if item["ready"]
+        ]
+
+    async def authorize(self, environment: Environment, account_id: AccountId):
+        if not any(
+            row["environment"] == environment and row["account_id"] == account_id
+            for row in await self.accounts()
+        ):
+            raise HTTPException(403, "Trading Account unavailable")
+        return f"{self.database_url}/bots/{environment}/{account_id}"
+
+    async def instruments(self, account_id: AccountId):
+        rows = await self.request(
+            "GET", f"{self.broker_url}/symbols/", headers={"X-Account-Id": account_id}
+        )
+        return [
+            {"id": str(row["symbolId"]), "symbol": row["symbolName"]}
+            for row in rows
+            if row.get("enabled") is not False
+        ]
+
+    async def preview(self, draft: Draft, account_id: AccountId):
+        available = await self.instruments(account_id)
+        for instrument in available:
+            if instrument["id"] == draft.instrument_id:
+                try:
+                    return draft.resolve(instrument["symbol"])
+                except StrategyVersionUnavailableError as exc:
+                    raise HTTPException(422, "Choose an active strategy version.") from exc
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+        raise HTTPException(422, "Choose an available broker instrument.")
+
+
+def bot_router(broker_url: str, database_url: str, transport: httpx.AsyncBaseTransport | None):
+    router = APIRouter(prefix="/bots")
+    scope = "/{environment}/{account_id}"
+
+    directory = BotDirectory(broker_url, database_url, transport)
+    router.get(scope + "/instruments", dependencies=[Depends(directory.authorize)])(
+        directory.instruments
+    )
+    router.post(scope + "/preview", dependencies=[Depends(directory.authorize)])(directory.preview)
+
+    @router.get("/catalog")
+    async def catalog():
+        return {"accounts": await directory.accounts(), "strategies": strategy_catalog()}
+
+    @router.post(scope)
+    async def create(draft: Draft, account_id: AccountId, url: str = Depends(directory.authorize)):
+        return await directory.request("POST", url, json=await directory.preview(draft, account_id))
+
+    @router.get(scope)
+    async def list_bots(url: str = Depends(directory.authorize)):
+        return await directory.request("GET", url)
+
+    @router.patch(scope + "/{bot_id}")
+    async def rename(bot_id: int, change: BotName, url: str = Depends(directory.authorize)):
+        return await directory.request(
+            "PATCH", f"{url}/{bot_id}", json={"name": change.name.strip()}
+        )
+
+    return router

@@ -1,0 +1,94 @@
+"""Resolve a draft against the installed strategy before review and again on save."""
+
+from decimal import Decimal, InvalidOperation
+from typing import Annotated, Literal
+
+from domain.risk import ProtectionMode, ProtectionSetting, SizingMode, SizingPolicy, positive
+from domain.schedule import DailyTradingSchedule
+from domain.types import StrategyConfig
+from pydantic import BaseModel, ConfigDict, Field
+from strategies.registry import build_strategy, current_strategy
+
+DecimalText = Annotated[str, Field(pattern=r"^[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$", max_length=64)]
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
+
+
+class Sizing(Input):
+    mode: SizingMode
+    value: DecimalText | None = None
+    leverage: DecimalText
+
+
+class Protection(Input):
+    mode: ProtectionMode
+    value: DecimalText | None = None
+
+
+class Execution(Input):
+    sizing: Sizing
+    stop_loss: Protection
+    take_profit: Protection
+    allowed_directions: Literal["long_and_short", "long_only", "short_only"]
+    max_entries_per_day: int | None = Field(default=None, gt=0)
+    max_position_quantity: DecimalText | None = None
+    daily_schedule: dict[str, int] | None = None
+
+    def validate_sources(self, provides: tuple[str, ...]) -> None:
+        if self.max_position_quantity is not None:
+            positive("Maximum position quantity", float(self.max_position_quantity))
+        DailyTradingSchedule.from_payload(self.daily_schedule)
+        for key in ("sizing", "stop_loss", "take_profit"):
+            if getattr(self, key).mode == "strategy" and key not in provides:
+                raise ValueError(f"The strategy does not provide {key.replace('_', ' ')}.")
+        size = self.sizing
+        try:
+            leverage = Decimal(size.leverage)
+        except InvalidOperation as exc:
+            raise ValueError("Invalid leverage") from exc
+        if leverage < 1:
+            raise ValueError("leverage must be at least 1")
+        SizingPolicy(size.mode, float(size.value) if size.value else None, float(leverage))
+        for exit_setting in (self.stop_loss, self.take_profit):
+            value = exit_setting.value
+            ProtectionSetting(exit_setting.mode, float(value) if value else None)
+        if size.mode in ("risk", "equity_risk") and self.stop_loss.mode == "none":
+            raise ValueError("Risk sizing requires an initial stop.")
+
+
+class BotName(Input):
+    name: str = Field(min_length=1, max_length=128, pattern=r"\S")
+
+
+class Draft(BotName):
+    instrument_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    timeframe: Literal[
+        "M1", "M2", "M3", "M4", "M5", "M10", "M15", "M30", "H1", "H4", "H12", "D1", "W1", "MN1"
+    ]
+    strategy_id: str
+    strategy_version: int = Field(gt=0)
+    parameters: dict
+    execution: Execution
+
+    def resolve(self, symbol: str) -> dict:
+        entry = current_strategy(self.strategy_id)
+        self.execution.validate_sources(entry.provides)
+        _, resolved = build_strategy(
+            StrategyConfig(self.strategy_id, self.parameters, self.strategy_version), entry
+        )
+        return {
+            "name": self.name.strip(),
+            "instrument_id": self.instrument_id,
+            "configuration": {
+                "symbol": symbol,
+                "timeframe": self.timeframe,
+                "strategy_id": entry.strategy_id,
+                "strategy_version": entry.strategy_version,
+                "display_name": entry.display_name or entry.strategy_id,
+                "parameters": resolved.parameters,
+                "execution": self.execution.model_dump(),
+                "execution_mode": entry.execution_mode,
+            },
+        }

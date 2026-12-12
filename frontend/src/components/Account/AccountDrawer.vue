@@ -15,11 +15,26 @@ import RefreshOutline from '@vicons/ionicons5/es/RefreshOutline';
 import { useAccount, utc } from './useAccount';
 import StatusTag from './StatusTag.vue';
 import BacktestHistory from './BacktestHistory.vue';
+import BotPanel from './bots/BotPanel.vue';
+import { accountKey, identity, type Account } from './bots/botConfiguration';
 import './drawer.css';
 const log = useExecutionLogStore();
 const { account, connection, stale, status, refresh } = useAccount();
 const expanded = defineModel<boolean>({ required: true });
 const section = ref('Positions');
+const botAccount = ref<Account>();
+const viewed = computed(
+  () =>
+    account.value && account.value.environment + '/' + account.value.accountId,
+);
+const botTab = computed(() => expanded.value && section.value === 'Bot');
+const otherAccount = computed(() =>
+  botTab.value &&
+  botAccount.value &&
+  accountKey(botAccount.value) !== viewed.value
+    ? botAccount.value
+    : undefined,
+);
 const rows = computed(() => {
   if (!account.value) return [];
   if (section.value === 'Positions') return account.value.positions;
@@ -110,7 +125,21 @@ if (log.consumesSpace) open('Trades');
         @keydown="menuKey"
         @update:value="toggle"
       />
-      <div class="rail-account">
+      <div
+        v-if="otherAccount"
+        class="rail-account"
+        >{{ identity(otherAccount)
+        }}<n-button
+          size="small"
+          circle
+          quaternary
+          aria-label="Collapse drawer"
+          @click="close"
+          ><n-icon :component="ChevronDownOutline" /></n-button></div
+      ><div
+        v-else
+        class="rail-account"
+      >
         <StatusTag v-bind="status" />
         <div
           v-if="account"
@@ -150,17 +179,21 @@ if (log.consumesSpace) open('Trades');
       </div>
     </header>
 
+    <BotPanel
+      :visible="botTab"
+      :viewed="viewed ?? undefined"
+      @account="botAccount = $event"
+      @saved="open('Bot')"
+    />
     <template v-if="expanded && section !== 'Trades'">
-      <div class="drawer-scroll">
+      <div
+        v-if="!botTab"
+        class="drawer-scroll"
+      >
         <n-empty
           v-if="!account"
           class="drawer-empty"
           :description="status.detail"
-        />
-        <n-empty
-          v-else-if="section === 'Bot'"
-          class="drawer-empty"
-          description="No Bots"
         />
         <template v-else>
           <small
@@ -205,7 +238,7 @@ if (log.consumesSpace) open('Trades');
         </template>
       </div>
       <footer
-        v-if="account"
+        v-if="account && !otherAccount"
         class="account-totals"
         aria-label="Account valuation"
       >

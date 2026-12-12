@@ -1,20 +1,20 @@
-<script setup lang="ts">
+<script setup lang="ts" generic="T extends RiskSettings">
 import { computed } from 'vue';
-import { NInputNumber } from 'naive-ui';
+import { NInput, NInputNumber } from 'naive-ui';
 import BacktestFieldHelp from './BacktestFieldHelp.vue';
 import BaseSelect from '@/components/Common/BaseSelect.vue';
 import {
+  unitAmount,
   effectiveProtection,
   supportsStrategySource,
+  type RiskSettings,
+  type StrategySources,
 } from './creation/setup/strategySources';
-import type {
-  BacktestExecutionPayload,
-  StrategyCatalogEntry,
-  SetupSource,
-} from '@/types/backtest/requests';
+import type { SetupSource } from '@/types/backtest/requests';
+import { sizingModes, protectionModes } from './creation/setup/riskSettings';
 const props = withDefaults(
   defineProps<{
-    strategy?: StrategyCatalogEntry;
+    strategy?: StrategySources;
     errors?: Record<string, string>;
   }>(),
   {
@@ -22,7 +22,7 @@ const props = withDefaults(
   },
 );
 const emit = defineEmits<{ change: [field: string] }>();
-const execution = defineModel<BacktestExecutionPayload>({ required: true });
+const execution = defineModel<T>({ required: true });
 const sizing = computed(
   () =>
     execution.value.sizing ?? {
@@ -31,23 +31,8 @@ const sizing = computed(
       leverage: 1,
     },
 );
-const modes = [
-  { label: 'Strategy-provided', value: 'strategy' },
-  { label: 'Fixed quantity', value: 'units' },
-  { label: 'Fixed exposure', value: 'exposure' },
-  { label: 'Exposure (% of equity)', value: 'equity_exposure' },
-  { label: 'Risk per entry', value: 'risk' },
-  { label: 'Risk per entry (% of equity)', value: 'equity_risk' },
-];
-const protectionModes = [
-  { label: 'Strategy-provided', value: 'strategy' },
-  { label: 'None', value: 'none' },
-  { label: 'Percent of entry', value: 'percent' },
-  { label: 'Price distance', value: 'distance' },
-  { label: 'Tick distance', value: 'ticks' },
-];
 function sourceOptions(source: SetupSource) {
-  const options = source === 'sizing' ? modes : protectionModes;
+  const options = source === 'sizing' ? sizingModes : protectionModes;
   return supportsStrategySource(props.strategy, source)
     ? options
     : options.filter((option) => option.value !== 'strategy');
@@ -58,7 +43,7 @@ function changeSizing(mode: typeof sizing.value.mode) {
   execution.value.sizing = {
     ...sizing.value,
     mode,
-    value: mode === 'strategy' ? null : 1,
+    value: mode === 'strategy' ? null : unitAmount(sizing.value.leverage),
   };
 }
 function changeExit(
@@ -68,7 +53,10 @@ function changeExit(
   emit('change', key);
   execution.value[key] = {
     mode,
-    value: mode === 'none' || mode === 'strategy' ? null : 1,
+    value:
+      mode === 'none' || mode === 'strategy'
+        ? null
+        : unitAmount(sizing.value.leverage),
   };
 }
 </script>
@@ -137,7 +125,18 @@ function changeExit(
           @update:value="changeSizing"
         />
         <label v-if="sizing.mode !== 'strategy'">
-          Sizing amount<n-input-number
+          Sizing amount<n-input
+            v-if="typeof sizing.value === 'string'"
+            :value="sizing.value"
+            :input-props="{
+              inputmode: 'decimal',
+              'aria-label': 'Sizing amount',
+            }"
+            :status="errors.sizing ? 'error' : undefined"
+            @update:value="execution.sizing = { ...sizing, value: $event }"
+          />
+          <n-input-number
+            v-else
             :value="sizing.value"
             :min="0"
             :status="
@@ -171,7 +170,15 @@ function changeExit(
             >
           </BacktestFieldHelp>
         </span>
+        <n-input
+          v-if="typeof sizing.leverage === 'string'"
+          :value="sizing.leverage"
+          :input-props="{ inputmode: 'decimal', 'aria-label': 'Leverage' }"
+          :status="errors.sizing ? 'error' : undefined"
+          @update:value="execution.sizing = { ...sizing, leverage: $event }"
+        />
         <n-input-number
+          v-else
           :value="sizing.leverage"
           :min="1"
           :status="
@@ -231,8 +238,21 @@ function changeExit(
           "
           @update:value="changeExit(key, $event)"
         />
+        <n-input
+          v-if="typeof execution[key]?.value === 'string'"
+          :value="execution[key]!.value"
+          :input-props="{
+            inputmode: 'decimal',
+            'aria-label':
+              key === 'stop_loss'
+                ? 'Stop-loss distance'
+                : 'Take-profit distance',
+          }"
+          :status="errors[key] ? 'error' : undefined"
+          @update:value="execution[key] = { ...execution[key]!, value: $event }"
+        />
         <n-input-number
-          v-if="
+          v-else-if="
             execution[key] &&
             !['none', 'strategy'].includes(execution[key]!.mode)
           "

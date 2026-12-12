@@ -16,6 +16,11 @@
       >Indicator</n-button
     >
 
+    <n-button
+      round
+      @click="modalStore.openModal('createBot')"
+      >Create Bot</n-button
+    >
     <div
       class="chart-interaction-controls"
       role="group"

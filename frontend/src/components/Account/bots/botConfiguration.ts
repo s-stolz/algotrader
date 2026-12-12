@@ -1,0 +1,151 @@
+import type {
+  StrategyCatalogEntry,
+  StrategyParameterSchema,
+} from '@/types/backtest/requests';
+import type { Market } from '@/types/contracts';
+import type { RiskSettings } from '@/views/creation/setup/strategySources';
+import { defaults } from '@/views/creation/creationParameters';
+import { defaultRisk } from './botRisk';
+import { rulesFromRun, type TradingRules } from './tradingRules';
+
+export interface Account {
+  account_id: string;
+  environment: string;
+  broker_name: string;
+  mode: string;
+}
+export interface Catalog {
+  accounts: Account[];
+  strategies: StrategyCatalogEntry[];
+}
+export interface Instrument {
+  id: string;
+  symbol: string;
+}
+type Risk = Required<RiskSettings<string>>;
+type Execution = Risk & {
+  allowed_directions: TradingRules['directions'];
+  max_entries_per_day: number | null;
+  max_position_quantity: string | null;
+  daily_schedule: TradingRules['schedule'];
+};
+export interface Bot {
+  id: number;
+  name: string;
+  instrument_id: string;
+  configuration: {
+    symbol: string;
+    timeframe: string;
+    strategy_id: string;
+    strategy_version: number;
+    display_name: string;
+    parameters: ReturnType<typeof defaults>;
+    execution: Execution;
+  };
+}
+export function accountKey(a: Account) {
+  return a.environment + '/' + a.account_id;
+}
+export function identity(a: Account) {
+  return [a.broker_name, a.account_id, a.environment].join(' · ');
+}
+export function parameterLabel(
+  key: string,
+  strategy: string,
+  parameter?: StrategyParameterSchema,
+) {
+  if (strategy === 'sma_crossover' && key === 'fast_window') return 'Fast SMA';
+  if (strategy === 'sma_crossover' && key === 'slow_window') return 'Slow SMA';
+  return parameter?.display_name ?? key;
+}
+export async function botRequest<T>(
+  path: string,
+  body?: unknown,
+  method = body ? 'POST' : 'GET',
+): Promise<T> {
+  const response = await fetch('/api/live/bots/' + path, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const detail = (await response.json().catch(() => null))?.detail;
+    throw new Error(
+      typeof detail === 'string'
+        ? detail
+        : 'Unable to load or save this Bot. Check the account and configuration.',
+    );
+  }
+  return response.json();
+}
+export function draftFrom(
+  account: Account,
+  strategies: StrategyCatalogEntry[],
+  timeframe: string,
+  market?: Market,
+  original?: Bot,
+) {
+  const saved = original?.configuration;
+  const strategy = saved
+    ? strategies.find(
+        (s) =>
+          s.strategy_id === saved.strategy_id &&
+          s.strategy_version === saved.strategy_version,
+      )
+    : (strategies.find((s) => s.strategy_id === 'sma_crossover') ??
+      strategies[0]);
+  const compatible =
+    market?.source_type === 'broker' &&
+    market.broker_provider === 'ctrader' &&
+    market.broker_environment === account.environment &&
+    market.broker_account_id === account.account_id &&
+    Number.isSafeInteger(market.broker_symbol_id);
+  const execution = saved?.execution;
+  const risk: Risk = execution
+    ? {
+        sizing: { ...execution.sizing },
+        stop_loss: { ...execution.stop_loss },
+        take_profit: { ...execution.take_profit },
+      }
+    : defaultRisk();
+  return {
+    account,
+    instrument_id:
+      original?.instrument_id ??
+      (compatible ? String(market.broker_symbol_id) : ''),
+    name: original ? original.name + ' copy' : '',
+    timeframe: saved?.timeframe ?? timeframe,
+    strategy,
+    parameters: saved
+      ? { ...saved.parameters }
+      : strategy
+        ? defaults(strategy)
+        : {},
+    risk,
+    rules: rulesFromRun(execution ?? { allowed_directions: 'long_and_short' }),
+  };
+}
+export type Draft = ReturnType<typeof draftFrom>;
+export function submission(d: Draft) {
+  const { risk, rules, strategy } = d;
+  const parameters = Object.fromEntries(
+    (strategy?.parameters ?? [])
+      .filter((p) => !p.purpose || risk[p.purpose].mode === 'strategy')
+      .map((p) => [p.name, d.parameters[p.name]]),
+  );
+  return {
+    name: d.name.trim(),
+    instrument_id: d.instrument_id,
+    timeframe: d.timeframe,
+    strategy_id: strategy?.strategy_id,
+    strategy_version: strategy?.strategy_version,
+    parameters,
+    execution: {
+      ...risk,
+      allowed_directions: rules.directions,
+      max_entries_per_day: rules.entryLimit,
+      max_position_quantity: rules.maxQuantity,
+      daily_schedule: rules.schedule,
+    },
+  };
+}

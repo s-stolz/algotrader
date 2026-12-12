@@ -12,6 +12,7 @@ from app import (
     recovery,
 )
 from app.backtest_execution_log import get_execution_log
+from app.bots import router as bots_router
 from app.candle_pages import forward_candles
 from app.database import get_db
 from app.history_downloads.routes import router as history_download_router
@@ -76,6 +77,7 @@ app.add_middleware(
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(RequestLoggingMiddleware)
 app.include_router(history_download_router)
+app.include_router(bots_router)
 
 
 @app.get("/")
