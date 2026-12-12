@@ -2,6 +2,7 @@
 
 import os
 from contextlib import asynccontextmanager
+from functools import partial
 from typing import Literal
 
 import httpx
@@ -35,6 +36,7 @@ class Snapshot(BaseModel):
     mode: str
     currency: str | None
     time: int
+    stale: bool = False
     balance: str
     equity: str
     unrealized: str
@@ -49,6 +51,7 @@ class Snapshot(BaseModel):
 
 
 class BrokerSnapshot(Snapshot):
+    valuation: dict | None = None
     history_from: int
     session: str
     symbols: dict[str, str]
@@ -72,6 +75,25 @@ async def recover_snapshot(
     if (recovered.environment, recovered.account_id) != (snapshot.environment, snapshot.account_id):
         raise ContinuityError
     return recovered
+
+
+async def baseline(
+    broker_url: str, transport: httpx.AsyncBaseTransport | None, supervisor: Supervisor, route: str
+) -> dict:
+    async with httpx.AsyncClient(base_url=broker_url, transport=transport, timeout=45) as client:
+        result = await client.get("/accounts/configured")
+        result.raise_for_status()
+        snapshot = await recover_snapshot(client, result, supervisor)
+        if not snapshot.cursor or f"{snapshot.environment}:{snapshot.account_id}" != route:
+            raise ContinuityError
+        return snapshot.model_dump(by_alias=True)
+
+
+def configure_baseline(
+    broker_url: str, transport: httpx.AsyncBaseTransport | None, supervisor: Supervisor | None
+) -> None:
+    if supervisor:
+        supervisor.baseline = partial(baseline, broker_url, transport, supervisor)
 
 
 def install_actions(
@@ -123,6 +145,8 @@ def create_app(
                 await supervisor.close()
 
     app = FastAPI(title="Live Trading Service", lifespan=lifespan)
+
+    configure_baseline(broker_url, transport, supervisor)
 
     actions = install_actions(app, broker_url, database_url, transport, supervisor)
     database_url = database_url or "http://database-accessor-api:8080"

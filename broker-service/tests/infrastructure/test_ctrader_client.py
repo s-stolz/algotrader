@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from app.domain.value_objects import Timeframe
+from app.infrastructure.account_events import AccountPublisher
 from app.infrastructure.ctrader_client import CtraderClient
 from app.settings import CtraderCredentials
 from ctrader_open_api.messages import OpenApiMessages_pb2
@@ -76,6 +77,98 @@ class CtraderClientAuthorizationTests(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaisesRegex(RuntimeError, "Unexpected.*authorization response"):
                         await self.client._authorize_account(123)
                 self.assertNotIn(123, self.client._authorized_accounts)
+
+
+class ValuationSubscriptionTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        with patch.object(CtraderClient, "_create_client"):
+            self.client = CtraderClient(Mock(account_id="42", host_type="demo"))
+        self.redis = AsyncMock()
+        publisher = AccountPublisher(self.redis, "demo", 42, 17)
+        self.client.publishers[42] = publisher
+        self.checkpoint = self.enterContext(
+            patch.object(publisher, "checkpoint", side_effect=["1-0", "2-0", "3-0"])
+        )
+        self.subscribe = self.enterContext(patch.object(self.client, "_subscribe_spots"))
+        self.unsubscribe = self.enterContext(patch.object(self.client, "_unsubscribe_spots"))
+
+    async def assert_quote_delivered(self, symbol):
+        self.redis.xadd.reset_mock()
+        await self.client._emit_tick(
+            OpenApiMessages_pb2.ProtoOASpotEvent(
+                ctidTraderAccountId=42, symbolId=symbol, bid=120000, ask=125000, timestamp=123
+            )
+        )
+        self.redis.xadd.assert_awaited_once()
+        self.assertEqual(
+            self.redis.xadd.await_args.args,
+            (f"account-quotes:v1:demo:42:{symbol}", {"b": "1.2", "a": "1.25", "t": "123"}),
+        )
+
+    async def test_overlapping_snapshots_keep_new_exposure_and_conversion_quotes(self):
+        observed = asyncio.Event()
+        resume = asyncio.Event()
+        routes = {"7": ["-9"]}
+
+        async def read(*args):
+            snapshot = {"valuation": {"routes": routes.copy()}}
+            if not observed.is_set():
+                observed.set()
+                await resume.wait()
+            return snapshot
+
+        with patch("app.infrastructure.ctrader_client.read_snapshot", side_effect=read):
+            joining = asyncio.create_task(self.client.configured_snapshot())
+            await observed.wait()
+            routes["8"] = ["-9"]
+            recovery = asyncio.create_task(self.client.configured_snapshot())
+            await asyncio.sleep(0)
+            self.checkpoint.assert_awaited_once()
+            resume.set()
+            first, second = await asyncio.gather(joining, recovery)
+            self.assertEqual((first["cursor"], second["cursor"]), ("1-0", "2-0"))
+            self.assertCountEqual(
+                [c.args for c in self.subscribe.await_args_list], [(42, 7), (42, 8), (42, 9)]
+            )
+            self.unsubscribe.assert_not_awaited()
+            await self.assert_quote_delivered(8)
+            del routes["7"]
+            await self.client.configured_snapshot()
+            self.unsubscribe.assert_awaited_once_with(42, 7)
+            await self.assert_quote_delivered(9)
+
+    async def test_reopened_exposure_reuses_chart_spots(self):
+        exposed = {"valuation": {"routes": {"7": []}}}
+        flat = {"valuation": {"routes": {}}}
+        with (
+            patch(
+                "app.infrastructure.ctrader_client.read_snapshot",
+                side_effect=[exposed, flat, exposed],
+            ),
+            patch.object(self.client, "_get_symbol", return_value=Mock(symbol_id=7)),
+            patch.object(self.client, "_subscribe_live_trendbar"),
+        ):
+            await self.client.configured_snapshot()
+            await self.client.register_trendbar_handler(42, "BTCUSD", Timeframe.M5, AsyncMock())
+            await self.client.configured_snapshot()
+            await self.client.configured_snapshot()
+        self.unsubscribe.assert_not_awaited()
+        self.subscribe.assert_awaited_once_with(42, 7)
+        await self.assert_quote_delivered(7)
+
+    async def test_reopened_exposure_recovers_after_unsubscribe_timeout(self):
+        exposed = {"valuation": {"routes": {"7": []}}}
+        flat = {"valuation": {"routes": {}}}
+        self.unsubscribe.side_effect = TimeoutError
+        with patch(
+            "app.infrastructure.ctrader_client.read_snapshot", side_effect=[exposed, flat, exposed]
+        ):
+            await self.client.configured_snapshot()
+            with self.assertRaises(TimeoutError):
+                await self.client.configured_snapshot()
+            await self.client.configured_snapshot()
+        await self.assert_quote_delivered(7)
+        self.assertEqual(self.subscribe.await_count, 2)
 
 
 class ReconnectTests(unittest.IsolatedAsyncioTestCase):

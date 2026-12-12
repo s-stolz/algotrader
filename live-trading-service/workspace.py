@@ -4,14 +4,16 @@ import asyncio
 import logging
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import cast
 
 from redis.asyncio import Redis
+from valuation import Valuation
 
+Baseline = Callable[[str], Awaitable[dict]]
 Batch = list[tuple[str, dict[str, str]]]
 logger = logging.getLogger(__name__)
 
@@ -31,6 +33,9 @@ class Book:
     def __init__(self, snapshot: dict, confirmed: dict[str, dict], evidence: Evidence):
         self.terminal = evidence.terminal
         self.view = deepcopy(snapshot)
+        self.snapshot_time = snapshot["time"]
+        baseline = self.view.pop("valuation", None)
+        self.estimate = Valuation(self.view, baseline) if baseline else None
         self.view.pop("historyFrom", None)
         self.symbols = self.view.pop("symbols")
         self.balance_version = self.view.pop("balanceVersion", 0)
@@ -54,6 +59,12 @@ class Book:
         self.view["deals"] = sorted(
             self.deals.values(), key=lambda row: row["time"] or 0, reverse=True
         )
+
+    def has_same_quote_inputs(self, baseline: dict | None) -> bool:
+        if not baseline or not self.estimate:
+            return not baseline and not self.estimate
+        quote_from = baseline.get("quoteFrom", 0)
+        return self.estimate.routes == baseline["routes"] and self.estimate.quote_from == quote_from
 
     def discard_disputed_rows(self) -> bool:
         # Compare the final replay state, since multiple partial fills can share a timestamp.
@@ -141,7 +152,7 @@ class Book:
             # A terminal ID cannot be revived by a late update, even in the same millisecond.
             self.terminal.add(key)
         elif key in self.terminal or timestamp < max(
-            self.view["time"],
+            self.snapshot_time,
             self.updated.get(key, 0),
             self.versions[collection].get(fact["id"], 0),
         ):
@@ -215,9 +226,18 @@ class Decision:
 
 
 class Runtime:
-    def __init__(self, broker: Redis, workspace: Redis, route: str, limit: int):
+    def __init__(
+        self, broker: Redis, workspace: Redis, route: str, limit: int, baseline: Baseline | None
+    ):
         self.broker = broker
         self.workspace = workspace
+        self.route = route
+        self.baseline = baseline
+        self.recovery: asyncio.Task | None = None
+        self.retained: dict | None = None
+        self.quotes: asyncio.Task | None = None
+        self.display: asyncio.TimerHandle | None = None
+        self.last_display = 0.0
         self.source = "account-events:v1:" + route
         self.target = "workspace:v1:" + route
         self.limit = limit
@@ -237,7 +257,11 @@ class Runtime:
         self.evidence = Evidence()
 
     def current_view(self):
-        return self.book.view if self.book and not self.loading else None
+        if not self.book or self.loading:
+            return None
+        if self.book.estimate:
+            return {**self.book.view, **self.book.estimate.current()}
+        return self.book.view
 
     def bot_changed(self, bot_id: int):
         if self.book and not self.loading:
@@ -314,6 +338,8 @@ class Runtime:
             self.book
             and not request.refresh
             and self.book.session == request.snapshot["session"]
+            and self.book.has_same_quote_inputs(request.snapshot.get("valuation"))
+            and self.book.view.get("currency") == request.snapshot.get("currency")
             and self.book.view.get("permission") == request.snapshot.get("permission")
         ):
             self.waiting.append(request)
@@ -326,6 +352,8 @@ class Runtime:
         boundary = self.reconciled_at if self.reconciled_at is not None else end
         if request.snapshot.get("moreDeals") or not start <= boundary <= end:
             raise ContinuityError("Incomplete account history")
+        if self.book and self.book.estimate:
+            self.retained = dict(self.book.estimate.current(), stale=True)
         self.book = Book(request.snapshot, self.confirmed, self.evidence)
         self.loading = True
         self.reader = asyncio.create_task(
@@ -333,11 +361,14 @@ class Runtime:
         )
 
     def reply_if_ready(self) -> None:
-        if not self.book or self.loading or self.pending:
+        if not self.waiting or self.pending:
+            return
+        view = self.current_view()
+        if view is None:
             return
         for request in self.waiting:
             if not request.reply.done():
-                request.reply.set_result(deepcopy(self.book.view))
+                request.reply.set_result(deepcopy(view))
         self.waiting.clear()
 
     def reject_waiters(self) -> None:
@@ -346,19 +377,64 @@ class Runtime:
                 request.reply.set_exception(ContinuityError())
         self.waiting.clear()
 
+    def schedule_display(self):
+        if not self.display:
+            loop = asyncio.get_running_loop()
+            self.display = loop.call_at(
+                max(loop.time(), self.last_display + 0.25), self.send_display
+            )
+
+    def send_display(self):
+        self.display = None
+        if self.book and self.book.estimate:
+            if self.pending or asyncio.get_running_loop().time() < self.last_display + 0.25:
+                self.display = asyncio.get_running_loop().call_later(0.025, self.send_display)
+                return
+            fields = self.book.estimate.current()
+            fields["stale"] = int(fields["stale"])
+            self.enqueue(Publication(self.generation, [{"kind": "valuation", **fields}]))
+
     def stop_reader(self) -> None:
+        if self.display:
+            self.display.cancel()
+            self.display = None
+        if self.quotes:
+            self.quotes.cancel()
         self.generation += 1
         if self.reader:
             self.reader.cancel()
 
     def invalidate(self) -> None:
         self.stop_reader()
+        if self.book and self.book.estimate:
+            self.retained = dict(self.book.estimate.current(), stale=True)
+            self.recover()
         if self.book and self.loading:
             self.book.discard_disputed_rows()
         self.book = None
         self.pending.clear()
         self.enqueue(Publication(self.generation, [{"kind": "reset"}], invalidate=True))
         self.reject_waiters()
+
+    def recover(self):
+        if self.baseline and (not self.recovery or self.recovery.done()):
+            self.recovery = asyncio.create_task(self.reconcile(self.baseline))
+
+    async def reconcile(self, baseline: Baseline):
+        delay = 1
+        while not self.book or (self.book.estimate and self.book.estimate.dirty):
+            generation = self.generation
+            try:
+                snapshot = await baseline(self.route)
+                if self.generation != generation:
+                    continue
+                reply = asyncio.get_running_loop().create_future()
+                await self.inbox.put(Join(snapshot, reply, True))
+                await reply
+            except Exception:
+                logger.warning("Account valuation recovery failed for %s", self.route)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 30)
 
     async def read(self, generation: int, cursor: str, session: str) -> None:
         try:
@@ -390,16 +466,45 @@ class Runtime:
             raise batch
         # A disputed row invalidates readiness, but cannot invalidate confirmed deals.
         self.confirmed = book.deals
-        changes = []
-        for _, fact in batch:
-            change = book.apply(fact)
-            if change:
-                changes.append(change)
+        changes = self.apply_batch(book, batch)
         if self.loading:
             book.check_reconciliation()
             self.loading = False
+            if book.estimate:
+                self.quotes = asyncio.create_task(
+                    book.estimate.follow(self.broker, self.route, self.schedule_display)
+                )
             changes = [{"kind": "reset"}]
         self.enqueue(Publication(self.generation, changes))
+
+    def apply_batch(self, book: Book, batch: Batch) -> list[dict]:
+        changes = []
+        estimate = book.estimate
+        financial = False
+        for _, fact in batch:
+            if fact["kind"] in {"costs", "margin"}:
+                if estimate:
+                    if fact["kind"] == "costs":
+                        estimate.dirty = True
+                    else:
+                        estimate.margin(fact)
+                    financial = True
+                continue
+            change = book.apply(fact)
+            if change:
+                changes.append(change)
+                financial |= change["kind"] == "balance"
+            exposure_changed = change and change["kind"] in {"deal", "position", "removePosition"}
+            reports_costs = fact["kind"] == "deal" and ("commission" in fact or "swap" in fact)
+            if estimate and (exposure_changed or reports_costs):
+                estimate.dirty = True
+                financial = True
+        if estimate and financial:
+            estimate.update()
+            self.schedule_display()
+            if estimate.dirty:
+                self.recover()
+        return changes
 
     def enqueue(self, publication: Publication) -> None:
         if len(self.pending) >= 64:
@@ -421,6 +526,8 @@ class Runtime:
                         self.target, {**fields}, maxlen=self.limit, approximate=True
                     ),
                 )
+                if change["kind"] == "valuation":
+                    self.last_display = asyncio.get_running_loop().time()
             if not publication.invalidate and publication.generation == self.generation:
                 await self.workspace.set(self.target + ":ready", "1", ex=8)
         except Exception as exc:
@@ -436,12 +543,17 @@ class Runtime:
                     raise result.cursor
                 if result.cursor:
                     self.book.view["cursor"] = result.cursor
-                self.reconciled_at = self.book.view["time"]
+                self.reconciled_at = self.book.snapshot_time
         if self.pending:
             self.publisher = asyncio.create_task(self.publish(self.pending[0]))
 
     async def close(self):
-        tasks = [task for task in (self.writer, self.reader, self.publisher) if task]
+        self.stop_reader()
+        tasks = [
+            task
+            for task in (self.writer, self.reader, self.publisher, self.quotes, self.recovery)
+            if task
+        ]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -450,10 +562,19 @@ class Runtime:
 
 class Supervisor:
     def __init__(self, broker: Redis, workspace: Redis, limit: int = 1000):
+        self.baseline: Baseline | None = None
         self.runtimes: dict[str, Runtime] = {}
         self.broker = broker
         self.workspace = workspace
         self.limit = limit
+
+    def valuation(self, environment: str, account_id: str) -> dict:
+        runtime = self.runtimes.get(f"{environment}:{account_id}")
+        if runtime and (runtime.loading or not runtime.book) and runtime.retained:
+            return dict(runtime.retained)
+        if not runtime or runtime.loading or not runtime.book or not runtime.book.estimate:
+            raise ContinuityError("No account valuation")
+        return runtime.book.estimate.current()
 
     async def admit_action(self, record: dict) -> str | None:
         runtime = self.runtimes.get(f"{record['environment']}:{record['accountId']}")
@@ -476,7 +597,9 @@ class Supervisor:
     async def join(self, snapshot: dict, refresh: bool = False) -> dict:
         route = f"{snapshot['environment']}:{snapshot['accountId']}"
         if route not in self.runtimes:
-            self.runtimes[route] = Runtime(self.broker, self.workspace, route, self.limit)
+            self.runtimes[route] = Runtime(
+                self.broker, self.workspace, route, self.limit, self.baseline
+            )
         runtime = self.runtimes[route]
         request = Join(snapshot, asyncio.get_running_loop().create_future(), refresh)
         async with asyncio.timeout(12):

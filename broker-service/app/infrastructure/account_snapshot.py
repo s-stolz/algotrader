@@ -145,6 +145,8 @@ async def read_snapshot(
     digits = trader.moneyDigits if trader.HasField("moneyDigits") else 2
     balance = amount(trader.balance, digits)
     unrealized = amount(sum(v.netUnrealizedPnL for v in pnl.positionUnrealizedPnL), pnl.moneyDigits)
+    gross = amount(sum(v.grossUnrealizedPnL for v in pnl.positionUnrealizedPnL), pnl.moneyDigits)
+    routes = await conversion_routes(account, symbols, book.position, trader.depositAssetId, read)
     equity = balance + unrealized
     margin = used_margin(book.position, trader, digits)
     can_trade = (
@@ -163,6 +165,21 @@ async def read_snapshot(
         ),
         "balanceVersion": trader.balanceVersion,
         "balance": str(balance),
+        "valuation": dict(
+            routes=routes,
+            digits=digits,
+            costs=str(unrealized - gross),
+            margins={
+                str(p.positionId): str(
+                    amount(p.usedMargin, p.moneyDigits if p.HasField("moneyDigits") else digits)
+                )
+                for p in book.position
+                if p.HasField("usedMargin")
+            },
+            marginMode=model.ProtoOATotalMarginCalculationType.Name(
+                trader.totalMarginCalculationType
+            ),
+        ),
         "equity": str(equity),
         "unrealized": str(unrealized),
         "usedMargin": str(margin) if margin is not None else None,
@@ -199,3 +216,38 @@ async def read_snapshot(
         "moreDeals": False,
         "historyFrom": start,
     }
+
+
+async def conversion_routes(
+    account: int, symbols: SymbolCache, positions, deposit: int, read
+) -> dict:
+    paths: dict[int, list[str]] = {deposit: []}
+    routes = {}
+    for symbol_id in {p.tradeData.symbolId for p in positions}:
+        symbol = symbols.get_by_id(symbol_id)
+        if not symbol or not symbol.quote_asset_id:
+            continue
+        asset = symbol.quote_asset_id
+        if asset not in paths:
+            response = await read(
+                api.ProtoOASymbolsForConversionReq(
+                    ctidTraderAccountId=account, firstAssetId=asset, lastAssetId=deposit
+                ),
+                api.ProtoOASymbolsForConversionRes,
+            )
+            source = asset
+            path = []
+            for leg in response.symbol:
+                if leg.baseAssetId == source:
+                    path.append(str(leg.symbolId))
+                    source = leg.quoteAssetId
+                elif leg.quoteAssetId == source:
+                    path.append(f"-{leg.symbolId}")
+                    source = leg.baseAssetId
+                else:
+                    break
+            if source != deposit:
+                continue
+            paths[asset] = path
+        routes[str(symbol_id)] = paths[asset]
+    return routes

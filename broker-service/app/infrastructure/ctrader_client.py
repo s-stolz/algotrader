@@ -3,6 +3,7 @@ import logging
 import threading
 import time
 import uuid
+from collections import defaultdict
 from functools import partial
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Mapping, Tuple, cast
 
@@ -59,6 +60,7 @@ from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOAGetAccountListByAccessTokenRes,
     ProtoOAGetTrendbarsReq,
     ProtoOAGetTrendbarsRes,
+    ProtoOAMarginChangedEvent,
     ProtoOANewOrderReq,
     ProtoOAOrderListReq,
     ProtoOAOrderListRes,
@@ -124,6 +126,8 @@ class CtraderClient(BrokerPort, MarketDataPort):
         access_token_provider: Callable[[], str] | None = None,
     ) -> None:
         self._credentials = credentials
+        self._valuation_subscriptions: dict[tuple[int, int], TickSubscription] = {}
+        self._snapshot_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.publishers: dict[int, AccountPublisher] = {}
         self._account_tokens: dict[int, Callable[[], str]] = {}
         self._request_timeout = max(1.0, float(request_timeout))
@@ -278,30 +282,37 @@ class CtraderClient(BrokerPort, MarketDataPort):
         if not account.isdecimal():
             raise PermissionError("No account configured")
         account_id = int(account)
-        try:
-            publisher = self.publishers.get(account_id)
-            cursor = await publisher.checkpoint() if publisher else None
-            snapshot = await read_snapshot(
-                account_id,
-                self._credentials.host_type,
-                self._access_token_provider(),
-                self._send_request,
-                self._authorize_account,
-                self._symbol_cache_for(account_id),
-                history_from,
+        # Keep checkpoint, exposure read and quote subscriptions in the same order.
+        async with self._snapshot_locks[account_id]:
+            try:
+                return await self._account_snapshot(account_id, history_from)
+            except AccountAccessDeniedError as exc:
+                raise PermissionError("Account unauthorized") from exc
+
+    async def _account_snapshot(self, account_id: int, history_from: int | None) -> dict[str, Any]:
+        publisher = self.publishers.get(account_id)
+        cursor = await publisher.checkpoint() if publisher else None
+        snapshot = await read_snapshot(
+            account_id,
+            self._credentials.host_type,
+            self._access_token_provider(),
+            self._send_request,
+            self._authorize_account,
+            self._symbol_cache_for(account_id),
+            history_from,
+        )
+        if publisher:
+            snapshot["valuation"]["quoteFrom"] = publisher.quote_from
+            await self._follow_exposure(account_id, publisher, snapshot["valuation"]["routes"])
+            snapshot.update(
+                cursor=cursor,
+                session=publisher.session,
+                symbols={
+                    str(d.symbol_id): d.symbol_name
+                    for d in self._symbol_cache_for(account_id).get_all_descriptors()
+                },
             )
-            if publisher:
-                snapshot.update(
-                    cursor=cursor,
-                    session=publisher.session,
-                    symbols={
-                        str(d.symbol_id): d.symbol_name
-                        for d in self._symbol_cache_for(account_id).get_all_descriptors()
-                    },
-                )
-            return snapshot
-        except AccountAccessDeniedError as exc:
-            raise PermissionError("Account unauthorized") from exc
+        return snapshot
 
     async def list_accounts(self, selected: int | None = None) -> list[Account]:
         token = self._token(selected) if selected is not None else self._access_token_provider()
@@ -605,6 +616,25 @@ class CtraderClient(BrokerPort, MarketDataPort):
 
     # ---------------------------------------------------------- tick streaming
 
+    async def _follow_exposure(
+        self, account: int, publisher: AccountPublisher, routes: dict[str, list[str]]
+    ) -> None:
+        required = {(account, int(symbol)) for symbol in routes}
+        required.update((account, abs(int(leg))) for legs in routes.values() for leg in legs)
+        for key, subscription in list(self._valuation_subscriptions.items()):
+            if key[0] == account and key not in required:
+                await self.unregister_tick_handler(subscription)
+        async with self._tick_lock:
+            for key in required:
+                if key not in self._active_tick_streams:
+                    await self._subscribe_spots(*key)
+                    self._active_tick_streams.add(key)
+                if key not in self._valuation_subscriptions:
+                    token = str(uuid.uuid4())
+                    subscription = TickSubscription(account, str(key[1]), key[1], token)
+                    self._valuation_subscriptions[key] = subscription
+                    self._tick_handlers.setdefault(key, {})[token] = publisher.handler(key[1])
+
     async def register_tick_handler(
         self,
         account_id: int,
@@ -638,6 +668,8 @@ class CtraderClient(BrokerPort, MarketDataPort):
                 return
 
             handlers.pop(subscription.token, None)
+            if self._valuation_subscriptions.get(key) == subscription:
+                del self._valuation_subscriptions[key]
 
             if not handlers:
                 self._tick_handlers.pop(key, None)
@@ -650,11 +682,11 @@ class CtraderClient(BrokerPort, MarketDataPort):
                             break
 
                     if not has_trendbar_subscriptions:
+                        # A timeout leaves the upstream state unknown. Require a new subscription.
+                        self._active_tick_streams.remove(key)
                         await self._unsubscribe_spots(
                             subscription.account_id, subscription.symbol_id
                         )
-
-                    self._active_tick_streams.remove(key)
 
     # ------------------------------------------------------ trendbar streaming
 
@@ -865,13 +897,15 @@ class CtraderClient(BrokerPort, MarketDataPort):
         }
         self._request_subscription_restoration()
 
-    def _observe_eligibility(self, event: ProtoOAExecutionEvent | ProtoOATraderUpdatedEvent):
+    def _observe_eligibility(
+        self, event: ProtoOAExecutionEvent | ProtoOATraderUpdatedEvent | ProtoOAMarginChangedEvent
+    ):
         if isinstance(event, ProtoOAExecutionEvent):
             # Snapshot active reviews because asyncio starts and finishes them off the reactor.
             for review, action in self._reviewed_rows.copy().items():
                 if action.references_row_in(event):
                     self._reviewed_rows.pop(review, None)
-        elif event.trader.HasField("accessRights"):
+        elif isinstance(event, ProtoOATraderUpdatedEvent) and event.trader.HasField("accessRights"):
             account = event.ctidTraderAccountId
             self._permission_versions[account] = self._permission_versions.get(account, 0) + 1
 
@@ -901,9 +935,11 @@ class CtraderClient(BrokerPort, MarketDataPort):
         if payload_type in (
             ProtoOAExecutionEvent().payloadType,
             ProtoOATraderUpdatedEvent().payloadType,
+            ProtoOAMarginChangedEvent().payloadType,
         ):
             fact = cast(
-                ProtoOAExecutionEvent | ProtoOATraderUpdatedEvent, Protobuf.extract(message)
+                ProtoOAExecutionEvent | ProtoOATraderUpdatedEvent | ProtoOAMarginChangedEvent,
+                Protobuf.extract(message),
             )
             account = fact.ctidTraderAccountId
             self._observe_eligibility(fact)
@@ -938,11 +974,11 @@ class CtraderClient(BrokerPort, MarketDataPort):
             return
 
         info = self._symbol_cache_for(event.ctidTraderAccountId).get_full_by_id(event.symbolId)
-        if not info:
+        if not info and key not in self._valuation_subscriptions:
             logger.warning("No symbol info for symbol_id=%s", event.symbolId)
             return
 
-        tick = map_tick(event.bid, event.ask, event.timestamp, info.digits)
+        tick = map_tick(event.bid, event.ask, event.timestamp, info.digits if info else 5)
         if len(handlers) == 1:
             try:
                 await handlers[0](tick)
@@ -1002,7 +1038,9 @@ class CtraderClient(BrokerPort, MarketDataPort):
             )
 
     async def _subscribe_spots(self, account_id: int, symbol_id: int) -> None:
-        req = ProtoOASubscribeSpotsReq(ctidTraderAccountId=account_id)
+        req = ProtoOASubscribeSpotsReq(
+            ctidTraderAccountId=account_id, subscribeToSpotTimestamp=True
+        )
         req.symbolId.append(symbol_id)
         response = await self._send_account_session_request(account_id, req)
         if isinstance(response, ProtoOAErrorRes):

@@ -6,6 +6,7 @@ import time
 import uuid
 from collections.abc import Iterator
 
+from app.domain.models import Tick
 from app.infrastructure.account_snapshot import activity, amount
 from app.infrastructure.ctrader_symbol_cache import SymbolCache
 from ctrader_open_api.messages import OpenApiMessages_pb2 as api
@@ -13,6 +14,7 @@ from ctrader_open_api.messages import OpenApiModelMessages_pb2 as model
 from redis.asyncio import Redis
 
 logger = logging.getLogger(__name__)
+MAX_FUTURE_MS = 5000
 Fact = dict[str, str]
 INTERRUPTED = {"kind": "interrupted"}
 
@@ -33,6 +35,12 @@ def balance(data) -> Fact:
 
 
 def execution(event, symbols: SymbolCache) -> Iterator[Fact]:
+    if (
+        model.ProtoOAExecutionType.Name(event.executionType) == "SWAP"
+        or any(event.position.HasField(k) for k in ("swap", "commission", "mirroringCommission"))
+        or (not event.deal.filledVolume and event.deal.HasField("commission"))
+    ):
+        yield {"kind": "costs"}
     if event.HasField("deal") and event.deal.filledVolume > 0:
         d = event.deal
         fill = row(
@@ -103,14 +111,62 @@ class AccountPublisher:
     def __init__(self, redis: Redis, environment: str, account: int, limit: int):
         self.redis = redis
         self.key = f"account-events:v1:{environment}:{account}"
+        self.quote_key = f"account-quotes:v1:{environment}:{account}"
         self.session = uuid.uuid4().hex
+        self.quote_from = time.time_ns() // 1_000_000
         self.limit = limit
         self.pending: asyncio.Queue[tuple[Fact, asyncio.Future[str] | None]] = asyncio.Queue(1024)
         self.task: asyncio.Task | None = None
 
+    def handler(self, instrument: int):
+        sides: dict[str, tuple[float, int]] = {}
+        session = self.session
+
+        async def receive(tick: Tick):
+            nonlocal session
+            if self.session != session:
+                sides.clear()
+                session = self.session
+            if tick.t > time.time_ns() // 1_000_000 + MAX_FUTURE_MS:
+                # A retained invalid quote must stay invalid even after the clock catches up.
+                quote = Tick(0, 0, tick.t)
+            else:
+                for key, value in (("b", tick.b), ("a", tick.a)):
+                    if value and tick.t >= sides.get(key, (0, 0))[1]:
+                        sides[key] = (value, tick.t)
+                if len(sides) < 2:
+                    return
+                bid, bt = sides["b"]
+                ask, at = sides["a"]
+                quote = Tick(bid, ask, min(bt, at))
+            try:
+                await self.quote(instrument, quote)
+            except Exception:
+                self.enqueue(INTERRUPTED)
+                raise
+
+        return receive
+
+    async def quote(self, instrument: int, tick: Tick) -> None:
+        await self.redis.xadd(
+            f"{self.quote_key}:{instrument}",
+            {"b": str(tick.b), "a": str(tick.a), "t": str(tick.t)},
+            maxlen=self.limit,
+            approximate=True,
+        )
+
     def receive(self, event, symbols: SymbolCache) -> None:
         try:
-            if isinstance(event, api.ProtoOATraderUpdatedEvent):
+            if isinstance(event, api.ProtoOAMarginChangedEvent):
+                digits = event.moneyDigits if event.HasField("moneyDigits") else 2
+                self.enqueue(
+                    dict(
+                        kind="margin",
+                        id=str(event.positionId),
+                        usedMargin=str(amount(event.usedMargin, digits)),
+                    )
+                )
+            elif isinstance(event, api.ProtoOATraderUpdatedEvent):
                 self.enqueue(balance(event.trader))
                 if event.trader.HasField("accessRights"):
                     self.enqueue(INTERRUPTED)
@@ -124,6 +180,9 @@ class AccountPublisher:
     def enqueue(self, fact: Fact) -> None:
         if self.task is None:
             return
+        if fact == INTERRUPTED:
+            self.session = uuid.uuid4().hex
+            self.quote_from = time.time_ns() // 1_000_000
         if self.pending.full():
             self.discard()
             fact = INTERRUPTED

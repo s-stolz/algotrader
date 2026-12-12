@@ -25,6 +25,7 @@ export interface Account {
   permission: 'Trading' | 'Monitoring only';
   currency: string | null;
   balance: string;
+  stale?: boolean;
   equity: string;
   unrealized: string;
   usedMargin: string | null;
@@ -125,9 +126,10 @@ export function useAccount() {
       watchdog = setTimeout(recover, 10000);
       connection.value = 'Connected';
       const lifetime = current.time + 60000 - Date.now();
-      stale.value = lifetime <= 0;
+      const expires = current.positions.length > 0;
+      stale.value = !!current.stale || (expires && lifetime <= 0);
       clearTimeout(expiry);
-      if (lifetime > 0)
+      if (expires && lifetime > 0)
         expiry = setTimeout(() => {
           stale.value = true;
         }, lifetime);
@@ -139,7 +141,15 @@ export function useAccount() {
     if (message.kind === 'action') actions.update(current, message);
     else if (message.kind === 'bot') botRevision.value++;
     else if (message.kind === 'balance') next.balance = message.balance;
-    else {
+    else if (message.kind === 'valuation') {
+      next.time = Number(message.time);
+      next.equity = message.equity;
+      next.unrealized = message.unrealized;
+      next.usedMargin = message.usedMargin ?? null;
+      next.freeMargin = message.freeMargin ?? null;
+      next.stale = message.stale === '1';
+      stale.value = next.stale;
+    } else {
       const collection =
         message.kind === 'deal'
           ? 'deals'

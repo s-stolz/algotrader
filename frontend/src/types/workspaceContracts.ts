@@ -27,6 +27,15 @@ export type WorkspaceMessage = Envelope &
     | (Delta &
         (
           | ActivityChange
+          | {
+              kind: 'valuation';
+              time: string;
+              equity: string;
+              unrealized: string;
+              usedMargin?: string;
+              freeMargin?: string;
+              stale: '0' | '1';
+            }
           | ({ kind: 'action' } & ActionResult)
           | { kind: 'bot'; id: string }
           | { kind: 'removeOrder' | 'removePosition'; id: string }
@@ -45,6 +54,16 @@ export function isWorkspaceMessage(value: unknown): value is WorkspaceMessage {
   if (!isNonEmptyString(value.cursor)) return false;
   if (value.kind === 'ready') return true;
   if (!isNonEmptyString(value.previous)) return false;
+  if (value.kind === 'valuation')
+    return (
+      isNonEmptyString(value.equity) &&
+      isNonEmptyString(value.unrealized) &&
+      isNonEmptyString(value.time) &&
+      Number.isFinite(new Date(Number(value.time)).getTime()) &&
+      (value.usedMargin === undefined || isNonEmptyString(value.usedMargin)) &&
+      (value.freeMargin === undefined || isNonEmptyString(value.freeMargin)) &&
+      (value.stale === '0' || value.stale === '1')
+    );
   if (value.kind === 'balance') return isNonEmptyString(value.balance);
   if (value.kind === 'action')
     return (

@@ -107,5 +107,40 @@ it('recovers on an open socket and discards obsolete updates', async () => {
   expect(state.account.value?.balance).toBe('51');
   expect(state.account.value?.deals).toHaveLength(0);
   expect(state.stale.value).toBe(false);
+  const valuation = {
+    subscription: next,
+    kind: 'valuation',
+    previous: '4-0',
+    cursor: '5-0',
+    equity: '49.98',
+    time: String(Date.now()),
+    unrealized: '-1.02',
+    usedMargin: '3.45',
+    freeMargin: '46.53',
+    stale: '1',
+  };
+  socket.receive(valuation);
+  socket.receive({ subscription: next, kind: 'ready', cursor: '5-0' });
+  expect(state.status.value.label).toBe('Stale');
+  expect(state.account.value?.equity).toBe('49.98');
+  socket.receive({
+    ...valuation,
+    previous: '5-0',
+    cursor: '6-0',
+    stale: '0',
+    equity: '50.67',
+    unrealized: '-0.33',
+    freeMargin: '47.22',
+  });
+  socket.receive({ subscription: next, kind: 'ready', cursor: '6-0' });
+  expect(state.status.value.label).toBe('Ready');
+  expect(state.account.value).toMatchObject({
+    equity: '50.67',
+    usedMargin: '3.45',
+    freeMargin: '47.22',
+    unrealized: '-0.33',
+    time: Number(valuation.time),
+  });
+  expect(fetch).toHaveBeenCalledTimes(2);
   wrapper.unmount();
 });

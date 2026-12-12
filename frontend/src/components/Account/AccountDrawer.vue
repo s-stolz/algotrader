@@ -59,6 +59,12 @@ const rows = computed(() => {
   if (section.value === 'Pending orders') return account.value.orders;
   return account.value.deals;
 });
+function amount(value: string | null) {
+  if (!value) return '—';
+  const [whole, fraction] = value.split('.');
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return fraction ? grouped + '.' + fraction : grouped;
+}
 function menuOption(label: string, icon: Component) {
   return { key: label, label, icon: () => h(NIcon, { component: icon }) };
 }
@@ -170,7 +176,11 @@ if (log.consumesSpace) open('Trades');
           <span class="equity-label">{{
             stale ? 'Stale equity' : 'Equity'
           }}</span>
-          <strong>{{ account.equity }} {{ account.currency }}</strong>
+          <strong>{{
+            account.currency === 'USD'
+              ? '$' + amount(account.equity)
+              : amount(account.equity) + ' ' + (account.currency ?? '')
+          }}</strong>
         </div>
         <n-button
           quaternary
@@ -328,7 +338,7 @@ if (log.consumesSpace) open('Trades');
                     : 'gain'
                   : ''
               "
-              >{{ value ?? '—' }}</dd
+              >{{ amount(value) }}</dd
             ></div
           >
         </dl>
@@ -337,9 +347,9 @@ if (log.consumesSpace) open('Trades');
             >{{ connection }} · {{ account.mode }} ·
             {{ account.permission }}</small
           >
-          <small
+          <small :title="utc(account.time)"
             >{{ account.currency }} · {{ stale ? 'Stale' : 'Estimated' }}
-            {{ utc(account.time) }}</small
+            {{ utc(account.time).slice(11, 19) }} UTC</small
           ></div
         >
       </footer>

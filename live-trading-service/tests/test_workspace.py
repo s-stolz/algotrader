@@ -6,6 +6,44 @@ from workspace import Supervisor
 
 
 class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_flat_account_needs_currency_even_without_quote_streams(self):
+        redis = AsyncMock()
+        redis.get.return_value = "broker"
+        redis.xadd.return_value = "20-0"
+        redis.xrange.return_value = [("10-0", {"kind": "checkpoint"})]
+
+        async def read(*args, **kwargs):
+            await asyncio.Future()
+
+        redis.xread.side_effect = read
+        supervisor = Supervisor(redis, redis)
+        self.addAsyncCleanup(supervisor.close)
+        snapshot = dict(
+            cursor="10-0",
+            session="broker",
+            environment="demo",
+            accountId="42",
+            symbols={},
+            time=100,
+            positions=[],
+            orders=[],
+            deals=[],
+            balance="100",
+            equity="100",
+            usedMargin="0",
+            freeMargin="100",
+            unrealized="0",
+            currency=None,
+            valuation=dict(routes={}, digits=2, costs="0"),
+        )
+        view = await supervisor.join(snapshot)
+        self.assertTrue(view["stale"])
+        self.assertTrue(supervisor.valuation("demo", "42")["stale"])
+        restored = await supervisor.join(dict(snapshot, currency="USD"))
+        self.assertEqual(restored["currency"], "USD")
+        self.assertFalse(restored["stale"])
+        self.assertFalse(supervisor.valuation("demo", "42")["stale"])
+
     async def test_join_buffers_external_fill_and_recovery_retains_deal_once(self):
         redis = AsyncMock()
         redis.get.return_value = "broker"

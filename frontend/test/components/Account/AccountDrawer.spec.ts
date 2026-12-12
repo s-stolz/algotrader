@@ -35,8 +35,10 @@ const groups = [
   { backtest_id: first.backtest_id, name: 'Alpha' },
   { backtest_id: 'other', name: 'Beta' },
 ] as Awaited<ReturnType<typeof listBacktests>>;
-async function drawer() {
-  vi.stubGlobal('fetch', async () => new Response(null, { status: 503 }));
+async function drawer(account?: object) {
+  vi.stubGlobal('fetch', async () =>
+    account ? Response.json(account) : new Response(null, { status: 503 }),
+  );
   const pinia = createPinia();
   setActivePinia(pinia);
   const router = createRouter({
@@ -175,6 +177,28 @@ it('distinguishes load failures from empty results during backtest and run retri
   await flushPromises();
   expect(wrapper.text()).not.toContain('Couldn’t load');
   expect(wrapper.text()).toContain('No completed execution log available.');
+});
+
+it('groups account totals without rounding away broker precision', async () => {
+  const wrapper = await drawer({
+    broker: 'Example',
+    environment: 'demo',
+    accountId: '42',
+    balance: '10000',
+    equity: '10078.00001',
+    unrealized: '78.00001',
+    currency: 'USD',
+    time: Date.UTC(2026, 11, 12, 9, 42, 18),
+    positions: [],
+    orders: [],
+    deals: [],
+  });
+  await flushPromises();
+  expect(wrapper.get('.account-trigger strong').text()).toBe('$10,078.00001');
+  await wrapper.setProps({ modelValue: true });
+  const totals = wrapper.get('.account-totals').text();
+  expect(totals).toContain('10,000');
+  expect(totals).toContain('USD · Stale 09:42:18 UTC');
 });
 
 it('reviews one external row, cancels locally and keeps an uncertain close locked', async () => {

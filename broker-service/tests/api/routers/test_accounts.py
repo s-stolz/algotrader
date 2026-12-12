@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from app.api.dependencies import get_account_service
 from app.api.routers import accounts
 from app.application.services.account_service import AccountService
+from app.infrastructure.account_events import AccountPublisher
 from app.infrastructure.ctrader_client import CtraderClient, Protobuf
 from ctrader_open_api.messages import OpenApiMessages_pb2 as api
 from fastapi import FastAPI
@@ -70,7 +71,10 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
         assets = api.ProtoOAAssetListRes(ctidTraderAccountId=account)
         assets.asset.add(assetId=1, name="USD")
         symbols = api.ProtoOASymbolsListRes(ctidTraderAccountId=account)
-        symbols.symbol.add(symbolId=2, symbolName="BTCUSD")
+        symbols.symbol.add(symbolId=2, symbolName="BTCEUR", quoteAssetId=3)
+        conversion = api.ProtoOASymbolsForConversionRes(ctidTraderAccountId=account)
+        conversion.symbol.add(symbolId=9, baseAssetId=1, quoteAssetId=3)
+        spots = []
         book = api.ProtoOAReconcileRes(ctidTraderAccountId=account)
         position = book.position.add(
             positionId=account + 2, price=102.123456789, usedMargin=123, moneyDigits=2
@@ -83,7 +87,9 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
         order.utcLastUpdateTimestamp = 126
         order.tradeData.CopyFrom(position.tradeData)
         pnl = api.ProtoOAGetPositionUnrealizedPnLRes(ctidTraderAccountId=account, moneyDigits=4)
-        pnl.positionUnrealizedPnL.add(positionId=account + 2, netUnrealizedPnL=-123)
+        pnl.positionUnrealizedPnL.add(
+            positionId=account + 2, netUnrealizedPnL=-123, grossUnrealizedPnL=-90
+        )
         deals = api.ProtoOADealListRes(ctidTraderAccountId=account)
         deals.deal.add(
             dealId=account + 4,
@@ -93,6 +99,7 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
             executionPrice=102.123456789,
         )
         replies = dict(
+            SymbolsForConversion=conversion,
             GetAccountListByAccessToken=token,
             Trader=trader,
             AssetList=assets,
@@ -107,6 +114,10 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
         truncated = False
 
         async def send(request):
+            if isinstance(request, api.ProtoOASubscribeSpotsReq):
+                self.assertTrue(request.subscribeToSpotTimestamp)
+                spots.extend(request.symbolId)
+                return api.ProtoOASubscribeSpotsRes(ctidTraderAccountId=account)
             if isinstance(request, api.ProtoOADealListReq):
                 windows.append((request.fromTimestamp, request.toTimestamp))
                 page = api.ProtoOADealListRes(ctidTraderAccountId=account)
@@ -123,6 +134,10 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
             broker = CtraderClient(
                 Mock(account_id=str(account), host_type="demo", access_token="test")
             )
+        redis = AsyncMock()
+        redis.xadd.return_value = "1-0"
+        broker.publishers[account] = AccountPublisher(redis, "demo", account, 17)
+        self.addAsyncCleanup(broker.publishers[account].close)
         app = FastAPI()
         app.include_router(accounts.router)
         app.dependency_overrides[get_account_service] = lambda: AccountService(broker)
@@ -146,7 +161,35 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(data["positionUpdates"], {str(account + 2): 125})
                 self.assertEqual(data["orderUpdates"], {"7": 126})
                 self.assertEqual(data["positions"][0]["quantity"], "12.34")
-                self.assertEqual(data["positions"][0]["symbol"], "BTCUSD")
+                self.assertEqual(data["positions"][0]["symbol"], "BTCEUR")
+                self.assertEqual(
+                    data["valuation"],
+                    dict(
+                        costs="-0.0033",
+                        digits=3,
+                        routes={"2": ["-9"]},
+                        margins={str(account + 2): "1.23"},
+                        marginMode="MAX",
+                        quoteFrom=broker.publishers[account].quote_from,
+                    ),
+                )
+                self.assertCountEqual(spots, [2, 9])
+                await broker._emit_tick(
+                    api.ProtoOASpotEvent(
+                        ctidTraderAccountId=account,
+                        symbolId=9,
+                        bid=120000,
+                        ask=125000,
+                        timestamp=1750000000000,
+                    )
+                )
+                self.assertEqual(
+                    redis.xadd.await_args.args,
+                    (
+                        f"account-quotes:v1:demo:{account}:9",
+                        dict(b="1.2", a="1.25", t="1750000000000"),
+                    ),
+                )
                 self.assertEqual(data["orders"][0]["quantity"], "11.11")
                 self.assertEqual(data["deals"][0]["id"], str(account + 4))
                 self.assertEqual(data["deals"][0]["time"], 1750000000123)
