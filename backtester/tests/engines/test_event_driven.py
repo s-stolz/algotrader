@@ -17,14 +17,9 @@ from domain.enums import (
     PriceSource,
     TradeDirection,
 )
-from domain.progress import observe_progress
-from domain.types import (
-    BacktestRequest,
-    BacktestResult,
-    ExecutionArrayBundle,
-    ExecutionConfig,
-    StrategyConfig,
-)
+from domain.types import ExecutionArrayBundle, StrategyConfig
+from run_domain.progress import observe_progress
+from run_domain.types import BacktestRequest, BacktestResult, ExecutionConfig
 from strategies.base import BarStrategyModel, IndicatorFeatureRequirement, StrategyDefinition
 from strategies.conditions import ConditionRule
 
@@ -104,12 +99,12 @@ class TestEventDrivenBacktestIntegration(unittest.TestCase):
         forbidden_calls: list[int] = []
         forbidden_imports: list[int] = []
         forbidden_imports_by_module = {
-            "execution": {"generate_fills_from_targets", "build_equity_curve"},
-            "execution.fills": {
+            "run_execution": {"generate_fills_from_targets", "build_equity_curve"},
+            "run_execution.fills": {
                 "generate_fills_from_targets",
                 "generate_fills_from_targets_with_protective_exits",
             },
-            "execution.portfolio": {"build_equity_curve"},
+            "run_execution.portfolio": {"build_equity_curve"},
         }
         forbidden_call_names = {
             "generate_fills_from_targets",

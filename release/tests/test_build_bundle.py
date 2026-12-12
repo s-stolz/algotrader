@@ -34,7 +34,8 @@ class BundleTests(unittest.TestCase):
                 )
                 self.assertIn("SHA256SUMS", archive.namelist())
                 examples = (
-                    Path(__file__).resolve().parents[2] / "backtester/src/strategies/examples"
+                    Path(__file__).resolve().parents[2]
+                    / "libs/strategy_engine/src/strategies/examples"
                 )
                 for example in examples.glob("*.py"):
                     if example.name != "__init__.py":

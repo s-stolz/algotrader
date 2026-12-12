@@ -11,14 +11,8 @@ from domain.enums import (
     PriceSource,
     TradeDirection,
 )
-from domain.types import (
-    BacktestRequest,
-    ExecutionArrayBundle,
-    ExecutionConfig,
-    FeatureMatrix,
-    SignalMatrix,
-    StrategyConfig,
-)
+from domain.types import ExecutionArrayBundle, FeatureMatrix, SignalMatrix, StrategyConfig
+from run_domain.types import BacktestRequest, ExecutionConfig
 from strategies.base import BarStrategyModel, StrategyDefinition
 from strategies.examples.sma_crossover import build_sma_crossover_strategy
 

@@ -1,0 +1,1 @@
+from strategy_engine.sizing import fixed_quantity_sizer as fixed_quantity_sizer

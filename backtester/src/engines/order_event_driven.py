@@ -1,14 +1,14 @@
 """Sequential completed-candle decisions and independent order/portfolio updates."""
 
 import pandas as pd
-from data.order_bars import close_timestamps, resolve_order_expiry, resolve_order_ticks
 from domain.enums import GapPolicy, IntrabarExitPolicy
 from domain.orders import IntrabarExecutionPolicy
-from domain.progress import CandleProgress, report_progress
-from domain.types import BacktestRequest, BacktestResult, PortfolioSnapshot
-from execution.trades import build_trades_from_fills
 from reporting.metrics import compute_metrics
+from run_domain.progress import CandleProgress, report_progress
+from run_domain.types import BacktestRequest, BacktestResult, PortfolioSnapshot
+from run_execution.trades import build_trades_from_fills
 from strategies.base import StrategyDefinition
+from strategy_engine.order_bars import close_timestamps, resolve_order_expiry, resolve_order_ticks
 
 from engines.order_events import EventOrderConfig, EventOrderState, execute_order_event
 

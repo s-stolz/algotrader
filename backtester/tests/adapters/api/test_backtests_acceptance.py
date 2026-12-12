@@ -164,7 +164,7 @@ class BacktestAcceptanceRouteTests(unittest.TestCase):
     @with_range_limit_fixture()
     def test_acceptance_snapshots_current_market_increment_for_each_run(self) -> None:
         from adapters.api.schemas import StoredBacktestRequestSchema
-        from domain.types import BacktestRequestSnapshot
+        from run_domain.types import BacktestRequestSnapshot
 
         definition = _definition()
         definition["strategy"] = {"strategy_id": "rsi_range_limit", "strategy_version": 3}

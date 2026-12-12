@@ -13,11 +13,12 @@ from domain.risk import (
     SizingPolicy,
 )
 from domain.schedule import DailyTradingSchedule
-from domain.types import BacktestRequest, ExecutionConfig, StrategyConfig
+from domain.types import StrategyConfig
 from engines.sized_targets_event_driven import run_sized_targets as run_events
 from engines.sized_targets_vectorized import run_sized_targets
-from execution.orders import execute_minute
-from execution.target_arrays import TargetExecutionArrays
+from run_domain.types import BacktestRequest, ExecutionConfig
+from run_execution.orders import execute_minute
+from run_execution.target_arrays import TargetExecutionArrays
 from strategies.examples.sma_crossover import build_sma_crossover_strategy
 from tests.engines.test_parity import _build_price_action_strategy
 

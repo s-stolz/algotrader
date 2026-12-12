@@ -5,9 +5,9 @@ from typing import Mapping
 import pandas as pd
 from data.order_inputs import prepare_order_inputs
 from domain.enums import BacktestEngine
-from domain.types import BacktestRequest, BacktestResult
 from engines.order_event_driven import run_order_event_driven
 from engines.order_vectorized import run_order_vectorized
+from run_domain.types import BacktestRequest, BacktestResult
 from strategies.base import StrategyDefinition
 
 

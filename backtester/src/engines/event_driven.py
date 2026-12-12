@@ -7,8 +7,6 @@ from typing import Any, Mapping, NoReturn
 
 import numpy as np
 import pandas as pd
-from data.feature_stream import EventDrivenFeatureStream
-from data.indicator_inputs import needs_source_inputs
 from data.normalization import normalize_bar_data
 from domain.enums import (
     AllowedDirections,
@@ -24,22 +22,19 @@ from domain.enums import (
     StrategySignal,
     TradeAccountingPolicy,
 )
-from domain.orders import CandleQuotes
-from domain.progress import CandleProgress, report_progress
 from domain.risk import CommissionPolicy
 from domain.schedule import DAY_MS, DailyTradingSchedule
-from domain.types import (
-    BacktestRequest,
-    BacktestResult,
-    BarView,
-    ExecutionArrayBundle,
-    Fill,
-    PortfolioSnapshot,
-)
-from execution.fills import FillGenerationResult
-from execution.trades import build_trades_from_fills
+from domain.types import BarView, ExecutionArrayBundle
 from reporting.metrics import compute_metrics
+from run_domain.pricing import CandleQuotes
+from run_domain.progress import CandleProgress, report_progress
+from run_domain.types import BacktestRequest, BacktestResult, Fill, PortfolioSnapshot
+from run_execution.fills import FillGenerationResult
+from run_execution.trades import build_trades_from_fills
 from strategies.base import StrategyDefinition
+from strategy_engine.evaluation import target_quantity_for_signal
+from strategy_engine.feature_stream import EventDrivenFeatureStream
+from strategy_engine.indicator_inputs import needs_source_inputs
 
 
 def run_event_driven_backtest(  # noqa: C901
@@ -87,7 +82,7 @@ def run_event_driven_backtest(  # noqa: C901
     ):
         raise ValueError("Feature-based protection requires Setup sizing")
     if request.execution.sizing is not None:
-        from data.order_bars import close_timestamps
+        from strategy_engine.order_bars import close_timestamps
 
         from engines.sized_targets_event_driven import run_sized_targets
 
@@ -128,17 +123,21 @@ def run_event_driven_backtest(  # noqa: C901
                     allowed_directions=request.execution.allowed_directions,
                 )
                 previous = current
-                target_quantity = _target_quantity_for_signal(
+                target_quantity = target_quantity_for_signal(
                     signal=int(signal),
                     target_quantity=model.target_quantity,
                     allowed_directions=request.execution.allowed_directions,
                 )
-                target_quantity = _apply_single_target_transforms(
-                    strategy=strategy,
-                    symbol=symbol,
-                    timestamp_ms=int(bar.timestamp_ms),
-                    target_quantity=target_quantity,
-                    allowed_directions=request.execution.allowed_directions,
+                target_quantity = (
+                    0.0
+                    if target_quantity is None
+                    else _apply_single_target_transforms(
+                        strategy=strategy,
+                        symbol=symbol,
+                        timestamp_ms=int(bar.timestamp_ms),
+                        target_quantity=target_quantity,
+                        allowed_directions=request.execution.allowed_directions,
+                    )
                 )
                 yield (
                     int(bar.timestamp_ms),
@@ -767,18 +766,18 @@ def _queue_target_delta_from_signal(
     signal: int,
     allowed_directions: AllowedDirections,
 ) -> None:
-    if signal == StrategySignal.HOLD:
-        return
     effective_position = state.actual_position + _pending_total(state.pending)
     if not StrategySignal.applies(signal, effective_position):
         return
 
-    next_raw_target = _target_quantity_for_signal(
+    next_raw_target = target_quantity_for_signal(
         signal=signal,
         target_quantity=float(bar_model.target_quantity),
         allowed_directions=allowed_directions,
     )
 
+    if next_raw_target is None:
+        return
     next_desired_target = _apply_single_target_transforms(
         strategy=strategy,
         symbol=symbol,
@@ -803,24 +802,6 @@ def _queue_target_delta_from_signal(
         state.pending.append(_PendingDelta(quantity=float(target_delta)))
     if _pending_total(state.pending) == 0.0:
         state.pending.clear()
-
-
-def _target_quantity_for_signal(
-    *,
-    signal: int,
-    target_quantity: float,
-    allowed_directions: AllowedDirections,
-) -> float:
-    signal = StrategySignal(signal).target_signal
-    if signal == StrategySignal.FLAT:
-        return 0.0
-    if signal > 0:
-        if allowed_directions == AllowedDirections.SHORT_ONLY:
-            return 0.0
-        return target_quantity
-    if allowed_directions == AllowedDirections.LONG_ONLY:
-        return 0.0
-    return -target_quantity
 
 
 def _apply_single_target_transforms(

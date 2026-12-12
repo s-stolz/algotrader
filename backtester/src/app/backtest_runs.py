@@ -7,7 +7,7 @@ from dataclasses import replace
 from typing import Protocol
 
 from adapters.db_accessor import DatabaseAccessorHistoricalDataAdapter, HistoricalBarDataAdapter
-from data.indicator_inputs import validate_session_timeframes
+from adapters.strategy_catalog import resolve_strategy_and_parameters
 from db_accessor_client import normalize_timeframe_code
 from domain.enums import (
     BacktestEngine,
@@ -18,7 +18,7 @@ from domain.enums import (
     SignalTiming,
     TradeAccountingPolicy,
 )
-from domain.types import (
+from run_domain.types import (
     BacktestFillRecord,
     BacktestRequest,
     BacktestRunCancellation,
@@ -30,8 +30,8 @@ from strategies.registry import (
     InvalidParameterCombinationError,
     InvalidStrategyParameterError,
     StrategyVersionUnavailableError,
-    resolve_strategy_and_parameters,
 )
+from strategy_engine.indicator_inputs import validate_session_timeframes
 
 from app.equity_replay import (
     ReplayUnavailableError,

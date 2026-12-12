@@ -15,13 +15,8 @@ from domain.enums import (
 )
 from domain.risk import InstrumentSpec, RoundTurnCommission, SizingPolicy
 from domain.schedule import DailyTradingSchedule
-from domain.types import (
-    BacktestRequest,
-    BacktestRequestSnapshot,
-    ExecutionArrayBundle,
-    ExecutionConfig,
-    StrategyConfig,
-)
+from domain.types import ExecutionArrayBundle, StrategyConfig
+from run_domain.types import BacktestRequest, BacktestRequestSnapshot, ExecutionConfig
 from strategies.base import BarStrategyModel, ProtectiveExitSpec, StrategyDefinition
 from strategies.conditions import ConditionRule
 from strategies.position_rules import PositionRules

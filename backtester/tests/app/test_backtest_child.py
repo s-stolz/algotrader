@@ -20,13 +20,9 @@ from app.backtest_child import (
     execute_backtest_child,
 )
 from domain.enums import BacktestEngine
-from domain.progress import STAGES, CandleProgress, observe_progress, report_progress
-from domain.types import (
-    BacktestRequest,
-    BacktestRequestSnapshot,
-    ExecutionConfig,
-    StrategyConfig,
-)
+from domain.types import StrategyConfig
+from run_domain.progress import STAGES, CandleProgress, observe_progress, report_progress
+from run_domain.types import BacktestRequest, BacktestRequestSnapshot, ExecutionConfig
 
 
 class _FakeHistoricalAdapter:

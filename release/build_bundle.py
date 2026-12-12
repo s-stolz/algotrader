@@ -57,7 +57,7 @@ def assemble(version: str, digests: Path, output: Path) -> Path:
     }
     for path in sorted((ROOT / "release/docs").glob("*.md")):
         files["docs/" + path.name] = path.read_bytes()
-    for path in sorted((ROOT / "backtester/src/strategies/examples").glob("*.py")):
+    for path in sorted((ROOT / "libs/strategy_engine/src/strategies/examples").glob("*.py")):
         if path.name != "__init__.py":
             files["examples/" + path.name] = path.read_bytes()
     files["SHA256SUMS"] = "".join(

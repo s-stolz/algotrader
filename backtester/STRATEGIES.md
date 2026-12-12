@@ -1,6 +1,6 @@
 # Registering a backtest strategy
 
-In a source checkout, put public strategy builders under `src/strategies/examples/` and local-only
+In a source checkout, put public strategy builders under `../libs/strategy_engine/src/strategies/examples/` and local-only
 builders under `src/strategies/custom/`, one builder per Python file. Decorate it
 with `register_strategy(strategy_id, strategy_version)` from
 `strategies.registry`. The identifier stays stable;
@@ -69,9 +69,9 @@ A daily schedule applies at the fill's UTC open. A position keeps its entry
 day's exit deadline across gaps. The daily entry limit counts actual
 exposure-increasing fills and always permits reductions and exits.
 
-Use [SMA crossover](src/strategies/examples/sma_crossover.py) for basic position
-rules, [MACD/EMA](src/strategies/examples/macd_ema.py) for independent long and
-short rules, and [opening range breakout](src/strategies/examples/opening_range_breakout.py)
+Use [SMA crossover](../libs/strategy_engine/src/strategies/examples/sma_crossover.py) for basic position
+rules, [MACD/EMA](../libs/strategy_engine/src/strategies/examples/macd_ema.py) for independent long and
+short rules, and [opening range breakout](../libs/strategy_engine/src/strategies/examples/opening_range_breakout.py)
 for persistent stop-market orders. The [order guide](ORDERS.md) explains how M1 fills relate
 to strategy candle closes.
 
@@ -93,6 +93,6 @@ Quantities are instrument units rather than lots. `contract_multiplier` supplies
 the value per quantity unit; do not apply leverage to a strategy's requested size.
 The engine rounds quantities and enforces margin for strategy-provided sizing too.
 
-[RSI momentum](src/strategies/examples/rsi_momentum.py) captures ATR at signal
+[RSI momentum](../libs/strategy_engine/src/strategies/examples/rsi_momentum.py) captures ATR at signal
 time and resolves protective distances against the actual fill. For example, a
 long filled at 102 with a three-point stop distance has a stop at 99.

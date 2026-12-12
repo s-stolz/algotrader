@@ -11,8 +11,8 @@ from typing import Any, Mapping, Protocol, Sequence
 
 from db_accessor_client import DatabaseAccessorClientError
 from domain.enums import BacktestRunStatus, ExitReason, OrderSide, TradeDirection
-from domain.metrics import validate_profit_factor
-from domain.types import (
+from run_domain.metrics import validate_profit_factor
+from run_domain.types import (
     BACKTEST_RESULT_SCHEMA_VERSION,
     BacktestFillRecord,
     BacktestRequestSnapshot,

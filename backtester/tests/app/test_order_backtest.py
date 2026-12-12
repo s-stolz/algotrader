@@ -11,15 +11,15 @@ from app.backtest_runs import BacktestRunService
 from app.equity_replay import descriptor
 from domain.enums import BacktestEngine, BacktestRunStatus, GapPolicy
 from domain.orders import IntrabarExecutionPolicy
-from domain.progress import observe_progress
 from domain.risk import RoundTurnCommission
-from domain.types import (
+from domain.types import StrategyConfig
+from run_domain.progress import observe_progress
+from run_domain.types import (
     BacktestFillRecord,
     BacktestRequest,
     BacktestRequestSnapshot,
     BacktestRunRecord,
     ExecutionConfig,
-    StrategyConfig,
 )
 from tests.app.test_equity_replay import _Repository
 from tests.strategies.oco_limit_fixture import build_oco_limits
@@ -111,10 +111,14 @@ class OrderBacktestTests(unittest.TestCase):
 
     def test_event_runtime_does_not_call_array_execution(self):
         with (
-            patch("execution.order_scan.scan_orders", side_effect=AssertionError("vector scan")),
-            patch("execution.orders.execute_minute", side_effect=AssertionError("vector matcher")),
             patch(
-                "execution.portfolio.build_equity_curve",
+                "run_execution.order_scan.scan_orders", side_effect=AssertionError("vector scan")
+            ),
+            patch(
+                "run_execution.orders.execute_minute", side_effect=AssertionError("vector matcher")
+            ),
+            patch(
+                "run_execution.portfolio.build_equity_curve",
                 side_effect=AssertionError("array accounting"),
             ),
         ):

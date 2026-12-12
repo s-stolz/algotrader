@@ -122,7 +122,7 @@ def smoke(manifest: Path, platform: str) -> None:
             **release.environment(),
             "STRATEGY_DATA_MOUNT": str(folder),
             "STRATEGY_PRIVATE_DISPLAY": str(folder / "strategies"),
-            "STRATEGY_EXAMPLES_DISPLAY": str(ROOT / "backtester/src/strategies/examples"),
+            "STRATEGY_EXAMPLES_DISPLAY": str(ROOT / "libs/strategy_engine/src/strategies/examples"),
         }
         try:
             with retain_failure_diagnostics(project):

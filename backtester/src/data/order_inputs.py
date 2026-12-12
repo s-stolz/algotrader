@@ -4,13 +4,14 @@ from typing import Mapping
 
 import pandas as pd
 from domain.enums import DataGranularity
-from domain.types import BacktestRequest
+from run_domain.types import BacktestRequest
 from strategies.base import StrategyDefinition
+from strategy_engine.indicators import build_feature_frame
+from strategy_engine.order_bars import close_timestamps
+from strategy_engine.warmup import trim_bars_for_execution
 
-from data.indicators import build_feature_frame
 from data.normalization import normalize_bar_data
-from data.order_bars import close_timestamps, minute_bars
-from data.warmup import trim_bars_for_execution
+from data.order_bars import minute_bars
 
 
 def prepare_order_inputs(  # noqa: C901
