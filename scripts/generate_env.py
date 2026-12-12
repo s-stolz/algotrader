@@ -431,7 +431,11 @@ def build_env(
         "CTRADER_HOST_TYPE": secrets.get("CTRADER_HOST_TYPE", ""),
     }
 
-    for key in ("CTRADER_ACCESS_TOKEN_ISSUED_AT", "CTRADER_ACCESS_TOKEN_EXPIRES_AT"):
+    for key in (
+        "CTRADER_ACCESS_TOKEN_ISSUED_AT",
+        "CTRADER_ACCESS_TOKEN_EXPIRES_AT",
+        "CTRADER_ADDITIONAL_ACCOUNTS",
+    ):
         if secrets.get(key):
             broker_secrets_env[key] = secrets[key]
 

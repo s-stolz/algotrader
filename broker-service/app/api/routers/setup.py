@@ -5,35 +5,64 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from app.api.dependencies import get_account_service, get_container, get_market_data_service
-from app.api.service_protocols import AccountServicePort, MarketDataServicePort
+from app.api.dependencies import get_container, get_market_data_service
+from app.api.service_protocols import MarketDataServicePort
 from app.domain.value_objects import AccountId
 from app.infrastructure.config import ServiceContainer
 
 router = APIRouter(tags=["setup"])
 
 
+@router.get("/connections")
+async def list_connections(
+    container: ServiceContainer = Depends(get_container),
+) -> list[dict[str, Any]]:
+    authorized = {
+        str(account.account_id): account
+        for account in await container.account_service.list_accounts()
+    }
+    connections = []
+    for key, entry in container.accounts.items():
+        account = authorized.get(key)
+        connections.append(
+            {
+                "provider": "ctrader",
+                "account_id": key,
+                "environment": entry.environment,
+                "broker_name": account.broker_name if account else None,
+                "mode": account.mode if account else None,
+                "permission_scope": account.permission_scope if account else None,
+                "access_rights": account.access_rights if account else None,
+                "can_trade": account.can_trade if account else False,
+                "ready": account is not None,
+            }
+        )
+    return connections
+
+
 @router.get("/connection")
 async def get_connection(
-    service: AccountServicePort = Depends(get_account_service),
+    account_id: str | None = None,
     container: ServiceContainer = Depends(get_container),
 ) -> dict[str, str]:
     configured_id = os.getenv("ACCOUNT_ID", "")
     if not configured_id.isdecimal() or int(configured_id) <= 0:
         raise HTTPException(503, "No broker account is configured")
-    environment = container.credentials.host_type
-    try:
-        accounts = await service.list_accounts()
-    except Exception:
-        raise HTTPException(503, "Configured broker account could not be verified") from None
-    account = next((entry for entry in accounts if str(entry.account_id) == configured_id), None)
+    selected = account_id if account_id is not None else configured_id
+    entry = container.accounts.get(selected)
+    if entry is None:
+        if selected != configured_id:
+            raise HTTPException(409, "Broker account is not enrolled.")
+        raise HTTPException(503, "Configured broker account is not authorized")
+    environment = entry.environment
+    account = await entry.read()
     if account is None or account.is_live != (environment == "live"):
         raise HTTPException(503, "Configured broker account is not authorized")
     if not account.broker_name or not account.broker_name.strip():
         raise HTTPException(503, "Broker did not provide an account label")
     return {
         "provider": "ctrader",
-        "account_id": configured_id,
+        "account_id": selected,
         "environment": environment,
         "broker_name": account.broker_name.strip(),
     }

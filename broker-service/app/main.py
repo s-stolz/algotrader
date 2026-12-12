@@ -27,9 +27,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        await container.startup()
-        yield
-        await container.shutdown()
+        try:
+            await container.startup()
+            yield
+        finally:
+            await container.shutdown()
 
     app = FastAPI(title=settings.app_name, lifespan=lifespan)
     app.state.container = container

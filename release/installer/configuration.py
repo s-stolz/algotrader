@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import getpass
+import json
 import secrets
 import sys
+from pathlib import Path
 from typing import Any
 
 from scripts import generate_env
@@ -101,9 +103,11 @@ def render_configuration(locations: Locations, record: dict[str, Any]) -> None:
         or values.get("CTRADER_HOST_TYPE") != record["environment"]
     ):
         raise InstallationError(
-            "Account and environment cannot change; use a separate installation."
+            "Account and environment cannot change; use add-account to enroll another account."
         )
     environments = generate_env.build_env(topology, values)
+    if record.get("pending_accounts"):
+        environments[-1]["BROKER_PENDING_RECONNECTS"] = ",".join(record["pending_accounts"])
     missing = generate_env.validate(*environments[1:])
     if missing:
         raise InstallationError("Missing setup values: " + ", ".join(sorted(set(missing))))
@@ -115,20 +119,12 @@ def render_configuration(locations: Locations, record: dict[str, Any]) -> None:
         protected_write(locations.config / name, generate_env.format_env(environment))
 
 
-def authorize(
-    locations: Locations, docker: Docker, release: Release, record: dict[str, Any] | None = None
-) -> None:
-    source = locations.config / ".env.secrets.local"
-    existing = generate_env.read_env(source)
-    draft = generate_env.read_env(locations.config / "onboarding.env")
-    defaults = {**draft, **existing}
-    if record is not None and (
-        existing.get("ACCOUNT_ID") != record["account_id"]
-        or existing.get("CTRADER_HOST_TYPE") != record["environment"]
-    ):
-        raise InstallationError(
-            "Account and environment cannot change; use a separate installation."
-        )
+def additional_accounts(locations: Locations) -> dict[str, dict[str, str]]:
+    existing = generate_env.read_env(locations.config / ".env.secrets.local")
+    return json.loads(existing.get("CTRADER_ADDITIONAL_ACCOUNTS", "{}"))
+
+
+def application_credentials(defaults: dict[str, str]) -> tuple[str, str]:
     print("Use the client ID and secret from your approved cTrader Open API application.")
     print(f"Application registration guide\n  {REGISTRATION_URL}")
     print(f"Save this exact redirect URI in the application settings\n  {CALLBACK}\n")
@@ -142,11 +138,43 @@ def authorize(
     client_secret = ask(secret_label, saved_secret, hidden=True)
     if not client_id or not client_secret:
         raise InstallationError("Application credentials are required; rerun setup after approval.")
+    return client_id, client_secret
+
+
+def authorize(
+    locations: Locations,
+    docker: Docker,
+    release: Release,
+    record: dict[str, Any] | None = None,
+    *,
+    adding: bool = False,
+    reconnect_id: str | None = None,
+) -> str:
+    source = locations.config / ".env.secrets.local"
+    existing = generate_env.read_env(source)
+    draft = generate_env.read_env(locations.config / "onboarding.env")
+    defaults = {**draft, **existing}
+    if record is not None and (
+        existing.get("ACCOUNT_ID") != record["account_id"]
+        or existing.get("CTRADER_HOST_TYPE") != record["environment"]
+    ):
+        raise InstallationError(
+            "Account and environment cannot change; use add-account to enroll another account."
+        )
+    additional = additional_accounts(locations)
+    if record is not None and not adding:
+        reconnect_id = reconnect_id or record["account_id"]
+    if additional or adding:
+        client_id, client_secret = existing["CTRADER_CLIENT_ID"], existing["CTRADER_SECRET"]
+    else:
+        client_id, client_secret = application_credentials(defaults)
     environment = defaults.get("CTRADER_HOST_TYPE", "demo")
-    if record is None:
+    if record is None or adding:
         environment = choose(
             "Broker environment", {"demo": "Demo account", "live": "Live account"}, environment
         )
+    elif reconnect_id and reconnect_id in additional:
+        environment = additional[reconnect_id]["CTRADER_HOST_TYPE"]
     scope = choose(
         "Broker access",
         {
@@ -160,12 +188,32 @@ def authorize(
         "CTRADER_SECRET": client_secret,
         "CTRADER_HOST_TYPE": environment,
     }
-    if record is not None:
+    if reconnect_id:
         shared = generate_env.read_env(locations.config / ".env.shared")
         inputs["BROKER_REDIS_URL"] = shared["BROKER_REDIS_URL"]
         inputs["BROKER_TOKEN_REDIS_KEY"] = shared["BROKER_TOKEN_REDIS_KEY"]
+        if reconnect_id in additional:
+            inputs["BROKER_TOKEN_REDIS_KEY"] += f":{environment}:{reconnect_id}"
     protected_write(locations.config / "onboarding.env", generate_env.format_env(inputs))
     output = locations.config / "broker.env"
+    run_authorization(locations, docker, release, record, scope, reconnect_id)
+    credentials = generate_env.read_env(output)
+    selected = save_grant(
+        source, existing, additional, credentials, environment, reconnect_id, adding
+    )
+    output.unlink(missing_ok=True)
+    (locations.config / "onboarding.env").unlink(missing_ok=True)
+    return selected
+
+
+def run_authorization(
+    locations: Locations,
+    docker: Docker,
+    release: Release,
+    record: dict[str, Any] | None,
+    scope: str,
+    reconnect_id: str | None,
+) -> None:
     command = ["run", "--rm", "--interactive"]
     if sys.stdin.isatty():
         command.append("--tty")
@@ -192,17 +240,40 @@ def authorize(
         "--output",
         "/config/broker.env",
     ]
-    if record is not None:
-        command += ["--expected-account-id", record["account_id"], "--replace-token-state"]
+    if reconnect_id:
+        command += ["--expected-account-id", reconnect_id, "--replace-token-state"]
     docker.run(command)
-    credentials = generate_env.read_env(output)
-    if record is not None and credentials.get("ACCOUNT_ID") != record["account_id"]:
-        raise InstallationError("Reconnect must keep the installed account.")
-    merged = {**existing, **credentials}
+
+
+def save_grant(
+    source: Path,
+    existing: dict[str, str],
+    additional: dict[str, dict[str, str]],
+    credentials: dict[str, str],
+    environment: str,
+    reconnect_id: str | None,
+    adding: bool,
+) -> str:
+    selected = credentials["ACCOUNT_ID"]
+    if credentials["CTRADER_HOST_TYPE"] != environment or (
+        reconnect_id and selected != reconnect_id
+    ):
+        raise InstallationError("Broker authorization returned a different account or environment.")
+    merged = existing.copy()
+    if adding or selected in additional:
+        if adding and (selected in additional or selected == existing["ACCOUNT_ID"]):
+            raise InstallationError("Account already enrolled. Use reconnect to change access.")
+        additional[selected] = {
+            key: value
+            for key, value in credentials.items()
+            if key not in ("CTRADER_CLIENT_ID", "CTRADER_SECRET")
+        }
+        merged["CTRADER_ADDITIONAL_ACCOUNTS"] = json.dumps(additional, separators=(",", ":"))
+    else:
+        merged.update(credentials)
     merged.setdefault("TIMESCALEDB_PASSWORD", secrets.token_hex(32))
     protected_write(source, generate_env.format_env(merged))
-    output.unlink(missing_ok=True)
-    (locations.config / "onboarding.env").unlink(missing_ok=True)
+    return selected
 
 
 def choose_port(docker: Docker, release: Release, default: int = 8000) -> int:

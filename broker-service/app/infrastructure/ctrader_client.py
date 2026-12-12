@@ -64,6 +64,7 @@ from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOAUnsubscribeSpotsReq,
 )
 from ctrader_open_api.messages.OpenApiModelMessages_pb2 import (
+    ProtoOAClientPermissionScope,
     ProtoOAOrderType,
     ProtoOATimeInForce,
     ProtoOATradeSide,
@@ -113,6 +114,7 @@ class CtraderClient(BrokerPort, MarketDataPort):
         access_token_provider: Callable[[], str] | None = None,
     ) -> None:
         self._credentials = credentials
+        self._account_tokens: dict[int, Callable[[], str]] = {}
         self._request_timeout = max(1.0, float(request_timeout))
         self._access_token_provider = access_token_provider or (
             lambda: self._credentials.access_token
@@ -166,13 +168,26 @@ class CtraderClient(BrokerPort, MarketDataPort):
 
     # ------------------------------------------------------------- lifecycle
 
-    async def connect(self) -> None:
+    def bind_account(self, account_id: int, token: Callable[[], str]) -> None:
+        if str(account_id) == self._credentials.account_id:
+            self._access_token_provider = token
+        self._account_tokens[account_id] = token
+
+    def _token(self, account_id: int) -> str:
+        if self._account_tokens:
+            return self._account_tokens[account_id]()
+        return self._access_token_provider()
+
+    async def connect(self, *peers: "CtraderClient") -> None:
         if self._reactor_thread:
             return
-        self._loop = asyncio.get_running_loop()
-        self._reactor_thread = threading.Thread(target=self._start_reactor, daemon=True)
+        for host in (self, *peers):
+            host._loop = asyncio.get_running_loop()
+        self._reactor_thread = threading.Thread(
+            target=self._start_reactor, args=(peers,), daemon=True
+        )
         self._reactor_thread.start()
-        await self._app_authenticated.wait()
+        await asyncio.gather(*(host._app_authenticated.wait() for host in (self, *peers)))
 
     async def disconnect(self) -> None:
         self._shutting_down = True
@@ -182,12 +197,12 @@ class CtraderClient(BrokerPort, MarketDataPort):
         if self._subscription_restore_task is not None:
             self._subscription_restore_task.cancel()
             await asyncio.gather(self._subscription_restore_task, return_exceptions=True)
-        for account_id in list(self._authorized_accounts):
+        for account_id in list(self._authorized_accounts) if self.is_connected else ():
             try:
                 await self._send_request(ProtoOAAccountLogoutReq(ctidTraderAccountId=account_id))
             except Exception:
                 logger.exception("Failed to logout account %s", account_id)
-        if reactor.running:  # type: ignore[attr-defined]
+        if self._reactor_thread and reactor.running:  # type: ignore[attr-defined]
             reactor.callFromThread(reactor.stop)  # type: ignore[attr-defined]
         if self._reactor_thread:
             self._reactor_thread.join(timeout=2)
@@ -204,22 +219,35 @@ class CtraderClient(BrokerPort, MarketDataPort):
 
     # ------------------------------------------------------------- BrokerPort
 
-    async def list_accounts(self) -> list[Account]:
+    async def list_accounts(self, selected: int | None = None) -> list[Account]:
+        token = self._token(selected) if selected is not None else self._access_token_provider()
         res = cast(
             ProtoOAGetAccountListByAccessTokenRes,
-            await self._send_request(
-                ProtoOAGetAccountListByAccessTokenReq(accessToken=self._access_token_provider())
-            ),
+            await self._send_request(ProtoOAGetAccountListByAccessTokenReq(accessToken=token)),
         )
         accounts: list[Account] = []
         is_live_host = self._credentials.host_type == "live"
         for entry in res.ctidTraderAccount:
-            # Skip accounts that don't match the current host type
+            if selected is not None and selected != entry.ctidTraderAccountId:
+                continue
             if entry.isLive != is_live_host:
                 continue
 
-            trader = await self._get_trader(entry.ctidTraderAccountId)
-            accounts.append(map_trader(trader, is_live=entry.isLive))
+            try:
+                trader = await self._get_trader(entry.ctidTraderAccountId)
+                if trader.ctidTraderAccountId != entry.ctidTraderAccountId:
+                    raise RuntimeError("Broker returned a different trader")
+                accounts.append(
+                    map_trader(
+                        trader,
+                        is_live=entry.isLive,
+                        permission_scope=ProtoOAClientPermissionScope.Name(res.permissionScope),
+                    )
+                )
+            except Exception:
+                if selected is not None:
+                    raise
+                logger.warning("Skipped unavailable account %s", entry.ctidTraderAccountId)
         return accounts
 
     async def get_open_orders(self, account_id: AccountId) -> list[Order]:
@@ -608,9 +636,10 @@ class CtraderClient(BrokerPort, MarketDataPort):
 
     # --------------------------------------------------------------- internals
 
-    def _start_reactor(self) -> None:
+    def _start_reactor(self, peers: tuple["CtraderClient", ...]) -> None:
         try:
-            self._client.startService()
+            for host in (self, *peers):
+                host._client.startService()
             reactor.run(installSignalHandlers=0)  # type: ignore[attr-defined]
         except Exception:
             logger.exception(
@@ -645,7 +674,7 @@ class CtraderClient(BrokerPort, MarketDataPort):
                     raise RuntimeError("cTrader application authorization failed")
                 return
             except Exception:
-                logger.exception("Failed cTrader application authentication; retry=%s", delay)
+                logger.error("Failed cTrader application authentication; retry=%s", delay)
                 await asyncio.sleep(delay)
                 delay = min(30, delay * 2)
 
@@ -915,8 +944,8 @@ class CtraderClient(BrokerPort, MarketDataPort):
         return response
 
     async def _send_request(self, message: Message, timeout: float | None = None) -> Message:
-        await self._app_authenticated.wait()
         effective_timeout = timeout if timeout and timeout > 0 else self._request_timeout
+        await asyncio.wait_for(self._app_authenticated.wait(), timeout=effective_timeout)
         timeout_seconds = int(effective_timeout)
         if timeout_seconds <= 0:
             timeout_seconds = 1
@@ -963,13 +992,11 @@ class CtraderClient(BrokerPort, MarketDataPort):
 
         req = ProtoOAAccountAuthReq(
             ctidTraderAccountId=account_id,
-            accessToken=self._access_token_provider(),
+            accessToken=self._token(account_id),
         )
         res = await self._send_account_session_request(account_id, req)
         if isinstance(res, ProtoOAErrorRes):
-            raise RuntimeError(
-                f"cTrader account authorization failed (code {res.errorCode}): {res.description}"
-            )
+            raise RuntimeError(f"cTrader account authorization failed (code {res.errorCode})")
         if not isinstance(res, ProtoOAAccountAuthRes) or res.ctidTraderAccountId != account_id:
             raise RuntimeError("Unexpected cTrader account authorization response")
         self._authorized_accounts.add(account_id)
