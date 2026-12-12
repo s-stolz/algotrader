@@ -38,6 +38,7 @@ def evaluate_completed_bars(
     allowed_directions: AllowedDirections = AllowedDirections.LONG_AND_SHORT,
     *,
     feature_bars: Mapping[str, pd.DataFrame] | None = None,
+    history_complete: bool = True,
 ) -> Iterator[TargetDecision | OrderDecision]:
     """Emit candidates in close order. The caller checks signal eligibility against exposure."""
     if bars.empty:
@@ -61,10 +62,18 @@ def evaluate_completed_bars(
         if snapshot is None:
             continue
         current = snapshot.features
+        if not history_complete:
+            current["indicators_available"] = 0.0
         if strategy.order_model is not None:
             commands = tuple(strategy.order_model.evaluate_close(boundary, previous, current))
             if any(command.effective_at_ms != boundary for command in commands):
                 raise ValueError("Order commands must originate at the current strategy close")
+            if not current.get("indicators_available", 1.0):
+                commands = tuple(
+                    command
+                    for command in commands
+                    if command.order is None or command.order.reduce_only
+                )
             yield OrderDecision(boundary, commands)
         else:
             yield _evaluate_target(strategy, allowed_directions, boundary, snapshot, previous)

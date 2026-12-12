@@ -6,6 +6,8 @@ from uuid import uuid4
 
 import httpx
 from main import create_app
+from strategies.examples.sma_crossover import build_sma_crossover_strategy
+from strategies.registry import register_strategy
 from workspace import Supervisor
 
 MINUTE = 60_000
@@ -16,6 +18,19 @@ CONFIRMATION = {"execution_id": "c01e6589-8411-41c5-b487-011b5e3fc68a"}
 def candle(index):
     price = PRICES[index // 5]
     return dict(t=str(index * MINUTE), o=price, h=price, l=price, c=price, v=1)
+
+
+@register_strategy("daily_capture_test", provides=())
+def daily_capture():
+    from dataclasses import replace
+
+    model = build_sma_crossover_strategy()
+    fast, slow = model.indicator_requirements
+    return replace(
+        model,
+        strategy_id="daily_capture_test",
+        indicator_requirements=(replace(fast, capture_at_utc_minute=481), slow),
+    )
 
 
 class ExecutionTests(unittest.IsolatedAsyncioTestCase):
@@ -140,6 +155,24 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         else:
             self.fail(str(request.url))
         return httpx.Response(200, json=result)
+
+    async def test_review_and_start_require_aligned_daily_capture(self):
+        self.config.update(strategy_id="daily_capture_test", strategy_version=1, parameters={})
+        execution = dict(
+            allowed_directions="long_only",
+            sizing=dict(mode="units", value="1", leverage="1"),
+            stop_loss=dict(mode="none"),
+            take_profit=dict(mode="none"),
+        )
+        for timeframe, preview, start in (("M5", 422, 409), ("M1", 200, 200)):
+            self.config["timeframe"] = timeframe
+            draft = dict(self.config, name="Daily", instrument_id="7", execution=execution)
+            del draft["symbol"]
+            review = await self.client.post("/bots/demo/42/preview", json=draft)
+            self.assertEqual(review.status_code, preview, review.text)
+            result = await self.client.post(self.path + "/start", json=CONFIRMATION)
+            self.assertEqual(result.status_code, start, result.text)
+            self.assertEqual(len(self.history), int(timeframe == "M1"))
 
     async def test_start_bridges_the_open_during_persistence_once(self):
         initial = self.redis.hgetall.return_value

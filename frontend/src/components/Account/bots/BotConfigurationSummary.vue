@@ -23,7 +23,11 @@ const rows = computed(() => {
     ['Trading Account', identity(props.account) + ' · ' + props.account.mode],
     ['Instrument', c.symbol],
     ['Timeframe', c.timeframe],
-    ...(c.additional_inputs?.length
+    ...Object.entries(c.inputs ?? {}).map(([asset, input]) => [
+      'Broker Market ' + input.market_id,
+      asset + ' · ' + input.timeframe,
+    ]),
+    ...(c.additional_inputs?.length && !Object.keys(c.inputs ?? {}).length
       ? [['Additional inputs', c.additional_inputs.join(', ')]]
       : []),
     ['Strategy', c.display_name + ' · v' + c.strategy_version],

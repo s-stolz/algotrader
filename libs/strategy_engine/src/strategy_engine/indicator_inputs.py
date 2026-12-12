@@ -23,12 +23,20 @@ def needs_source_inputs(strategy: StrategyDefinition) -> bool:
     )
 
 
+def _validate_capture_timeframe(requirement: IndicatorFeatureRequirement, timeframe: str) -> None:
+    if requirement.capture_at_utc_minute is not None:
+        minutes = timeframe_to_minutes(timeframe)
+        if 1440 % minutes or requirement.capture_at_utc_minute % minutes:
+            raise ValueError("Daily feature capture must align with the timeframe")
+
+
 def validate_session_timeframes(
     strategy: StrategyDefinition, timeframe: str, start_ms: int
 ) -> None:
     registry = get_registry()
     interval = timeframe_to_minutes(timeframe) * 60_000
     for requirement in strategy.indicator_requirements:
+        _validate_capture_timeframe(requirement, timeframe)
         spec = registry.get(requirement.indicator_id).spec
         history = spec.resolve_input_history(dict(requirement.parameters))
         if history.anchor != "rolling":
@@ -46,10 +54,7 @@ def prepare_indicator_inputs(
 ) -> list[IndicatorInput]:
     spec = get_registry().get(requirement.indicator_id).spec
     history = spec.resolve_input_history(dict(requirement.parameters))
-    if requirement.capture_at_utc_minute is not None:
-        minutes = timeframe_to_minutes(timeframe)
-        if 1440 % minutes or requirement.capture_at_utc_minute % minutes:
-            raise ValueError("Daily feature capture must align with the timeframe")
+    _validate_capture_timeframe(requirement, timeframe)
     if history.anchor != "rolling" and not spec.supports_update:
         raise ValueError("Anchored backtest indicators require incremental updates")
     assets = spec.required_assets or [symbol]

@@ -66,11 +66,8 @@ function restriction(bot: Bot) {
     )
   )
     return 'Saved strategy revision unavailable.';
-  if (
-    bot.configuration.strategy_id !== 'sma_crossover' ||
-    ['W1', 'MN1'].includes(bot.configuration.timeframe)
-  )
-    return 'Recording supports SMA crossover on intraday and daily bars.';
+  if (['W1', 'MN1'].includes(bot.configuration.timeframe))
+    return 'Recording supports strategies on intraday and daily bars.';
   if (
     bots.value.some(
       (other) => other.instrument_id === bot.instrument_id && running(other),
@@ -300,7 +297,8 @@ async function rename() {
                 :label="
                   restriction(bot)
                     ? 'Start blocked'
-                    : bot.reason === 'Recording targets'
+                    : bot.reason === 'Recording targets' ||
+                        bot.reason === 'Recording orders'
                       ? 'Recording'
                       : 'Waiting'
                 "

@@ -36,13 +36,20 @@ export interface BotExecution {
   ended_ms: number | null;
   end_reason: string | null;
 }
+interface Source {
+  market_id: number;
+  instrument_id: string;
+  timeframe: string;
+}
 export interface Bot {
+  required_inputs?: string[];
   history?: BotExecution[];
   reason?: string;
   id: number;
   name: string;
   instrument_id: string;
   configuration: {
+    inputs?: Record<string, Source>;
     symbol: string;
     timeframe: string;
     additional_inputs?: string[];
@@ -120,6 +127,12 @@ export function draftFrom(
     : defaultRisk();
   return {
     account,
+    inputs: Object.fromEntries(
+      Object.entries(saved?.inputs ?? {}).map(([name, value]) => [
+        name,
+        { ...value },
+      ]),
+    ),
     instrument_id:
       original?.instrument_id ??
       (compatible ? String(market.broker_symbol_id) : ''),
@@ -145,6 +158,7 @@ export function submission(d: Draft) {
   );
   return {
     name: d.name.trim(),
+    inputs: d.inputs,
     instrument_id: d.instrument_id,
     timeframe: d.timeframe,
     strategy_id: strategy?.strategy_id,

@@ -6,11 +6,14 @@ from dataclasses import dataclass, field
 from functools import partial
 from uuid import UUID
 
-from candle_feed import CandleFeed, broker_market
+from bot_configuration import required_inputs
+from candle_feed import CandleFeed, broker_market, validate_inputs
 from domain.types import StrategyConfig
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict
 from strategies.registry import StrategyVersionUnavailableError, build_strategy, current_strategy
+from strategy_engine.evaluation import OrderDecision
+from strategy_engine.indicator_inputs import validate_session_timeframes
 from workspace import Decision, Runtime, Supervisor
 
 logger = logging.getLogger(__name__)
@@ -22,14 +25,15 @@ class Confirmation(BaseModel):
 
 
 def revision(config):
-    if config["strategy_id"] != "sma_crossover" or config["timeframe"] in ("W1", "MN1"):
-        raise HTTPException(409, "Recording supports SMA crossover on intraday and daily bars.")
+    if config["timeframe"] in ("W1", "MN1"):
+        raise HTTPException(409, "Recording supports strategies on intraday and daily bars.")
     try:
         entry = current_strategy(config["strategy_id"])
         strategy, _ = build_strategy(
             StrategyConfig(entry.strategy_id, config["parameters"], config["strategy_version"]),
             entry,
         )
+        validate_session_timeframes(strategy, config["timeframe"], 0)
         return strategy
     except (ValueError, StrategyVersionUnavailableError) as exc:
         raise HTTPException(409, "Saved strategy revision unavailable.") from exc
@@ -51,7 +55,12 @@ def restriction(view, instrument):
 class RecordingAdapter:
     targets: list[dict] = field(default_factory=list)
 
+    commands: list = field(default_factory=list)
+
     def dispatch(self, boundary, target):
+        if isinstance(target, OrderDecision):
+            self.commands.extend(target.commands)
+            return
         self.targets.append(dict(boundary_ms=boundary, target=target))
 
 
@@ -84,11 +93,23 @@ class Execution:
         consumed = self.run["started_ms"]
         while not self.stopped:
             try:
-                async for boundary, target in self.feed.follow():
+                async for decision in self.feed.follow():
+                    boundary = decision.boundary_ms
+                    target = (
+                        decision
+                        if isinstance(decision, OrderDecision)
+                        else decision.target_quantity
+                    )
                     if boundary <= consumed:
                         continue
                     consumed = boundary
-                    self.status("Recording targets")
+                    self.status(
+                        "Recording orders"
+                        if isinstance(decision, OrderDecision)
+                        else "Recording targets"
+                    )
+                    if self.feed.waiting:
+                        self.status(f"Waiting for completed candles from {self.feed.waiting}")
                     if self.stopped or target is None:
                         continue
                     await self.runtime.inbox.put(Decision(partial(self.dispatch, boundary, target)))
@@ -113,6 +134,7 @@ class Executions:
             execution = self.active.get(history[0]["execution_id"])
             if execution:
                 bot["targets"] = execution.adapter.targets
+                bot["commands"] = execution.adapter.commands
                 bot["reason"] = (
                     restriction(execution.runtime.current_view(), bot["instrument_id"])
                     or execution.reason
@@ -141,6 +163,10 @@ class Executions:
         instruments = await directory.instruments(account_id)
         if {"id": bot["instrument_id"], "symbol": config["symbol"]} not in instruments:
             raise HTTPException(409, "Broker instrument unavailable")
+        inputs = config.get("inputs", {})
+        await validate_inputs(
+            directory, view, instruments, inputs, required_inputs(strategy, config["symbol"])
+        )
         market = await broker_market(directory, view, bot["instrument_id"], config["symbol"])
         runtime = self.supervisor.runtimes[f"{environment}:{account_id}"]
         feed = CandleFeed(directory, self.supervisor.broker, view, bot, market, strategy)

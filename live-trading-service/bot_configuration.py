@@ -9,6 +9,7 @@ from domain.types import StrategyConfig
 from indicator_engine import get_registry
 from pydantic import BaseModel, ConfigDict, Field
 from strategies.registry import build_strategy, current_strategy
+from strategy_engine.indicator_inputs import validate_session_timeframes
 
 DecimalText = Annotated[str, Field(pattern=r"^[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$", max_length=64)]
 
@@ -63,7 +64,25 @@ class BotName(Input):
     name: str = Field(min_length=1, max_length=128, pattern=r"\S")
 
 
+class MarketInput(Input):
+    market_id: int = Field(gt=0)
+    instrument_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    timeframe: Literal["M1", "M2", "M3", "M4", "M5", "M10", "M15", "M30", "H1", "H4", "H12", "D1"]
+
+
+def required_inputs(strategy, symbol):
+    return sorted(
+        {
+            asset
+            for item in strategy.indicator_requirements
+            for asset in get_registry().get(item.indicator_id).spec.required_assets or ()
+            if asset != symbol
+        }
+    )
+
+
 class Draft(BotName):
+    inputs: dict[str, MarketInput] = Field(default_factory=dict)
     instrument_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
     timeframe: Literal[
         "M1", "M2", "M3", "M4", "M5", "M10", "M15", "M30", "H1", "H4", "H12", "D1", "W1", "MN1"
@@ -79,20 +98,19 @@ class Draft(BotName):
         strategy, resolved = build_strategy(
             StrategyConfig(self.strategy_id, self.parameters, self.strategy_version), entry
         )
-        registry = get_registry()
-        additional_inputs = {
-            asset
-            for requirement in strategy.indicator_requirements
-            for asset in registry.get(requirement.indicator_id).spec.required_assets or ()
-            if asset != symbol
-        }
+        validate_session_timeframes(strategy, self.timeframe, 0)
+        required = required_inputs(strategy, symbol)
+        if self.inputs.keys() - set(required):
+            raise ValueError("Check the additional inputs for this strategy.")
         return {
+            "required_inputs": required,
             "name": self.name.strip(),
             "instrument_id": self.instrument_id,
             "configuration": {
                 "symbol": symbol,
+                "inputs": {name: source.model_dump() for name, source in self.inputs.items()},
                 "timeframe": self.timeframe,
-                "additional_inputs": sorted(additional_inputs),
+                "additional_inputs": required,
                 "strategy_id": entry.strategy_id,
                 "strategy_version": entry.strategy_version,
                 "display_name": entry.display_name or entry.strategy_id,

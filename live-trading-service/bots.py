@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 import httpx
 from bot_configuration import BotName, Draft
+from candle_feed import validate_inputs
 from executions import Confirmation, Executions
 from fastapi import APIRouter, Depends, HTTPException, Path
 from strategies.registry import StrategyVersionUnavailableError, strategy_catalog
@@ -59,12 +60,19 @@ class BotDirectory:
             if row.get("enabled") is not False
         ]
 
-    async def preview(self, draft: Draft, account_id: AccountId):
+    async def preview(self, draft: Draft, account_id: AccountId, environment: Environment):
         available = await self.instruments(account_id)
         for instrument in available:
             if instrument["id"] == draft.instrument_id:
                 try:
-                    return draft.resolve(instrument["symbol"])
+                    preview = draft.resolve(instrument["symbol"])
+                    await validate_inputs(
+                        self,
+                        dict(environment=environment, accountId=account_id),
+                        available,
+                        preview["configuration"]["inputs"],
+                    )
+                    return preview
                 except StrategyVersionUnavailableError as exc:
                     raise HTTPException(422, "Choose an active strategy version.") from exc
                 except ValueError as exc:
@@ -86,8 +94,16 @@ def bot_router(directory: BotDirectory, executions: Executions):
         return {"accounts": await directory.accounts(), "strategies": strategy_catalog()}
 
     @router.post(scope)
-    async def create(draft: Draft, account_id: AccountId, url: str = Depends(directory.authorize)):
-        return await directory.request("POST", url, json=await directory.preview(draft, account_id))
+    async def create(
+        draft: Draft,
+        account_id: AccountId,
+        environment: Environment,
+        url: str = Depends(directory.authorize),
+    ):
+        bot = await directory.preview(draft, account_id, environment)
+        if set(bot.pop("required_inputs")) != draft.inputs.keys():
+            raise HTTPException(422, "Choose each additional Broker Market.")
+        return await directory.request("POST", url, json=bot)
 
     @router.get(scope)
     async def list_bots(url: str = Depends(directory.authorize)):

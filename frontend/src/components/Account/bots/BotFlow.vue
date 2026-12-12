@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref, watch, computed } from 'vue';
 import { NButton } from 'naive-ui';
+import BaseSelect from '@/components/Common/BaseSelect.vue';
+import { timeframeOptions } from '@/views/creation/creationOptions';
 import BaseStepModal from '@/components/Common/BaseStepModal.vue';
 import { useMarketsStore } from '@/stores/marketsStore';
 import { useCurrentMarketStore } from '@/stores/currentMarketStore';
@@ -31,9 +33,8 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ close: []; saved: [Account, Bot] }>();
 const market = useCurrentMarketStore();
-const chart = useMarketsStore().all.find(
-  (m) => m.symbol_id === market.symbol_id,
-);
+const markets = useMarketsStore();
+const chart = markets.all.find((m) => m.symbol_id === market.symbol_id);
 const timeframe = useCurrentTimeframeStore().value;
 const runSource = useModalStore().botRun;
 const draft = ref(
@@ -103,6 +104,51 @@ function problem() {
     ''
   );
 }
+watch(
+  () => [key.value, draft.value.instrument_id, draft.value.strategy],
+  () => {
+    draft.value.inputs = {};
+  },
+);
+const intervals = timeframeOptions.filter(
+  (o) => !['W1', 'MN1'].includes(String(o.value)),
+);
+const required = computed(() => review.value?.required_inputs ?? []);
+function choices(asset: string) {
+  const account = draft.value.account;
+  return markets.all.filter(
+    (m) =>
+      m.symbol === asset &&
+      m.source_type === 'broker' &&
+      m.broker_provider === 'ctrader' &&
+      m.broker_environment === account.environment &&
+      m.broker_account_id === account.account_id &&
+      Number.isSafeInteger(m.broker_symbol_id),
+  );
+}
+function selectMarket(asset: string, id: number) {
+  const market = choices(asset).find((m) => m.symbol_id === id)!;
+  draft.value.inputs[asset] = {
+    market_id: id,
+    instrument_id: String(market.broker_symbol_id),
+    timeframe: draft.value.inputs[asset]?.timeframe ?? draft.value.timeframe,
+  };
+}
+const ready = computed(
+  () =>
+    review.value &&
+    required.value.every((asset) => {
+      const input = draft.value.inputs[asset];
+      return (
+        input &&
+        choices(asset).some(
+          (m) =>
+            m.symbol_id === input.market_id &&
+            String(m.broker_symbol_id) === input.instrument_id,
+        )
+      );
+    }),
+);
 watch(step, async (next, _, cleanup) => {
   review.value = undefined;
   error.value = '';
@@ -112,17 +158,21 @@ watch(step, async (next, _, cleanup) => {
   let current = true;
   cleanup(() => (current = false));
   try {
-    const result = await botRequest<Bot>(
-      key.value + '/preview',
-      submission(draft.value),
-    );
-    if (current) review.value = result;
+    const result = await botRequest<Bot>(key.value + '/preview', {
+      ...submission(draft.value),
+      inputs: {},
+    });
+    if (current) {
+      review.value = result;
+      for (const asset of Object.keys(draft.value.inputs))
+        if (!required.value.includes(asset)) delete draft.value.inputs[asset];
+    }
   } catch (e) {
     if (current) error.value = (e as Error).message;
   }
 });
 async function save() {
-  if (!review.value || saving.value) return;
+  if (!ready.value || saving.value) return;
   saving.value = true;
   try {
     const saved = await botRequest<Bot>(key.value, submission(draft.value));
@@ -156,12 +206,58 @@ async function save() {
       :instruments="instruments"
       :step="step"
     />
-    <BotConfigurationSummary
-      v-else-if="review"
-      :account="draft.account"
-      :bot="review"
-      :strategy="draft.strategy"
-    />
+    <template v-else-if="review">
+      <div
+        v-if="required.length"
+        class="bot-fields"
+      >
+        <strong class="bot-wide">Additional inputs</strong>
+        <template
+          v-for="asset in required"
+          :key="asset"
+        >
+          <label
+            >{{ asset }} Broker Market
+            <BaseSelect
+              :value="draft.inputs[asset]?.market_id ?? null"
+              :fallback-option="false"
+              :input-props="{ 'aria-label': asset + ' Broker Market' }"
+              :options="
+                choices(asset).map((m) => ({
+                  label: m.symbol + ' · ' + m.exchange + ' · ' + m.symbol_id,
+                  value: m.symbol_id,
+                }))
+              "
+              placeholder="Choose on this account"
+              @update:value="selectMarket(asset, $event)"
+            />
+          </label>
+          <label
+            >{{ asset }} timeframe
+            <BaseSelect
+              :disabled="!draft.inputs[asset]"
+              :value="draft.inputs[asset]?.timeframe ?? draft.timeframe"
+              :input-props="{ 'aria-label': asset + ' timeframe' }"
+              :options="intervals"
+              @update:value="draft.inputs[asset].timeframe = $event"
+            />
+          </label>
+          <p
+            v-if="!choices(asset).length"
+            class="flow-hint bot-wide"
+            >Add {{ asset }} as a Broker Market on this account.</p
+          >
+        </template>
+      </div>
+      <BotConfigurationSummary
+        :account="draft.account"
+        :bot="{
+          ...review,
+          configuration: { ...review.configuration, inputs: draft.inputs },
+        }"
+        :strategy="draft.strategy"
+      />
+    </template>
     <p
       v-else-if="!error"
       role="status"
@@ -196,7 +292,7 @@ async function save() {
         <n-button
           v-else
           type="primary"
-          :disabled="!review"
+          :disabled="!ready"
           :loading="saving"
           @click="save"
           >Create Bot</n-button

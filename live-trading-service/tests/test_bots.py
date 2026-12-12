@@ -113,3 +113,111 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 saved["configuration"]["execution"]["sizing"], draft["execution"]["sizing"]
             )
             self.assertEqual((await client.get(path)).json(), [saved])
+
+    async def test_review_and_save_bind_required_markets(self):
+        from unittest.mock import patch
+
+        from indicator_engine.indicators.currency_strength import CurrencyStrength
+        from strategies.base import IndicatorFeatureRequirement
+        from strategies.examples.sma_crossover import build_sma_crossover_strategy
+        from strategies.registry import RegisteredStrategy
+
+        def basket():
+            model = build_sma_crossover_strategy()
+            model.indicator_requirements += (
+                IndicatorFeatureRequirement(
+                    "strength", "currency_strength", "EUR", output_asset="FX"
+                ),
+            )
+            return model
+
+        assets = CurrencyStrength.spec.required_assets or []
+        markets = [
+            dict(
+                symbol=asset,
+                symbol_id=i,
+                source_type="broker",
+                broker_provider="ctrader",
+                broker_account_id="42",
+                broker_environment="demo",
+                broker_symbol_id=i + 100,
+            )
+            for i, asset in enumerate(assets, 1)
+        ]
+
+        def upstream(request):
+            if request.url.path == "/connections":
+                return httpx.Response(
+                    200,
+                    json=[
+                        dict(
+                            ready=True,
+                            environment="demo",
+                            account_id="42",
+                            broker_name="FX",
+                            mode="HEDGED",
+                        )
+                    ],
+                )
+            if request.url.path == "/markets":
+                return httpx.Response(200, json=markets)
+            if request.url.path == "/symbols/":
+                return httpx.Response(
+                    200,
+                    json=[dict(symbolId=7, symbolName="BTCUSD")]
+                    + [
+                        dict(symbolId=row["broker_symbol_id"], symbolName=row["symbol"])
+                        for row in markets
+                    ],
+                )
+            return httpx.Response(200, json=json.loads(request.content))
+
+        app = create_app("http://broker", httpx.MockTransport(upstream), database_url="http://db")
+        draft = dict(
+            name="Basket",
+            strategy_id="basket",
+            strategy_version=1,
+            instrument_id="7",
+            timeframe="M5",
+            parameters={},
+            execution=dict(
+                allowed_directions="long_only",
+                sizing=dict(mode="units", value="1", leverage="1"),
+                stop_loss=dict(mode="none"),
+                take_profit=dict(mode="none"),
+            ),
+        )
+        path = "/bots/demo/42"
+        with patch(
+            "bot_configuration.current_strategy",
+            return_value=RegisteredStrategy("basket", 1, basket),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://live"
+            ) as client:
+                review = (
+                    (await client.post(path + "/preview", json=draft)).raise_for_status().json()
+                )
+                self.assertEqual(set(review["required_inputs"]), set(assets))
+                self.assertEqual((await client.post(path, json=draft)).status_code, 422)
+                inputs = {
+                    row["symbol"]: dict(
+                        market_id=row["symbol_id"],
+                        instrument_id=str(row["broker_symbol_id"]),
+                        timeframe="M10",
+                    )
+                    for row in markets
+                }
+                draft["inputs"] = inputs
+                saved = (await client.post(path, json=draft)).raise_for_status().json()
+                self.assertEqual(saved["configuration"]["inputs"], inputs)
+                for change in (
+                    dict(source_type="custom"),
+                    dict(broker_account_id="43"),
+                    dict(broker_environment="live"),
+                    dict(symbol_id=99),
+                ):
+                    original = markets[0]
+                    markets[0] = dict(original, **change)
+                    self.assertEqual((await client.post(path, json=draft)).status_code, 409)
+                    markets[0] = original

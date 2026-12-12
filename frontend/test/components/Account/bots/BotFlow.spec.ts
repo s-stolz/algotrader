@@ -4,6 +4,7 @@ import { it, expect, vi, afterEach } from 'vitest';
 import type { WorkspaceMessage } from '@/types/workspaceContracts';
 import { wsService } from '@/utils/websocketService';
 import TheTopBar from '@/components/TopBar/TheTopBar.vue';
+import BaseSelect from '@/components/Common/BaseSelect.vue';
 import AccountDrawer from '@/components/Account/AccountDrawer.vue';
 import { useCurrentMarketStore } from '@/stores/currentMarketStore';
 import { useMarketsStore } from '@/stores/marketsStore';
@@ -30,7 +31,10 @@ const strategy = {
     { name: 'slow_window', type: 'int', default: 20 },
   ],
 };
-async function setup(source_type: 'broker' | 'custom') {
+async function setup(
+  source_type: 'broker' | 'custom',
+  required_inputs: string[] = [],
+) {
   const records: unknown[] = [];
   const history: {
     execution_id: string;
@@ -73,6 +77,7 @@ async function setup(source_type: 'broker' | 'custom') {
         String(init.body),
       );
       const bot = {
+        required_inputs,
         name,
         instrument_id,
         history,
@@ -365,4 +370,49 @@ it('dismisses Start and preserves collapsed history on Stop', async () => {
     false,
   );
   expect(document.body.textContent).toContain('Times in UTC');
+});
+
+it('requires a matching Broker Market and preserves its timeframe through Review', async () => {
+  const { drawer, records } = await setup('broker', ['EURUSD']);
+  const markets = useMarketsStore();
+  const eur = {
+    ...markets.all[0],
+    symbol_id: 2,
+    symbol: 'EURUSD',
+    broker_symbol_id: 78,
+  };
+  markets.all.push(
+    eur,
+    { ...eur, symbol_id: 3, source_type: 'custom' },
+    { ...eur, symbol_id: 4, broker_account_id: '20' },
+  );
+  await edit('Bot name', 'Basket');
+  await press('Review');
+  const create = () =>
+    document.querySelector<HTMLButtonElement>(
+      '.base-step-modal .n-button--primary-type',
+    )!;
+  expect(create().disabled).toBe(true);
+  const field = (name: string) =>
+    drawer
+      .findAllComponents(BaseSelect)
+      .find((c) => c.props('inputProps')?.['aria-label'] === name)!;
+  const market = field('EURUSD Broker Market');
+  expect(market.props('options')).toMatchObject([{ value: 2 }]);
+  market.vm.$emit('update:value', 2);
+  await flushPromises();
+  field('EURUSD timeframe').vm.$emit('update:value', 'M10');
+  await press('Back');
+  await press('Review');
+  expect(document.querySelector('.flow-facts')?.textContent).toContain(
+    'EURUSD · M10',
+  );
+  await press('Create Bot');
+  expect(records[0]).toMatchObject({
+    configuration: {
+      inputs: {
+        EURUSD: { market_id: 2, instrument_id: '78', timeframe: 'M10' },
+      },
+    },
+  });
 });
