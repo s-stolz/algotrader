@@ -144,7 +144,7 @@ export function draftFrom(
         stop_loss: { ...execution.stop_loss },
         take_profit: { ...execution.take_profit },
       }
-    : defaultRisk();
+    : initialRisk(strategy);
   return {
     account,
     inputs: Object.fromEntries(
@@ -164,7 +164,7 @@ export function draftFrom(
         ? saved.display_name + ' · v' + saved.strategy_version
         : '',
     parameters: saved
-      ? { ...saved.parameters }
+      ? { ...(strategy ? defaults(strategy) : {}), ...saved.parameters }
       : strategy
         ? defaults(strategy)
         : {},
@@ -173,11 +173,30 @@ export function draftFrom(
   };
 }
 export type Draft = ReturnType<typeof draftFrom>;
+export function initialRisk(strategy?: StrategyCatalogEntry) {
+  const risk = defaultRisk();
+  if (strategy?.strategy_id === 'rsi_momentum') {
+    risk.stop_loss = { mode: 'strategy', value: null };
+    risk.take_profit = { mode: 'strategy', value: null };
+  }
+  return risk;
+}
+export function activeParameter(d: Draft, p: StrategyParameterSchema) {
+  if (
+    d.strategy?.strategy_id === 'rsi_momentum' &&
+    p.name === 'atr_stop_multiple'
+  )
+    return (
+      d.risk.stop_loss.mode === 'strategy' ||
+      d.risk.take_profit.mode === 'strategy'
+    );
+  return !p.purpose || d.risk[p.purpose].mode === 'strategy';
+}
 export function submission(d: Draft) {
   const { risk, rules, strategy } = d;
   const parameters = Object.fromEntries(
     (strategy?.parameters ?? [])
-      .filter((p) => !p.purpose || risk[p.purpose].mode === 'strategy')
+      .filter((p) => activeParameter(d, p))
       .map((p) => [p.name, d.parameters[p.name]]),
   );
   return {

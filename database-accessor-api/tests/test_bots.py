@@ -79,6 +79,8 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 command_id="a01e6589-8411-41c5-b487-011b5e3fc68a",
                 boundary_ms=run["started_ms"] + 1,
                 side="BUY",
+                stop_distance="1.47",
+                target_distance="2.94",
                 quantity="0.05",
             )
             (await client.post(url, json=command)).raise_for_status()
@@ -99,5 +101,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 )
                 response.raise_for_status()
             history = (await client.get(path)).json()[0]["history"]
-            self.assertEqual(history[0]["trades"][0]["fills"], [fill])
+            trade = history[0]["trades"][0]
+            self.assertEqual((trade["stop_distance"], trade["target_distance"]), ("1.47", "2.94"))
+            self.assertEqual(trade["fills"], [fill])
             self.assertEqual(history[0]["trades"][0]["status"], "filled")

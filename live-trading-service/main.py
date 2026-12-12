@@ -27,6 +27,11 @@ class Activity(BaseModel):
     time: int | None
 
 
+class Position(Activity):
+    stop_loss: str | None = None
+    take_profit: str | None = None
+
+
 class Snapshot(BaseModel):
     model_config = ConfigDict(strict=True, alias_generator=to_camel)
     account_id: str
@@ -42,7 +47,7 @@ class Snapshot(BaseModel):
     unrealized: str
     used_margin: str | None
     free_margin: str | None
-    positions: list[Activity]
+    positions: list[Position]
     orders: list[Activity]
     deals: list[Activity]
     more_deals: bool

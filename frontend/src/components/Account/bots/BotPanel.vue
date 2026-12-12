@@ -5,6 +5,7 @@ import BaseDataTable from '@/components/Common/BaseDataTable.vue';
 import BaseStepModal from '@/components/Common/BaseStepModal.vue';
 import BaseSelect from '@/components/Common/BaseSelect.vue';
 import { useModalStore } from '@/stores/modalStore';
+import { demoNotice, recordingNotice } from './botRisk';
 import StatusTag from '../StatusTag.vue';
 import ExecutionHistory from './ExecutionHistory.vue';
 import BotFlow from './BotFlow.vue';
@@ -409,8 +410,8 @@ async function rename() {
       <template v-if="action === 'stop'">
         <h3>Execution {{ inspected.history?.length }}</h3>
         <p
-          >Open positions stay with the broker. Active strategy management
-          ends.</p
+          >Open positions and their protections stay with the broker. Active
+          strategy management ends.</p
         >
         <p v-if="inspected.managed_positions?.length">
           Managed positions · {{ inspected.managed_positions.join(', ') }}
@@ -429,8 +430,7 @@ async function rename() {
           "
           class="flow-hint"
         >
-          Places demo market orders without a stop-loss or take-profit. Requires
-          a hedged account.
+          {{ demoNotice(inspected.configuration.execution) }}
         </p>
         <BotConfigurationSummary
           :account="account"
@@ -451,7 +451,7 @@ async function rename() {
         <p
           v-else-if="!running(inspected) && !inspected.demo_orders"
           class="bot-source"
-          >Records strategy decisions only. No broker orders will be placed.</p
+          >{{ recordingNotice(inspected.configuration.execution) }}</p
         >
       </template>
     </main>

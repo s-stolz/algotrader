@@ -108,7 +108,8 @@ class Book:
     @staticmethod
     def same_exposure(previous: dict, row: dict) -> bool:
         return all(
-            previous.get(k) == row.get(k) for k in ("instrumentId", "side", "quantity", "price")
+            previous.get(k) == row.get(k)
+            for k in ("instrumentId", "side", "quantity", "price", "stopLoss", "takeProfit")
         )
 
     def apply(self, fact: dict[str, str]) -> dict | None:
@@ -166,6 +167,8 @@ class Book:
             self.view[collection] = rows
             return {"kind": kind, "id": fact["id"]}
         row = self.activity(fact)
+        if kind == "position":
+            row.update({k: fact[k] for k in ("stopLoss", "takeProfit") if k in fact})
         previous = self.observed.get(key)
         if previous and self.updated[key] == timestamp:
             if not self.same_exposure(previous, row):

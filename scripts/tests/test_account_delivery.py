@@ -278,6 +278,8 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 deal.position.positionId = 6
                 deal.position.positionStatus = 1
                 deal.position.price = 101.2
+                deal.position.stopLoss = 99.68
+                deal.position.takeProfit = 104.24
                 deal.position.utcLastUpdateTimestamp = 1750000000000
                 publisher.receive(deal, SymbolCache())
                 fill = await receive("deal")
@@ -311,7 +313,14 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
                         ),
                         dict(kind="balance", balance="43.00", version="2"),
                         dict(row, kind="order", id="5", clientOrderId="command-42"),
-                        dict(row, kind="position", id="6", quantity="2.46"),
+                        dict(
+                            row,
+                            kind="position",
+                            id="6",
+                            quantity="2.46",
+                            stopLoss="99.68",
+                            takeProfit="104.24",
+                        ),
                         dict(kind="removeOrder", id="5", time="1750000000000"),
                         dict(kind="removePosition", id="6", time="1750000000000"),
                     ],
@@ -324,7 +333,15 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
                         dict(row, kind="deal", id="8", symbol="BTCUSD"),
                         dict(kind="balance", balance="43.00"),
                         dict(row, kind="order", id="5", symbol="BTCUSD"),
-                        dict(row, kind="position", id="6", symbol="BTCUSD", quantity="2.46"),
+                        dict(
+                            row,
+                            kind="position",
+                            id="6",
+                            symbol="BTCUSD",
+                            quantity="2.46",
+                            stopLoss="99.68",
+                            takeProfit="104.24",
+                        ),
                         dict(kind="removeOrder", id="5"),
                         dict(kind="removePosition", id="6"),
                     ],

@@ -45,6 +45,14 @@ def used_margin(positions, trader, digits: int) -> Decimal | None:
     return total
 
 
+def position_protections(position) -> dict[str, str]:
+    return {
+        name: format(Decimal(str(getattr(position, name))), "f")
+        for name in ("stopLoss", "takeProfit")
+        if position.HasField(name) and getattr(position, name) > 0
+    }
+
+
 def activity(symbols: SymbolCache, identity: int, trade, volume: int, price, timestamp) -> dict:
     symbol = symbols.get_by_id(trade.symbolId)
     return {
@@ -212,6 +220,7 @@ async def read_snapshot(
                 p.price,
                 p.tradeData.openTimestamp,
             )
+            | position_protections(p)
             for p in book.position
         ],
         "orders": [

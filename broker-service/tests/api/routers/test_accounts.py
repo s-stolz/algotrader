@@ -111,7 +111,12 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
         spots = []
         book = api.ProtoOAReconcileRes(ctidTraderAccountId=account)
         position = book.position.add(
-            positionId=account + 2, price=102.123456789, usedMargin=123, moneyDigits=2
+            positionId=account + 2,
+            price=102.123456789,
+            usedMargin=123,
+            moneyDigits=2,
+            stopLoss=101.12,
+            takeProfit=104.13,
         )
         position.tradeData.symbolId = 2
         position.tradeData.volume = 1234
@@ -200,6 +205,8 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(data["orderUpdates"], {"7": 126})
                 self.assertEqual(data["positions"][0]["quantity"], "12.34")
                 self.assertEqual(data["positions"][0]["symbol"], "BTCEUR")
+                self.assertEqual(data["positions"][0]["stopLoss"], "101.12")
+                self.assertEqual(data["positions"][0]["takeProfit"], "104.13")
                 self.assertEqual(
                     data["valuation"],
                     dict(
@@ -468,8 +475,14 @@ class DemoOrderTests(unittest.IsolatedAsyncioTestCase):
             return {"status": "pending"}
 
         directory = SimpleNamespace(broker_url="http://test", request=request)
-        bot = dict(instrument_id="7", configuration=dict(execution=dict(sizing=dict(value="0.05"))))
+        settings = dict(
+            sizing=dict(value="0.05"), stop_loss=dict(mode="none"), take_profit=dict(mode="none")
+        )
+        bot = dict(instrument_id="7", configuration=dict(execution=settings))
         execution = demo.DemoExecution(directory, bot, "42", AsyncMock())
+        with patch.object(demo, "time") as clock:
+            clock.time_ns.return_value = self.now * 1_000_000
+            await execution.verify()
         positions, deals = [], []
         view = dict(mode="HEDGED", permission="Trading", positions=positions, deals=deals)
         runtime = Mock(listeners=set(), manual_closes=set(), generation=1)

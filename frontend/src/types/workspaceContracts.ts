@@ -17,6 +17,8 @@ type ActivityChange = {
   side: string;
   quantity: string;
   price?: string;
+  stopLoss?: string;
+  takeProfit?: string;
   time: string;
 };
 
@@ -90,6 +92,8 @@ export function isWorkspaceMessage(value: unknown): value is WorkspaceMessage {
       value.time,
     ].every(isNonEmptyString) &&
     Number.isFinite(new Date(Number(value.time)).getTime()) &&
+    (value.stopLoss === undefined || isNonEmptyString(value.stopLoss)) &&
+    (value.takeProfit === undefined || isNonEmptyString(value.takeProfit)) &&
     (value.price === undefined || isNonEmptyString(value.price))
   );
 }

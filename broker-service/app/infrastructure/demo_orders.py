@@ -3,13 +3,22 @@
 import time
 from decimal import Decimal
 from functools import partial
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from app.infrastructure.manual_actions import Identity, Intervention, Units
 from ctrader_open_api.messages import OpenApiMessages_pb2 as api
 from ctrader_open_api.messages import OpenApiModelMessages_pb2 as model
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+Distance = Annotated[str, Field(pattern=r"^[0-9]{1,14}(\.[0-9]{1,5})?$")]
+
+
+def relative_distance(value: str, digits: int) -> int:
+    units = Decimal(value) * 100_000
+    if not 0 < units < 2**63 or units % 10 ** (5 - digits):
+        raise ValueError("Protection must match the instrument tick size")
+    return int(units)
 
 
 class Quotes:
@@ -52,6 +61,8 @@ class DemoOrder(BaseModel):
     quantity: Units
     side: Literal["BUY", "SELL"]
     close_id: Identity | None = None
+    stop_distance: Distance | None = None
+    target_distance: Distance | None = None
 
     def close(self):
         return Intervention.model_validate(
@@ -126,6 +137,10 @@ class DemoOrder(BaseModel):
             volume=int(Decimal(self.quantity) * 100),
             clientOrderId=str(self.command_id),
         )
+        if self.stop_distance is not None:
+            request.relativeStopLoss = relative_distance(self.stop_distance, digits)
+        if self.target_distance is not None:
+            request.relativeTakeProfit = relative_distance(self.target_distance, digits)
         result = await send(request, command_id=str(self.command_id))
         if isinstance(result, api.ProtoOAExecutionEvent) and result.ctidTraderAccountId == int(
             self.account_id

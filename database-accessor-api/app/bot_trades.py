@@ -48,6 +48,8 @@ commands = Table(
     Column("side", String),
     Column("quantity", number),
     Column("close_id", BigInteger),
+    Column("stop_distance", number),
+    Column("target_distance", number),
     Column("status", String),
     Column("order_id", BigInteger),
     Column("reason", String),
@@ -83,6 +85,8 @@ class Command(BaseModel):
     side: Literal["BUY", "SELL"]
     quantity: Units
     close_id: Identity | None = None
+    stop_distance: Decimal | None = Field(default=None, gt=0)
+    target_distance: Decimal | None = Field(default=None, gt=0)
 
 
 class Fill(BaseModel):
@@ -112,6 +116,8 @@ async def reserve(db, command: Command):
                 boundary_ms=command.boundary_ms,
                 side=command.side,
                 quantity=Decimal(command.quantity),
+                stop_distance=command.stop_distance,
+                target_distance=command.target_distance,
                 status="pending",
                 close_id=int(command.close_id) if command.close_id else None,
             )

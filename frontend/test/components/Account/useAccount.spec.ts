@@ -95,6 +95,19 @@ it('recovers on an open socket and discards obsolete updates', async () => {
   socket.receive(change);
   socket.receive(change);
   expect(state.botRevision.value).toBe(revision + 1);
+  const position = {
+    ...fill,
+    kind: 'position',
+    previous: '3-0',
+    cursor: '4-0',
+  };
+  socket.receive({ ...position, stopLoss: '99.68', takeProfit: '104.24' });
+  expect(state.account.value?.positions[0]).toMatchObject({
+    stopLoss: '99.68',
+    takeProfit: '104.24',
+  });
+  socket.receive({ ...position, previous: '4-0', cursor: '5-0' });
+  expect(state.account.value?.positions[0].stopLoss).toBeUndefined();
   socket.receive({ subscription, kind: 'gap' });
   expect(state.stale.value).toBe(true);
   expect(state.account.value?.balance).toBe('42');

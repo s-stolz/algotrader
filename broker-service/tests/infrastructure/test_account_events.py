@@ -96,6 +96,8 @@ class AccountEventsTests(unittest.IsolatedAsyncioTestCase):
         event.position.positionId = 9
         event.position.positionStatus = 1
         event.position.price = 101.2
+        event.position.stopLoss = 99.68
+        event.position.takeProfit = 104.24
         event.position.utcLastUpdateTimestamp = 101
         event.position.tradeData.symbolId = 7
         event.position.tradeData.volume = 123
@@ -119,7 +121,7 @@ class AccountEventsTests(unittest.IsolatedAsyncioTestCase):
             [call.args[1] for call in redis.xadd.await_args_list[1:]],
             [
                 dict(row, kind="order", id="8", clientOrderId="command-8"),
-                dict(row, kind="position", id="9"),
+                dict(row, kind="position", id="9", stopLoss="99.68", takeProfit="104.24"),
                 dict(kind="balance", balance="42.10", version="5"),
                 dict(kind="removePosition", id="9", time="101"),
                 dict(kind="checkpoint"),

@@ -126,6 +126,17 @@ class DemoOrdersTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kwargs["command_id"], request.clientOrderId)
         self.assertEqual((request.volume, request.symbolId, request.tradeSide), (5, 7, 1))
 
+        protected = command.model_copy(update=dict(stop_distance="1.52", target_distance="3.04"))
+        await protected.submit(send, quotes, "session")
+        entry = requests[-1][0]
+        self.assertEqual((entry.relativeStopLoss, entry.relativeTakeProfit), (152000, 304000))
+        self.assertEqual(entry.volume, 5)
+        with self.assertRaises(ValueError):
+            await protected.model_copy(update=dict(stop_distance="1.521")).submit(
+                send, quotes, "session"
+            )
+        self.assertEqual(len(requests), 2)
+
         error = api.ProtoOAOrderErrorEvent(ctidTraderAccountId=43, errorCode="NO_MONEY")
         self.assertEqual(await command.submit(send, quotes, "session"), dict(status="unknown"))
         error.ctidTraderAccountId = 42

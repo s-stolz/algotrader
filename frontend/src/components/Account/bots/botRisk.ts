@@ -30,3 +30,23 @@ export function riskRows(risk: Bot['configuration']['execution']) {
     ['Take-profit', settingSummary(protectionModes, risk.take_profit)],
   ];
 }
+
+export function demoNotice(risk: Bot['configuration']['execution']) {
+  const notes = ['Places demo market orders on this hedged account.'];
+  if (risk.stop_loss.mode === 'none')
+    notes.push('No stop-loss will be attached.');
+  if (risk.take_profit.mode === 'none')
+    notes.push('No take-profit will be attached.');
+  return notes.join(' ');
+}
+
+export function recordingNotice(risk: Bot['configuration']['execution']) {
+  const message =
+    'Records strategy decisions only. No broker orders will be placed.';
+  if (risk.stop_loss.mode === 'percent' || risk.take_profit.mode === 'percent')
+    return (
+      message +
+      ' Use price or tick distances instead of percentages for native entry protection.'
+    );
+  return message;
+}

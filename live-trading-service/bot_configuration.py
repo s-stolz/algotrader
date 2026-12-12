@@ -96,8 +96,14 @@ class Draft(BotName):
     def resolve(self, symbol: str) -> dict:
         entry = current_strategy(self.strategy_id)
         self.execution.validate_sources(entry.provides)
+        inactive = set()
+        if self.strategy_id == "rsi_momentum" and self.execution.take_profit.mode != "strategy":
+            inactive.add("target_multiple")
+            if self.execution.stop_loss.mode != "strategy":
+                inactive.add("atr_stop_multiple")
+        parameters = {k: v for k, v in self.parameters.items() if k not in inactive}
         strategy, resolved = build_strategy(
-            StrategyConfig(self.strategy_id, self.parameters, self.strategy_version), entry
+            StrategyConfig(self.strategy_id, parameters, self.strategy_version), entry
         )
         validate_session_timeframes(strategy, self.timeframe, 0)
         required = required_inputs(strategy, symbol)
@@ -115,7 +121,7 @@ class Draft(BotName):
                 "strategy_id": entry.strategy_id,
                 "strategy_version": entry.strategy_version,
                 "display_name": entry.display_name or entry.strategy_id,
-                "parameters": resolved.parameters,
+                "parameters": {k: v for k, v in resolved.parameters.items() if k not in inactive},
                 "parameter_labels": parameter_labels(entry),
                 "execution": self.execution.model_dump(),
                 "execution_mode": entry.execution_mode,

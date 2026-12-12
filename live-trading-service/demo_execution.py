@@ -1,4 +1,4 @@
-"""Translate completed SMA signals into hedged demo market orders."""
+"""Translate completed strategy signals into hedged demo market orders."""
 
 import asyncio
 import logging
@@ -6,6 +6,7 @@ import time
 from decimal import Decimal
 from uuid import uuid4
 
+from entry_protection import entry_distances, protection_warning
 from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
@@ -19,11 +20,14 @@ def supported(bot):
         bot.get("environment") == "demo"
         and config["symbol"] == "BTCUSD"
         and config["timeframe"] == "M5"
-        and config["strategy_id"] == "sma_crossover"
-        and config["strategy_version"] == 2
+        and (config["strategy_id"], config["strategy_version"])
+        in (("sma_crossover", 2), ("rsi_momentum", 1))
         and size.get("mode") == "units"
         and Decimal(size["leverage"]) == 1
-        and settings["stop_loss"]["mode"] == settings["take_profit"]["mode"] == "none"
+        and all(
+            settings[k]["mode"] in ("strategy", "none", "distance", "ticks")
+            for k in ("stop_loss", "take_profit")
+        )
         and not any(
             settings.get(k)
             for k in ("daily_schedule", "max_entries_per_day", "max_position_quantity")
@@ -48,6 +52,10 @@ class DemoExecution:
         self.account = account_id
         self.instrument = bot["instrument_id"]
         self.quantity = format(Decimal(bot["configuration"]["execution"]["sizing"]["value"]), "f")
+        self.settings = bot["configuration"]["execution"]
+        self.protection = None
+        self.entries = {}
+        self.awaiting_positions = {}
         self.orders = {}
         self.owned = set()
         self.seen = set()
@@ -76,7 +84,9 @@ class DemoExecution:
         )
 
     async def verify(self):
-        await self.broker(self.command(time.time_ns() // 1_000_000, "BUY"), check=True)
+        self.market = await self.broker(
+            self.command(time.time_ns() // 1_000_000, "BUY"), check=True
+        )
 
     def start(self, execution):
         self.execution = execution
@@ -90,12 +100,22 @@ class DemoExecution:
             self.signal = None
         self.wake.set()
 
-    def decide(self, boundary, target):
+    def decide(self, boundary, target, decision=None):
+        if self.awaiting_positions:
+            return
         if self.owned.intersection(self.runtime.manual_closes):
             return
         if self.pending() or self.signal:
             self.execution.status("Waiting for broker confirmation")
             return
+        if decision:
+            from domain.enums import StrategySignal
+
+            rows = self.positions()
+            exposure = (1 if rows[0]["side"] == "BUY" else -1) if rows else 0
+            if not StrategySignal.applies(decision.signal, exposure):
+                return
+            self.protection = decision.protection
         self.signal = (boundary, "BUY" if target > 0 else "SELL" if target < 0 else None)
         self.wake.set()
 
@@ -155,6 +175,15 @@ class DemoExecution:
         command = self.command(
             boundary, side or ("BUY" if row and row["side"] == "SELL" else "SELL"), row
         )
+        if not row:
+            try:
+                command.update(entry_distances(self.settings, self.protection, self.market))
+            except ArithmeticError:
+                self.execution.status("Protection outside broker precision")
+                return
+            except ValueError as exc:
+                self.execution.status(str(exc))
+                return
         self.execution.status("Checking broker outcome")
         try:
             await self.submit(command, row)
@@ -231,7 +260,28 @@ class DemoExecution:
             command.update(status=result["status"], order_id=deal["orderId"])
             if not command["close_id"]:
                 self.owned.add(deal["positionId"])
+                self.entries[deal["positionId"]] = command
+                if "stop_distance" in command or "target_distance" in command:
+                    self.awaiting_positions[deal["positionId"]] = deal["time"]
             self.execution.notify()
+        self.check_readback()
+
+    def check_readback(self):
+        rows = self.positions()
+        for row in rows:
+            self.awaiting_positions.pop(row["id"], None)
+        for identity, filled_at in list(self.awaiting_positions.items()):
+            if ("positions", identity) in self.runtime.evidence.terminal or (
+                self.runtime.book and self.runtime.book.snapshot_time > filled_at
+            ):
+                del self.awaiting_positions[identity]
+        if self.awaiting_positions:
+            self.execution.status("Protection unconfirmed. Waiting for broker position")
+            return
+        for row in rows:
+            if warning := protection_warning(row, self.entries[row["id"]]):
+                self.execution.status(warning)
+                return
         if not self.pending() and not self.signal and self.orders:
             if list(self.orders.values())[-1]["status"] == "filled":
                 self.execution.status("")

@@ -7,7 +7,7 @@ import uuid
 from collections.abc import Iterator
 
 from app.domain.models import Tick
-from app.infrastructure.account_snapshot import activity, amount
+from app.infrastructure.account_snapshot import activity, amount, position_protections
 from app.infrastructure.ctrader_symbol_cache import SymbolCache
 from ctrader_open_api.messages import OpenApiMessages_pb2 as api
 from ctrader_open_api.messages import OpenApiModelMessages_pb2 as model
@@ -104,7 +104,7 @@ def position_fact(position, symbols) -> Fact:
         position.tradeData.volume,
         position.price,
         timestamp,
-    )
+    ) | position_protections(position)
 
 
 class AccountPublisher:

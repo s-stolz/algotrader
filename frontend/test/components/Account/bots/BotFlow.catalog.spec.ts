@@ -70,3 +70,45 @@ it('clears a missing Setup selection even when another strategy shares its versi
   expect(fields).toContain('Choose strategy');
   expect(fields).toContain('SMA crossover · v2 is unavailable.');
 });
+
+it('starts RSI with both strategy exits and hides only inactive parameters', async () => {
+  const { drawer, strategies } = await setup('broker');
+  const rsi = {
+    strategy_id: 'rsi_momentum',
+    strategy_version: 1,
+    display_name: 'RSI Momentum with ATR Exits',
+    provides: ['stop_loss', 'take_profit'],
+    parameters: [
+      { name: 'atr_stop_multiple', type: 'float', default: 1.5 },
+      {
+        name: 'target_multiple',
+        type: 'float',
+        default: 2,
+        purpose: 'take_profit',
+      },
+    ],
+  };
+  strategies.push(Object.assign({ ...strategy }, rsi));
+  window.dispatchEvent(new Event('strategies-reloaded'));
+  await flushPromises();
+  await edit('Bot name', 'Momentum');
+  drawer
+    .findAllComponents(BaseSelect)
+    .find((s) => s.props('inputProps')?.['aria-label'] === 'Strategy')!
+    .vm.$emit('update:value', rsi.strategy_id);
+  await press('Parameters');
+  expect(document.body.textContent).toContain('target_multiple');
+  await press('Execution');
+  const select = (label: string) =>
+    drawer
+      .findAllComponents(BaseSelect)
+      .find((s) => s.attributes('aria-label') === label)!;
+  select('Stop-loss source').vm.$emit('update:value', 'ticks');
+  await press('Parameters');
+  expect(document.body.textContent).toContain('atr_stop_multiple');
+  await press('Execution');
+  select('Take-profit source').vm.$emit('update:value', 'none');
+  await press('Parameters');
+  expect(document.body.textContent).not.toContain('target_multiple');
+  expect(document.body.textContent).not.toContain('atr_stop_multiple');
+});

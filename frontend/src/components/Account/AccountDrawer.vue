@@ -277,6 +277,8 @@ if (log.consumesSpace) open('Trades');
               <thead
                 ><tr
                   ><th>Instrument</th><th>Side</th><th>Units</th><th>Price</th
+                  ><template v-if="section === 'Positions'"
+                    ><th>Stop-loss</th><th>Take-profit</th></template
                   ><th>Time</th><th>ID</th
                   ><th
                     v-if="section !== 'Deals'"
@@ -298,6 +300,9 @@ if (log.consumesSpace) open('Trades');
                   <td>{{ row.side }}</td
                   ><td>{{ row.quantity }}</td
                   ><td>{{ row.price ?? '—' }}</td
+                  ><template v-if="section === 'Positions'"
+                    ><td>{{ row.stopLoss ?? '—' }}</td
+                    ><td>{{ row.takeProfit ?? '—' }}</td></template
                   ><td>{{ utc(row.time) }}</td
                   ><td>{{ row.id }}</td>
                   <td

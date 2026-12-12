@@ -207,6 +207,7 @@ it('reviews one external row, cancels locally and keeps an uncertain close locke
     quantity: '2.50',
     instrumentId: '7',
     price: '90000',
+    stopLoss: '89995.00001',
     time: 1750000000123,
   };
   const state = {
@@ -257,6 +258,8 @@ it('reviews one external row, cancels locally and keeps an uncertain close locke
     }
   }
   expectPinnedAction(close.element);
+  expect(wrapper.text()).toContain('89995.00001');
+  expect(wrapper.text()).toContain('Take-profit');
   await close.trigger('click');
   await flushPromises();
   const dialog = () => document.querySelector('.command-dialog')!;

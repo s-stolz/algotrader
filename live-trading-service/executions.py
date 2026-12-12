@@ -96,11 +96,11 @@ class Execution:
             self.reason = reason
             self.notify()
 
-    def dispatch(self, boundary, target, view):
+    def dispatch(self, boundary, target, view, *, decision=None):
         if not self.stopped and not restriction(view, self.feed.instrument):
             self.adapter.dispatch(boundary, target)
             if self.demo:
-                self.demo.decide(boundary, target)
+                self.demo.decide(boundary, target, decision)
             self.notify()
 
     async def follow(self):
@@ -127,7 +127,9 @@ class Execution:
                         self.status(f"Waiting for completed candles from {self.feed.waiting}")
                     if self.stopped or target is None:
                         continue
-                    await self.runtime.inbox.put(Decision(partial(self.dispatch, boundary, target)))
+                    await self.runtime.inbox.put(
+                        Decision(partial(self.dispatch, boundary, target, decision=decision))
+                    )
             except Exception:
                 logger.warning("Missing candle continuity for Bot %s", self.bot_id, exc_info=True)
                 self.status("Waiting for candle history and a continuous feed")

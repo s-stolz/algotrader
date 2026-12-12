@@ -23,6 +23,8 @@ export interface Activity {
   side: string;
   quantity: string;
   price: string | null;
+  stopLoss?: string | null;
+  takeProfit?: string | null;
   time: number | null;
 }
 export interface Account {
@@ -213,6 +215,8 @@ export function useAccount(
           side,
           quantity,
           price: price ?? null,
+          stopLoss: message.stopLoss,
+          takeProfit: message.takeProfit,
           time: Number(time),
         });
       }

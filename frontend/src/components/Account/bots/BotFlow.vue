@@ -14,6 +14,7 @@ import BotDraftFields from './BotDraftFields.vue';
 import BotConfigurationSummary from './BotConfigurationSummary.vue';
 import {
   accountKey,
+  activeParameter,
   identity,
   botRequest,
   draftFrom,
@@ -112,7 +113,7 @@ function problem() {
     return 'Choose a name and broker instrument.';
   if (!d.strategy) return 'Choose an installed strategy version.';
   for (const field of d.strategy.parameters) {
-    if (field.purpose && d.risk[field.purpose].mode !== 'strategy') continue;
+    if (!activeParameter(d, field)) continue;
     const issue = parameterIssue(field, d.parameters[field.name]);
     if (issue) return (field.display_name ?? field.name) + ' · ' + issue;
   }

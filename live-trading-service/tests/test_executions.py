@@ -371,6 +371,172 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             "workspace:v1:demo:42", {"kind": "bot", "id": "1"}, maxlen=17, approximate=True
         )
 
+    async def test_rsi_preview_ignores_only_inactive_exit_parameters(self):
+        draft = dict(
+            name="Momentum",
+            instrument_id="7",
+            timeframe="M5",
+            strategy_id="rsi_momentum",
+            strategy_version=1,
+            parameters=dict(atr_stop_multiple=1.5, target_multiple=-1),
+            execution=dict(
+                sizing=dict(mode="units", value="0.05", leverage="1"),
+                stop_loss=dict(mode="strategy"),
+                take_profit=dict(mode="ticks", value="80"),
+                allowed_directions="long_and_short",
+            ),
+        )
+        preview = await self.client.post("/bots/demo/42/preview", json=draft)
+        parameters = preview.raise_for_status().json()["configuration"]["parameters"]
+        self.assertNotIn("target_multiple", parameters)
+        self.assertEqual(parameters["atr_stop_multiple"], 1.5)
+
+    async def test_rsi_native_exit_allows_the_next_fresh_short(self):
+        await self.replay_rsi(protective_exit=True)
+
+    async def test_rsi_reduction_keeps_protections_and_blocks_reversal_until_flat(self):
+        await self.replay_rsi(protective_exit=False)
+
+    async def replay_rsi(self, protective_exit):
+        self.config.update(
+            strategy_id="rsi_momentum",
+            strategy_version=1,
+            parameters=dict(
+                rsi_period=10,
+                rsi_upper=65,
+                rsi_lower=35,
+                atr_period=14,
+                atr_stop_multiple=1.5,
+                target_multiple=2,
+            ),
+            execution=dict(
+                allowed_directions="long_and_short",
+                sizing=dict(mode="units", value="0.05", leverage="1"),
+                stop_loss=dict(mode="strategy"),
+                take_profit=dict(mode="strategy"),
+            ),
+        )
+        import pandas as pd
+        from domain.enums import StrategySignal
+        from strategies.examples.rsi_momentum import build_rsi_momentum
+        from strategy_engine.indicators import build_feature_frame
+        from strategy_engine.order_bars import feature_matrix
+
+        strategy = build_rsi_momentum(**self.config["parameters"])
+        bars = pd.DataFrame(
+            [
+                dict(
+                    timestamp_ms=i * 5 * MINUTE,
+                    symbol="BTCUSD",
+                    open=p,
+                    high=p,
+                    low=p,
+                    close=p,
+                    volume=5,
+                )
+                for i, p in enumerate(PRICES[:43])
+            ]
+        )
+        frame = build_feature_frame(bars=bars, strategy=strategy, timeframe="M5")
+        batch = strategy.decision_model(feature_matrix(frame, "BTCUSD"))
+        expected = [
+            (i + 1, int(value))
+            for i, value in enumerate(batch.signals_by_symbol["BTCUSD"])
+            if value
+        ]
+        self.assertEqual(
+            expected, [(31, StrategySignal.OPEN_LONG), (43, StrategySignal.OPEN_SHORT)]
+        )
+        self.sent, self.fills, self.intents = [], [], []
+        self.entry_result = None
+        self.facts = asyncio.Queue()
+        confirmation = dict(CONFIRMATION, demo_orders=True)
+        (await self.client.post(self.path + "/start", json=confirmation)).raise_for_status()
+        for i in range(150, 156):
+            await self.events.put([(str(i) + "-0", candle(i))])
+        await self.wait_for_demo(lambda: self.sent)
+        buy = self.sent[0]
+        self.assertEqual(
+            (buy["side"], buy["quantity"], buy["boundary_ms"]), ("BUY", "0.05", 155 * MINUTE)
+        )
+        self.assertEqual((buy["stop_distance"], buy["target_distance"]), ("1.47", "2.94"))
+        self.assertEqual(self.intents[0]["target_distance"], "2.94")
+        fill = dict(
+            kind="deal",
+            instrumentId="7",
+            id="55",
+            orderId="10",
+            positionId="35",
+            quantity="0.05",
+            side="BUY",
+            price="112.20",
+            time=str(155 * MINUTE),
+        )
+        row = dict(
+            kind="position",
+            instrumentId="7",
+            id="35",
+            side="BUY",
+            price="112.20",
+            quantity="0.05",
+            time=fill["time"],
+        )
+        await self.facts.put([fill])
+        await self.wait_for_demo(lambda: self.fills)
+
+        async def reason():
+            return (await self.client.get("/bots/demo/42")).json()[0]["reason"]
+
+        self.assertIn("Protection unconfirmed", await reason())
+        await self.facts.put([row])
+        async with asyncio.timeout(4):
+            while "Stop-loss missing" not in await reason():
+                await asyncio.sleep(0.01)
+        protected = dict(row, time=str(156 * MINUTE), stopLoss="110.73", takeProfit="115.14")
+        await self.facts.put([protected])
+        await self.wait_for_demo(
+            lambda: any(
+                c.args[1].get("stopLoss") == "110.73" for c in self.redis.xadd.await_args_list
+            )
+        )
+        self.assertEqual(await reason(), "")
+        if protective_exit:
+            await self.facts.put(
+                [
+                    dict(
+                        fill,
+                        id="56",
+                        side="SELL",
+                        orderId="11",
+                        price="115.14",
+                        time=str(160 * MINUTE),
+                    ),
+                    dict(kind="removePosition", id="35", time=str(160 * MINUTE)),
+                ]
+            )
+        else:
+            await self.facts.put([dict(protected, quantity="0.03", time=str(160 * MINUTE))])
+        for i in range(156, 216):
+            await self.events.put([(str(i) + "-0", candle(i))])
+        if protective_exit:
+            await self.wait_for_demo(lambda: len(self.sent) == 2)
+            sell = self.sent[1]
+            self.assertEqual(
+                (sell["side"], sell["quantity"], sell["boundary_ms"]),
+                ("SELL", "0.05", 215 * MINUTE),
+            )
+            self.assertEqual((sell["stop_distance"], sell["target_distance"]), ("1.49", "2.98"))
+        else:
+            async with asyncio.timeout(4):
+                while len((await self.client.get("/bots/demo/42")).json()[0]["targets"]) < 2:
+                    await asyncio.sleep(0.01)
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+        if not protective_exit:
+            self.assertEqual(len(self.sent), 1)
+            account = (await self.client.get("/account?environment=demo&account_id=42")).json()
+            self.assertEqual(account["positions"][0]["quantity"], "0.03")
+            self.assertEqual(account["positions"][0]["takeProfit"], "115.14")
+
     async def test_demo_full_manual_close_survives_reconnect_until_a_fresh_signal(self):
         await self.replay_demo(full_close=True)
 

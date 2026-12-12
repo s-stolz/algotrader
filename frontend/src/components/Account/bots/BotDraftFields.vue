@@ -18,6 +18,8 @@ import {
 import TradingRules from './TradingRules.vue';
 import {
   accountKey,
+  activeParameter,
+  initialRisk,
   identity,
   parameterLabel,
   type Draft,
@@ -44,14 +46,15 @@ function chooseStrategy(id: string) {
   const risk = draft.value.risk;
   reconcileStrategySizing(risk, strategy);
   for (const key of ['stop_loss', 'take_profit'] as const)
-    risk[key] = effectiveProtection(risk, key, strategy) ?? risk[key];
+    risk[key] =
+      strategy.strategy_id === 'rsi_momentum'
+        ? initialRisk(strategy)[key]
+        : (effectiveProtection(risk, key, strategy) ?? risk[key]);
 }
 const fields = computed(
   () =>
     draft.value.strategy?.parameters
-      .filter(
-        (p) => !p.purpose || draft.value.risk[p.purpose].mode === 'strategy',
-      )
+      .filter((p) => activeParameter(draft.value, p))
       .map((p) => ({
         ...p,
         label: parameterLabel(p.name, draft.value.strategy!.strategy_id, p),
