@@ -4,9 +4,19 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from app.api.dependencies import get_account_service
+from app.api.dependencies import (
+    enrolled_account,
+    get_account_id,
+    get_account_service,
+    get_container,
+    get_readable_broker_host,
+    verify_access,
+)
 from app.api.serialization import to_jsonable
 from app.api.service_protocols import AccountServicePort
+from app.domain.value_objects import AccountId
+from app.infrastructure.config import BrokerHost, ServiceContainer
+from app.infrastructure.manual_actions import Intervention
 
 router = APIRouter(prefix="/accounts", tags=["accounts"])
 
@@ -29,3 +39,36 @@ async def configured_snapshot(
         raise HTTPException(403, "Account unauthorized") from exc
     except (RuntimeError, TimeoutError) as exc:
         raise HTTPException(503, "Broker disconnected") from exc
+
+
+@router.post("/actions")
+async def intervene(
+    action: Intervention,
+    account_id: AccountId = Depends(get_account_id),
+    container: ServiceContainer = Depends(get_container),
+) -> dict:
+    if action.account_id != str(account_id):
+        raise HTTPException(403, "Account mismatch")
+    entry = enrolled_account(container, action.account_id)
+    broker = entry.host.broker_client
+    try:
+        session = broker.trading_session(int(account_id))
+        account = await verify_access(entry, require_trading=True)
+        return await broker.intervene(
+            action,
+            readback=False,
+            eligible=lambda: entry.available and account.can_trade and session(),
+        )
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/actions/readback")
+async def readback(
+    action: Intervention,
+    account_id: AccountId = Depends(get_account_id),
+    host: BrokerHost = Depends(get_readable_broker_host),
+) -> dict:
+    if action.account_id != str(account_id):
+        raise HTTPException(403, "Account mismatch")
+    return await host.broker_client.intervene(action, readback=True)

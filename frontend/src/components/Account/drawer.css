@@ -238,3 +238,32 @@
 .account-totals .loss {
   color: var(--design-color-negative);
 }
+.activity-scroll {
+  overflow-x: auto;
+}
+.activity-scroll .n-table {
+  overflow: visible;
+}
+.account-drawer .n-table .action-cell {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  width: 40px;
+  text-align: right;
+}
+.command-results {
+  padding: 10px 18px;
+  border-top: 1px solid var(--design-color-border);
+  color: var(--design-color-muted);
+}
+.command-results b {
+  margin-left: 8px;
+  color: var(--design-color-body);
+}
+@media (max-width: 740px) {
+  .account-drawer .n-table .action-cell {
+    background: var(--design-color-panel);
+    box-shadow: -1px 0 var(--design-color-border);
+    padding-inline: 5px;
+  }
+}

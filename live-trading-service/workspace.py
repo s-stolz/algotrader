@@ -2,10 +2,12 @@
 
 import asyncio
 import logging
+import time
 from collections import deque
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import cast
 
 from redis.asyncio import Redis
@@ -176,6 +178,12 @@ class Book:
 
 
 @dataclass
+class Action:
+    record: dict
+    admission: asyncio.Future[str | None] | None = None
+
+
+@dataclass
 class Join:
     snapshot: dict
     reply: asyncio.Future[dict]
@@ -213,7 +221,9 @@ class Runtime:
         self.source = "account-events:v1:" + route
         self.target = "workspace:v1:" + route
         self.limit = limit
-        self.inbox: asyncio.Queue[Join | Delivery | Published | Decision] = asyncio.Queue(64)
+        self.inbox: asyncio.Queue[Join | Delivery | Published | Decision | Action] = asyncio.Queue(
+            64
+        )
         self.writer = asyncio.create_task(self.run())
         self.reader: asyncio.Task | None = None
         self.publisher: asyncio.Task | None = None
@@ -244,6 +254,8 @@ class Runtime:
                     message.dispatch(self.current_view())
                 elif isinstance(message, Join):
                     self.join(message)
+                elif isinstance(message, Action):
+                    self.action(message)
                 elif isinstance(message, Published):
                     self.published(message)
                 elif message.generation == self.generation and self.book:
@@ -252,6 +264,48 @@ class Runtime:
             except Exception:
                 logger.warning("Lost continuity for %s", self.source, exc_info=True)
                 self.invalidate()
+                if (
+                    isinstance(message, Action)
+                    and message.admission
+                    and not message.admission.done()
+                ):
+                    message.admission.set_result("Account is reconnecting.")
+
+    def action(self, message: Action) -> None:
+        record = message.record
+        if message.admission:
+            if message.admission.done():
+                return
+            reason = self.blocked_reason(record)
+            if reason:
+                message.admission.set_result(reason)
+                return
+        if self.book and not self.loading:
+            fields = ("commandId", "action", "targetId", "status", "reason")
+            change = {k: record[k] for k in fields if k in record}
+            self.enqueue(Publication(self.generation, [{"kind": "action", **change}]))
+
+        if message.admission:
+            message.admission.set_result(None)
+
+    def blocked_reason(self, record: dict) -> str | None:
+        if not self.book or self.loading:
+            return "Account is reconnecting."
+        view = self.book.view
+        if view["permission"] != "Trading":
+            return "Trading permission required."
+        if time.time_ns() // 1_000_000 - view["time"] >= 60000:
+            return "Refresh the account before trading."
+        rows = view["positions" if record["action"] == "close" else "orders"]
+        if not any(
+            row["id"] == record["targetId"]
+            and row["instrumentId"] == record["instrumentId"]
+            and row["side"] == record["side"]
+            and Decimal(row["quantity"]) == Decimal(record["remaining"])
+            for row in rows
+        ):
+            return "Account row changed. Refresh and review the current size."
+        return None
 
     def join(self, request: Join) -> None:
         if request.reply.done():
@@ -400,6 +454,20 @@ class Supervisor:
         self.broker = broker
         self.workspace = workspace
         self.limit = limit
+
+    async def admit_action(self, record: dict) -> str | None:
+        runtime = self.runtimes.get(f"{record['environment']}:{record['accountId']}")
+        if not runtime:
+            return "Account unavailable. Refresh before trading."
+        reply = asyncio.get_running_loop().create_future()
+        async with asyncio.timeout(5):
+            await runtime.inbox.put(Action(record, reply))
+            return await reply
+
+    async def report_action(self, record: dict) -> None:
+        runtime = self.runtimes.get(f"{record['environment']}:{record['accountId']}")
+        if runtime:
+            await runtime.inbox.put(Action(record))
 
     def history_boundary(self, environment: str, account_id: str) -> int | None:
         runtime = self.runtimes.get(f"{environment}:{account_id}")

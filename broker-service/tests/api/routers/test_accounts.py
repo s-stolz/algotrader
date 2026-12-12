@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from app.api.dependencies import get_account_service
 from app.api.routers import accounts
 from app.application.services.account_service import AccountService
-from app.infrastructure.ctrader_client import CtraderClient
+from app.infrastructure.ctrader_client import CtraderClient, Protobuf
 from ctrader_open_api.messages import OpenApiMessages_pb2 as api
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
@@ -159,6 +160,257 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.get("/accounts/configured")).status_code, 503)
                 token.ClearField("ctidTraderAccount")
                 self.assertEqual((await client.get("/accounts/configured")).status_code, 403)
+
+
+class InterventionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unavailable_account_reports_non_dispatch_until_recovery(self):
+        broker = Mock(intervene=AsyncMock())
+        broker.intervene.return_value = {"status": "pending", "orderId": "5"}
+        entry = Mock(available=False, host=Mock(broker_client=broker), read=AsyncMock())
+        app = FastAPI()
+        app.state.container = Mock(accounts={"42": entry})
+        app.include_router(accounts.router)
+        data = dict(
+            environment="demo",
+            accountId="42",
+            instrumentId="7",
+            targetId="6",
+            action="close",
+            side="BUY",
+            remaining="2.50",
+            quantity="1.25",
+            commandId="c07962e3-1d9a-4586-be7c-dba86233102c",
+        )
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            client.headers["X-Account-Id"] = "42"
+            entry.read.return_value = None
+            for entry.available in (False, True):
+                result = await client.post("/accounts/actions", json=data)
+                self.assertEqual(result.status_code, 503)
+                self.assertEqual(result.headers.get("X-Broker-Dispatch"), "not-sent")
+                broker.intervene.assert_not_awaited()
+            entry.read.return_value = Mock(can_trade=True)
+            result = await client.post("/accounts/actions", json=data)
+            self.assertEqual(result.json()["status"], "pending")
+            broker.intervene.assert_awaited_once()
+
+    async def test_close_checks_current_exposure_and_reads_back_actual_fill(self):
+        with patch.object(CtraderClient, "_create_client"):
+            broker = CtraderClient(Mock(account_id="42", host_type="demo"))
+        app = FastAPI()
+        app.include_router(accounts.router)
+        broker._app_authenticated.set()
+        broker._authorized_accounts.add(42)
+        access = Mock(can_trade=True)
+        entry = Mock(
+            available=True, host=Mock(broker_client=broker), read=AsyncMock(return_value=access)
+        )
+        app.state.container = Mock(accounts={"42": entry})
+        book = api.ProtoOAReconcileRes(ctidTraderAccountId=42)
+        position = book.position.add(positionId=6, positionStatus=1)
+        position.tradeData.symbolId = 7
+        position.tradeData.tradeSide = 1
+        position.tradeData.volume = 250
+        symbols = api.ProtoOASymbolByIdRes(ctidTraderAccountId=42)
+        symbols.symbol.add(symbolId=7, minVolume=10, stepVolume=5, maxVolume=500)
+        history = api.ProtoOAOrderDetailsRes(ctidTraderAccountId=42)
+        history.order.orderId = 5
+        history.order.positionId = 6
+        history.order.orderStatus = 2
+        history.order.tradeData.symbolId = 7
+        history.order.closingOrder = True
+        sent = []
+        failure = None
+
+        async def send(request, **kwargs):
+            if isinstance(request, api.ProtoOASymbolByIdReq) and failure == "symbol":
+                raise TimeoutError
+            if isinstance(request, api.ProtoOAReconcileReq) and failure == "book":
+                return api.ProtoOAErrorRes(errorCode="ACCOUNT_NOT_AUTHORIZED")
+            if kwargs.get("command_id") and failure == "reply":
+                raise ValueError("Unreadable response")
+            if isinstance(request, api.ProtoOAReconcileReq):
+                return book
+            if isinstance(request, api.ProtoOASymbolByIdReq):
+                return symbols
+            if isinstance(request, api.ProtoOAOrderDetailsReq):
+                return history
+            sent.append((request.positionId, request.volume, kwargs["command_id"]))
+            event = api.ProtoOAExecutionEvent(
+                ctidTraderAccountId=42, executionType="ORDER_ACCEPTED"
+            )
+            event.order.orderId = 5
+            return event
+
+        data = dict(
+            environment="demo",
+            accountId="42",
+            instrumentId="7",
+            targetId="6",
+            action="close",
+            side="BUY",
+            remaining="2.50",
+            quantity="1.25",
+            commandId="c07962e3-1d9a-4586-be7c-dba86233102c",
+        )
+        with patch.object(broker, "_send_request", send):
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                client.headers["X-Account-Id"] = "42"
+                for failure in ("symbol", "book"):
+                    result = await client.post("/accounts/actions", json=data)
+                    self.assertEqual(result.status_code, 409)
+                    self.assertTrue(result.json()["detail"])
+                    self.assertEqual(sent, [])
+                failure = "reply"
+                result = await client.post("/accounts/actions", json=data)
+                self.assertEqual(result.json(), {"status": "unknown"})
+                failure = None
+                for quantity in ("1.251", "0.05", "1.21", "2.45", "2.55"):
+                    result = await client.post(
+                        "/accounts/actions", json=dict(data, quantity=quantity)
+                    )
+                    self.assertIn(result.status_code, (409, 422))
+                result = await client.post("/accounts/actions", json=data)
+                self.assertEqual(result.json(), {"status": "pending", "orderId": "5"})
+                self.assertEqual(sent, [(6, 125, data["commandId"])])
+                position.tradeData.volume = 125
+                self.assertEqual(
+                    (await client.post("/accounts/actions", json=data)).status_code, 409
+                )
+                access.can_trade = False
+                result = await client.post("/accounts/actions", json=data)
+                self.assertEqual(result.status_code, 403)
+                query = dict(data, orderId="5")
+                result = await client.post("/accounts/actions/readback", json=query)
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(result.json()["status"], "unknown")
+                history.deal.add(dealId=8, orderId=5, positionId=6, symbolId=7, filledVolume=125)
+                result = await client.post("/accounts/actions/readback", json=query)
+                self.assertEqual(result.json()["status"], "confirmed")
+                cancel = dict(data, action="cancel", targetId="5", quantity=None)
+                result = await client.post("/accounts/actions/readback", json=cancel)
+                self.assertEqual(result.json()["status"], "rejected")
+                history.order.orderStatus = 5
+                result = await client.post("/accounts/actions/readback", json=cancel)
+                self.assertEqual(result.json()["status"], "confirmed")
+                app.state.container.accounts.clear()
+                result = await client.post("/accounts/actions/readback", json=query)
+                self.assertEqual(result.status_code, 403)
+
+
+class SessionRaceTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        with patch.object(CtraderClient, "_create_client"):
+            broker = CtraderClient(Mock(account_id="42", host_type="demo", access_token="test"))
+        broker._client.send.side_effect = lambda request, **kwargs: request
+        app = FastAPI()
+        app.include_router(accounts.router)
+        book = api.ProtoOAReconcileRes(ctidTraderAccountId=42)
+        position = book.position.add(positionId=6)
+        position.tradeData.symbolId = 7
+        position.tradeData.tradeSide = 1
+        position.tradeData.volume = 250
+        book.order.add(orderId=6).tradeData.CopyFrom(position.tradeData)
+        self.sent = []
+        self.book = book
+        self.token = "initial"
+        broker.bind_account(42, lambda: self.token)
+        self.broker = broker
+        self.app = app
+
+        entry = Mock(available=True, host=Mock(broker_client=broker), read=self.verify)
+        app.state.container = Mock(accounts={"42": entry})
+
+    def interrupt(self):
+        if self.cause == "transport":
+            self.broker._on_disconnected(self.broker._client, "test disconnect")
+            return
+        if self.cause == "rotation":
+            self.token += "-new"
+            return
+        event = api.ProtoOAAccountDisconnectEvent(ctidTraderAccountId=42)
+        if self.cause == "other":
+            event.ctidTraderAccountId = 43
+        if self.cause == "rights":
+            event = api.ProtoOATraderUpdatedEvent(ctidTraderAccountId=42)
+            event.trader.accessRights = 1
+        if self.cause == "token":
+            event = api.ProtoOAAccountsTokenInvalidatedEvent(ctidTraderAccountIds=[42])
+        self.broker._on_message(self.broker._client, event)
+
+    async def verify(self):
+        if self.stage == "permission":
+            self.interrupt()
+        return Mock(can_trade=True)
+
+    async def reply(self, request):
+        if isinstance(request, api.ProtoOASymbolByIdReq):
+            symbols = api.ProtoOASymbolByIdRes(ctidTraderAccountId=42)
+            symbols.symbol.add(symbolId=7, minVolume=10, stepVolume=5, maxVolume=500)
+            return symbols
+        if isinstance(request, api.ProtoOAReconcileReq):
+            if self.stage == "reconcile":
+                self.interrupt()
+                await asyncio.sleep(0)
+                if self.cause == "reauthorized":
+                    self.broker._authorized_accounts.add(42)
+            return self.book
+        self.sent.append(request)
+        if self.stage == "reply":
+            self.interrupt()
+        result = api.ProtoOAExecutionEvent(ctidTraderAccountId=42, executionType="ORDER_ACCEPTED")
+        result.order.orderId = 5
+        return result
+
+    async def test_interruptions_before_and_after_dispatch(self):
+        self.broker._loop = asyncio.get_running_loop()
+        async with AsyncClient(
+            transport=ASGITransport(app=self.app), base_url="http://test"
+        ) as client:
+            client.headers["X-Account-Id"] = "42"
+            for action, quantity in (("close", "1.25"), ("cancel", None)):
+                data = dict(
+                    environment="demo",
+                    accountId="42",
+                    instrumentId="7",
+                    targetId="6",
+                    action=action,
+                    side="BUY",
+                    remaining="2.50",
+                    quantity=quantity,
+                    commandId="c07962e3-1d9a-4586-be7c-dba86233102c",
+                )
+                for stage, cause in (
+                    ("permission", "rights"),
+                    ("reconcile", "disconnect"),
+                    ("reconcile", "reauthorized"),
+                    ("reconcile", "token"),
+                    ("reconcile", "transport"),
+                    ("reconcile", "rotation"),
+                    ("reconcile", "rights"),
+                    ("reconcile", "other"),
+                    ("reply", "disconnect"),
+                ):
+                    self.sent.clear()
+                    self.broker._app_authenticated.set()
+                    self.broker._authorized_accounts.add(42)
+                    with (
+                        self.subTest(action=action, stage=stage, cause=cause),
+                        patch.object(Protobuf, "extract", lambda message: message),
+                        patch.object(self.broker, "_await_deferred", self.reply),
+                    ):
+                        self.stage, self.cause = stage, cause
+                        result = await client.post("/accounts/actions", json=data)
+                        if stage == "reply" or cause == "other":
+                            self.assertEqual(len(self.sent), 1)
+                            expected = "unknown" if stage == "reply" else "pending"
+                            self.assertEqual(result.json()["status"], expected)
+                        else:
+                            self.assertEqual(self.sent, [])
+                            self.assertEqual(result.status_code, 409)
+                            self.assertTrue(result.json()["detail"])
 
 
 if __name__ == "__main__":

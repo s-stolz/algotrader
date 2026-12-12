@@ -8,6 +8,7 @@ import httpx
 from bots import BotDirectory, bot_router
 from executions import Executions
 from fastapi import FastAPI, HTTPException, Response
+from manual_actions import ManualActions
 from pydantic import BaseModel, ConfigDict, ValidationError
 from pydantic.alias_generators import to_camel
 from redis.asyncio import Redis
@@ -43,6 +44,7 @@ class Snapshot(BaseModel):
     orders: list[Activity]
     deals: list[Activity]
     more_deals: bool
+    actions: list[dict] = []
     cursor: str | None = None
 
 
@@ -72,12 +74,44 @@ async def recover_snapshot(
     return recovered
 
 
+def install_actions(
+    app: FastAPI,
+    broker_url: str,
+    accessor_url: str | None,
+    transport: httpx.AsyncBaseTransport | None,
+    supervisor: Supervisor | None,
+) -> ManualActions | None:
+    if not supervisor or not accessor_url:
+        return None
+    actions = ManualActions(broker_url, accessor_url, transport, supervisor)
+    app.post("/actions")(actions.submit)
+    app.get("/actions/{command_id}")(actions.check)
+    return actions
+
+
+async def workspace_snapshot(
+    client: httpx.AsyncClient,
+    result: httpx.Response,
+    supervisor: Supervisor,
+    actions: ManualActions | None,
+    refresh: bool,
+) -> Snapshot:
+    snapshot = await recover_snapshot(client, result, supervisor)
+    if not snapshot.cursor:
+        raise ContinuityError
+    joined = await supervisor.join(snapshot.model_dump(by_alias=True), refresh)
+    if actions:
+        joined["actions"] = await actions.unresolved(
+            client, snapshot.environment, snapshot.account_id
+        )
+    return Snapshot.model_validate(joined)
+
+
 def create_app(
     broker_url: str,
     transport: httpx.AsyncBaseTransport | None = None,
     supervisor: Supervisor | None = None,
-    *,
-    database_url: str = "http://database-accessor-api:8080",
+    database_url: str | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app):
@@ -90,6 +124,8 @@ def create_app(
 
     app = FastAPI(title="Live Trading Service", lifespan=lifespan)
 
+    actions = install_actions(app, broker_url, database_url, transport, supervisor)
+    database_url = database_url or "http://database-accessor-api:8080"
     directory = BotDirectory(broker_url, database_url, transport)
 
     @app.get("/health")
@@ -108,11 +144,7 @@ def create_app(
                     raise HTTPException(403, "Unauthorized")
                 result.raise_for_status()
                 if supervisor:
-                    snapshot = await recover_snapshot(client, result, supervisor)
-                    if not snapshot.cursor:
-                        raise ContinuityError
-                    joined = await supervisor.join(snapshot.model_dump(by_alias=True), refresh)
-                    return Snapshot.model_validate(joined)
+                    return await workspace_snapshot(client, result, supervisor, actions, refresh)
                 return Snapshot.model_validate_json(result.content)
         except (httpx.HTTPError, ValidationError, ContinuityError, TimeoutError) as exc:
             raise HTTPException(503, "Broker disconnected") from exc

@@ -1,8 +1,12 @@
-import type { WorkspaceMessage } from '@/types/workspaceContracts';
+import { useManualActions } from './useManualActions';
+import type {
+  ActionResult,
+  WorkspaceMessage,
+} from '@/types/workspaceContracts';
 import { wsService } from '@/utils/websocketService';
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 
-interface Activity {
+export interface Activity {
   id: string;
   instrumentId: string;
   symbol: string;
@@ -11,7 +15,8 @@ interface Activity {
   price: string | null;
   time: number | null;
 }
-interface Account {
+export interface Account {
+  actions?: ActionResult[];
   cursor: string;
   accountId: string;
   broker: string;
@@ -39,6 +44,7 @@ export function utc(time: number | null) {
 
 export function useAccount() {
   const account = shallowRef<Account | null>(null);
+  const actions = useManualActions(account);
   const botRevision = ref(0);
   const connection = ref('Connecting');
   const stale = ref(true);
@@ -90,6 +96,7 @@ export function useAccount() {
       const snapshot: Account = await response.json();
       if (signal.aborted) return;
       account.value = snapshot;
+      actions.restore(snapshot);
       botRevision.value++;
       if (!snapshot.cursor) throw new Error();
       subscription = crypto.randomUUID();
@@ -129,7 +136,8 @@ export function useAccount() {
     if (message.cursor === current.cursor) return;
     if (message.previous !== current.cursor) return refresh();
     const next = { ...current, cursor: message.cursor };
-    if (message.kind === 'bot') botRevision.value++;
+    if (message.kind === 'action') actions.update(current, message);
+    else if (message.kind === 'bot') botRevision.value++;
     else if (message.kind === 'balance') next.balance = message.balance;
     else {
       const collection =
@@ -205,5 +213,13 @@ export function useAccount() {
       tone: 'success',
     } as const;
   });
-  return { account, connection, stale, refresh, status, botRevision };
+  return {
+    account,
+    connection,
+    stale,
+    refresh,
+    status,
+    botRevision,
+    ...actions,
+  };
 }

@@ -3,6 +3,7 @@ import logging
 import threading
 import time
 import uuid
+from functools import partial
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Mapping, Tuple, cast
 
 from app.application.interfaces import BrokerPort, MarketDataPort, TrendbarHandler
@@ -30,8 +31,9 @@ from app.infrastructure.ctrader_mappers import (
     map_trendbar,
     resolve_timeframe,
 )
-from app.infrastructure.ctrader_protocol import CtraderProtocol
+from app.infrastructure.ctrader_protocol import CommandNotSentError, CtraderProtocol, QueuedCommand
 from app.infrastructure.ctrader_symbol_cache import SymbolCache
+from app.infrastructure.manual_actions import Intervention
 from app.infrastructure.stream_registry import (
     TickSubscription,
     TrendbarSubscription,
@@ -141,6 +143,8 @@ class CtraderClient(BrokerPort, MarketDataPort):
         # Shutdown state
         self._connection_session = "v1:" + uuid.uuid4().hex
         self._account_sessions: dict[int, str] = {}
+        self._permission_versions: dict[int, int] = {}
+        self._reviewed_rows: dict[object, Intervention] = {}
         self._restore_again = False
         self._shutting_down = False
         self._subscription_restore_task: asyncio.Task[None] | None = None
@@ -229,6 +233,45 @@ class CtraderClient(BrokerPort, MarketDataPort):
         self._request_subscription_restoration()
 
     # ------------------------------------------------------------- BrokerPort
+
+    def trading_session(self, account_id: int) -> Callable[[], bool]:
+        session = self._transport_session(account_id)
+        permissions = self._permission_versions.get(account_id)
+        try:
+            token = self._token(account_id)
+        except (KeyError, RuntimeError) as exc:
+            raise CommandNotSentError() from exc
+
+        def current() -> bool:
+            try:
+                return (
+                    self.is_connected
+                    and not self._shutting_down
+                    and account_id in self._authorized_accounts
+                    and session == self._transport_session(account_id)
+                    and permissions == self._permission_versions.get(account_id)
+                    and token == self._token(account_id)
+                )
+            except (KeyError, RuntimeError):
+                return False
+
+        return current
+
+    async def intervene(
+        self, action: Intervention, readback: bool, *, eligible: Callable[[], bool] | None = None
+    ) -> dict:
+        if self._credentials.host_type != action.environment:
+            raise ValueError("Account environment changed")
+        if readback:
+            return await action.readback(self._send_request)
+        current = eligible or self.trading_session(int(action.account_id))
+        review = object()
+        self._reviewed_rows[review] = action
+        try:
+            send = partial(self._send_request, eligible=current, review=review)
+            return await action.submit(send)
+        finally:
+            self._reviewed_rows.pop(review, None)
 
     async def configured_snapshot(self, history_from: int | None = None) -> dict[str, Any]:
         account = self._credentials.account_id
@@ -822,6 +865,16 @@ class CtraderClient(BrokerPort, MarketDataPort):
         }
         self._request_subscription_restoration()
 
+    def _observe_eligibility(self, event: ProtoOAExecutionEvent | ProtoOATraderUpdatedEvent):
+        if isinstance(event, ProtoOAExecutionEvent):
+            # Snapshot active reviews because asyncio starts and finishes them off the reactor.
+            for review, action in self._reviewed_rows.copy().items():
+                if action.references_row_in(event):
+                    self._reviewed_rows.pop(review, None)
+        elif event.trader.HasField("accessRights"):
+            account = event.ctidTraderAccountId
+            self._permission_versions[account] = self._permission_versions.get(account, 0) + 1
+
     def _on_message(self, client: Client, message) -> None:
         if self._loop is None:
             return
@@ -853,6 +906,7 @@ class CtraderClient(BrokerPort, MarketDataPort):
                 ProtoOAExecutionEvent | ProtoOATraderUpdatedEvent, Protobuf.extract(message)
             )
             account = fact.ctidTraderAccountId
+            self._observe_eligibility(fact)
             if publisher := self.publishers.get(account):
                 self._loop.call_soon_threadsafe(
                     publisher.receive, fact, self._symbol_cache_for(account)
@@ -1003,16 +1057,40 @@ class CtraderClient(BrokerPort, MarketDataPort):
             raise RuntimeError("cTrader account session changed during request")
         return response
 
-    async def _send_request(self, message: Message, timeout: float | None = None) -> Message:
+    async def _send_request(
+        self,
+        message: Message,
+        timeout: float | None = None,
+        *,
+        command_id: str | None = None,
+        eligible: Callable[[], bool] | None = None,
+        review: object | None = None,
+    ) -> Message:
         effective_timeout = timeout if timeout and timeout > 0 else self._request_timeout
-        await asyncio.wait_for(self._app_authenticated.wait(), timeout=effective_timeout)
+        if eligible is None:
+            await asyncio.wait_for(self._app_authenticated.wait(), timeout=effective_timeout)
+        elif not eligible():
+            raise CommandNotSentError()
         timeout_seconds = int(effective_timeout)
         if timeout_seconds <= 0:
             timeout_seconds = 1
 
         transport_session = self._connection_session
-        deferred = self._client.send(message, responseTimeoutInSeconds=timeout_seconds)
-        response = await self._await_deferred(deferred)
+        queued = None
+        if command_id and eligible:
+            # The acknowledgement can itself change the row. Only guard the write.
+            queued = QueuedCommand(message, lambda: review in self._reviewed_rows and eligible())
+        deferred = self._client.send(
+            queued or message, responseTimeoutInSeconds=timeout_seconds, clientMsgId=command_id
+        )
+        try:
+            response = await self._await_deferred(deferred)
+        except Exception as exc:
+            if queued and not queued.dispatched:
+                raise CommandNotSentError() from exc
+            raise
+        if eligible and not eligible():
+            raise RuntimeError("Account session changed during request")
         if transport_session != self._connection_session:
             raise RuntimeError("cTrader connection changed during request")
 

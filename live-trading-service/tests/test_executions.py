@@ -111,7 +111,14 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     def upstream(self, request):
         path = request.url.path
-        if path == "/connections":
+        snapshots = {
+            "/symbols/": [dict(symbolId=7, symbolName="BTCUSD")],
+            "/accounts/configured": self.account,
+            "/manual-actions": [],
+        }
+        if path in snapshots:
+            result = snapshots[path]
+        elif path == "/connections":
             result = [
                 dict(
                     account_id="42",
@@ -121,10 +128,6 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
                     mode="HEDGED",
                 )
             ]
-        elif path == "/symbols/":
-            result = [dict(symbolId=7, symbolName="BTCUSD")]
-        elif path == "/accounts/configured":
-            result = self.account
         elif path == "/bots/demo/42":
             result = [
                 dict(id=1, instrument_id="7", configuration=self.config, history=self.history)

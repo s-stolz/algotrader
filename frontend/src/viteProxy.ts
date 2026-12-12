@@ -16,6 +16,13 @@ function serviceTarget(
   );
 }
 
+function allowRoutes(routes: RegExp): ProxyOptions['bypass'] {
+  return (request) => {
+    const path = request.url?.split('?')[0];
+    if (!path || !routes.test(path)) return false;
+  };
+}
+
 export function createDevServerProxy(
   env: DevServerEnv,
 ): Record<string, ProxyOptions> {
@@ -33,6 +40,9 @@ export function createDevServerProxy(
       rewrite: (path) => path.replace(/^\/api\/live/, ''),
     },
     '/api/broker': {
+      bypass: allowRoutes(
+        /^\/api\/broker\/(connection|symbols\/|setup\/instruments\/\d+)$/,
+      ),
       target: serviceTarget(
         env,
         'VITE_PROXY_BROKER_TARGET',
@@ -57,6 +67,9 @@ export function createDevServerProxy(
       rewrite: (path) => path.replace(/^\/api\/ingestion/, ''),
     },
     '/api/data-accessor': {
+      bypass: allowRoutes(
+        /^\/api\/data-accessor\/(markets(\/id\/\d+(\/coverage)?|\/[^/]+)?|candles\/[^/]+)$/,
+      ),
       target: serviceTarget(
         env,
         'VITE_PROXY_DATA_ACCESSOR_TARGET',

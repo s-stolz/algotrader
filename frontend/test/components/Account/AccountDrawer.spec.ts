@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import { afterEach, expect, it, vi } from 'vitest';
 import AccountDrawer from '@/components/Account/AccountDrawer.vue';
+import { readFileSync } from 'node:fs';
 import BaseSelect from '@/components/Common/BaseSelect.vue';
 import ExecutionLogPanel from '@/components/Backtest/execution-log/ExecutionLogPanel.vue';
 import { useExecutionLogStore } from '@/stores/executionLogStore';
@@ -174,4 +175,175 @@ it('distinguishes load failures from empty results during backtest and run retri
   await flushPromises();
   expect(wrapper.text()).not.toContain('Couldn’t load');
   expect(wrapper.text()).toContain('No completed execution log available.');
+});
+
+it('reviews one external row, cancels locally and keeps an uncertain close locked', async () => {
+  const { wsService } = await import('@/utils/websocketService');
+  let socket!: Socket;
+  let subscription = '';
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    onopen!: () => void;
+    onmessage!: (event: { data: string }) => void;
+    constructor() {
+      socket = this;
+    }
+    send(raw: string) {
+      const msg = JSON.parse(raw);
+      subscription = msg.subscription;
+      if (msg.type === 'subscribeWorkspace')
+        this.onmessage({
+          data: JSON.stringify({ ...msg, type: 'workspace', kind: 'ready' }),
+        });
+    }
+    close() {}
+  }
+  vi.stubGlobal('WebSocket', Socket);
+  wsService.connect('ws://example.test');
+  socket.onopen();
+  const wrapper = await drawer();
+  const row = {
+    id: '9007199254740993',
+    symbol: 'BTCUSD',
+    side: 'BUY',
+    quantity: '2.50',
+    instrumentId: '7',
+    price: '90000',
+    time: 1750000000123,
+  };
+  const state = {
+    accountId: '42',
+    broker: 'Northbank',
+    environment: 'demo',
+    mode: 'HEDGED',
+    cursor: '1-0',
+    time: Date.now(),
+    permission: 'Trading',
+    positions: [row],
+    orders: [{ ...row, id: '5' }],
+    deals: [],
+  };
+  const delayed = deferred<Response>();
+  const requests: Record<string, string>[] = [];
+  const fetch = vi.fn(async (url: string, options: RequestInit) => {
+    if (url.startsWith('/api/live/account')) return Response.json(state);
+    const intent = JSON.parse(String(options.body));
+    requests.push(intent);
+    if (intent.action === 'cancel') return delayed.promise;
+    return Response.json({ ...intent, status: 'unknown' });
+  });
+  vi.stubGlobal('fetch', fetch);
+  await flushPromises();
+  await wrapper.get('[aria-label="Refresh account"]').trigger('click');
+  await wrapper.setProps({ modelValue: true });
+  await flushPromises();
+  const close = wrapper.get('[aria-label="Close 9007199254740993"]');
+  function expectPinnedAction(button: Element) {
+    const styles = document.createElement('style');
+    styles.textContent = readFileSync(
+      'src/components/Account/drawer.css',
+      'utf8',
+    );
+    document.head.append(styles);
+    try {
+      const table = button.closest('table')!;
+      expect(getComputedStyle(table).overflow).toBe('visible');
+      expect(getComputedStyle(table.parentElement!).overflowX).toBe('auto');
+      const cell = getComputedStyle(button.closest('td')!);
+      expect(cell.position).toBe('sticky');
+      expect(cell.right).toBe('0px');
+    } finally {
+      styles.remove();
+    }
+  }
+  expectPinnedAction(close.element);
+  await close.trigger('click');
+  await flushPromises();
+  const dialog = () => document.querySelector('.command-dialog')!;
+  expect(dialog().textContent).toContain('Northbank · 42 · demo');
+  expect(dialog().textContent).toContain('BTCUSD');
+  expect(dialog().textContent).toContain('BUY');
+  const click = async (label: string) => {
+    Array.from(dialog().querySelectorAll('button'))
+      .find((b) => b.textContent === label)!
+      .click();
+    await flushPromises();
+  };
+  await click('Back');
+  expect(requests).toEqual([]);
+  await close.trigger('click');
+  await flushPromises();
+  const input = dialog().querySelector('input')!;
+  input.value = '1.25';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  await flushPromises();
+  await click('Confirm close');
+  expect(requests).toEqual([
+    {
+      commandId: expect.any(String),
+      action: 'close',
+      targetId: row.id,
+      instrumentId: '7',
+      accountId: '42',
+      environment: 'demo',
+      remaining: '2.50',
+      quantity: '1.25',
+      side: 'BUY',
+    },
+  ]);
+  expect(wrapper.text()).toContain('Outcome unknown');
+  expect(close.attributes('disabled')).toBeDefined();
+  await wrapper
+    .get('[data-section="Pending orders"] .n-menu-item-content')
+    .trigger('click');
+  const cancel = wrapper.get('[aria-label="Cancel 5"]');
+  expectPinnedAction(cancel.element);
+  await cancel.trigger('click');
+  await flushPromises();
+  await click('Confirm cancellation');
+  expect(requests[1]).toMatchObject({
+    action: 'cancel',
+    targetId: '5',
+    quantity: null,
+    accountId: '42',
+  });
+  expect(wrapper.text()).toContain('Pending');
+  socket.onmessage({
+    data: JSON.stringify({
+      type: 'workspace',
+      kind: 'action',
+      subscription,
+      previous: '1-0',
+      cursor: '2-0',
+      commandId: requests[1].commandId,
+      targetId: '5',
+      action: 'cancel',
+      status: 'rejected',
+      reason: 'Order already filled',
+    }),
+  });
+  await flushPromises();
+  expect(wrapper.text()).toContain('Rejected · Order already filled');
+  state.accountId = '43';
+  await wrapper.get('[aria-label="Refresh account"]').trigger('click');
+  await flushPromises();
+  delayed.resolve(Response.json({ ...requests[1], status: 'unknown' }));
+  await flushPromises();
+  expect(wrapper.text()).not.toContain('Order already filled');
+  expect(
+    wrapper.get('[aria-label="Cancel 5"]').attributes('disabled'),
+  ).toBeUndefined();
+  await wrapper
+    .get('[data-section="Positions"] .n-menu-item-content')
+    .trigger('click');
+  await wrapper.get('[aria-label="Close 9007199254740993"]').trigger('click');
+  await flushPromises();
+  await click('Confirm close');
+  expect(requests[2]).toMatchObject({
+    accountId: '43',
+    quantity: '2.50',
+    action: 'close',
+  });
+  wsService.close();
 });

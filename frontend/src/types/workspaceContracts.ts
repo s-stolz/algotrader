@@ -1,5 +1,12 @@
 import { isNonEmptyString, isRecord } from './transportValues';
 
+export interface ActionResult {
+  commandId: string;
+  targetId: string;
+  action: 'close' | 'cancel';
+  status: 'pending' | 'unknown' | 'confirmed' | 'rejected';
+  reason?: string;
+}
 type Envelope = { type: 'workspace'; subscription: string };
 type Delta = { cursor: string; previous: string };
 type ActivityChange = {
@@ -20,6 +27,7 @@ export type WorkspaceMessage = Envelope &
     | (Delta &
         (
           | ActivityChange
+          | ({ kind: 'action' } & ActionResult)
           | { kind: 'bot'; id: string }
           | { kind: 'removeOrder' | 'removePosition'; id: string }
           | { kind: 'balance'; balance: string }
@@ -38,6 +46,15 @@ export function isWorkspaceMessage(value: unknown): value is WorkspaceMessage {
   if (value.kind === 'ready') return true;
   if (!isNonEmptyString(value.previous)) return false;
   if (value.kind === 'balance') return isNonEmptyString(value.balance);
+  if (value.kind === 'action')
+    return (
+      isNonEmptyString(value.commandId) &&
+      isNonEmptyString(value.targetId) &&
+      (value.action === 'close' || value.action === 'cancel') &&
+      typeof value.status === 'string' &&
+      ['pending', 'unknown', 'confirmed', 'rejected'].includes(value.status) &&
+      (value.reason === undefined || typeof value.reason === 'string')
+    );
   if (!isNonEmptyString(value.id)) return false;
   if (value.kind === 'bot') return /^[1-9][0-9]*$/.test(value.id);
   if (value.kind === 'removeOrder' || value.kind === 'removePosition')

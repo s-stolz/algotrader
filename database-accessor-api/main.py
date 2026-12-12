@@ -16,6 +16,7 @@ from app.bots import router as bots_router
 from app.candle_pages import forward_candles
 from app.database import get_db
 from app.history_downloads.routes import router as history_download_router
+from app.manual_actions import router as manual_actions_router
 from app.market_sources import (
     BrokerVerificationUnavailableError,
     MarketSourceConflictError,
@@ -77,6 +78,7 @@ app.add_middleware(
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(RequestLoggingMiddleware)
 app.include_router(history_download_router)
+app.include_router(manual_actions_router)
 app.include_router(bots_router)
 
 

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from itertools import chain
 from pathlib import Path
 from unittest.mock import patch
 
@@ -44,6 +45,7 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
             from ctrader_open_api.messages import OpenApiMessages_pb2 as api
             from main import create_app
             from redis.asyncio import Redis
+            from redis.connection import Connection
             from workspace import Supervisor
             from workspace_events import WorkspaceBridge
 
@@ -89,7 +91,13 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
             moreDeals=False,
         )
 
+        unresolved = []
+
         async def snapshot(request):
+            if request.url.path == "/manual-actions":
+                self.assertEqual(request.url.params["environment"], "demo")
+                self.assertEqual(request.url.params["accountId"], "42")
+                return httpx.Response(200, json=unresolved)
             cursor = await publisher.checkpoint()
             if not state["deals"]:
                 publisher.receive(deal, SymbolCache())
@@ -99,7 +107,7 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 200, json=dict(state, cursor=cursor, session=publisher.session, historyFrom=start)
             )
 
-        app = create_app("http://broker", httpx.MockTransport(snapshot), supervisor)
+        app = create_app("http://broker", httpx.MockTransport(snapshot), supervisor, "http://db")
         messages = asyncio.Queue()
 
         class Socket:
@@ -194,6 +202,41 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
                         dict(kind="removePosition", id="6"),
                     ],
                 )
+                intervention = dict(
+                    commandId="c07962e3-1d9a-4586-be7c-dba86233102c",
+                    environment="demo",
+                    accountId="42",
+                    targetId="5",
+                    action="cancel",
+                    status="rejected",
+                    reason="Order already filled",
+                )
+                await supervisor.report_action(intervention)
+                update = await receive("action")
+                self.assertEqual(update["reason"], "Order already filled")
+                entry = (await supervisor.workspace.xrevrange(bridge.key, count=1))[0][1]
+                self.assertEqual(
+                    entry,
+                    dict(
+                        kind="action",
+                        commandId=intervention["commandId"],
+                        targetId="5",
+                        action="cancel",
+                        status="rejected",
+                        reason="Order already filled",
+                    ),
+                )
+                encoded = Connection().pack_command(
+                    "XADD",
+                    bridge.key,
+                    "MAXLEN",
+                    "~",
+                    "17",
+                    "*",
+                    *chain.from_iterable(entry.items()),
+                )
+                self.assertLessEqual(sum(map(len, encoded)), 320)
+                unresolved.append(dict(intervention, targetId="55", status="unknown", reason=None))
                 state["deals"].append(dict(joined["deals"][0], id="8"))
                 await bridge.redis.connection_pool.disconnect()
                 await supervisor.workspace.xtrim(bridge.key, maxlen=0, approximate=False)
@@ -202,10 +245,12 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 )
                 await receive("gap")
                 restored = (await client.get("/account?refresh=true")).json()
+                self.assertEqual(restored["actions"], unresolved)
                 self.assertEqual(restored["balance"], "53")
                 self.assertEqual(len(restored["deals"]), 2)
                 bridge.subscribe(socket, dict(restored, subscription="second"))
                 self.assertEqual((await receive("ready"))["subscription"], "second")
+                await self.check_retention(supervisor, bridge.key, intervention, receive)
                 for _ in range(250):
                     publisher.enqueue({"kind": "checkpoint"})
                 await publisher.checkpoint()
@@ -215,3 +260,9 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
             await supervisor.close()
             await publisher.close()
             await broker.aclose()
+
+    async def check_retention(self, supervisor, key, intervention, receive):
+        for i in range(130):
+            await supervisor.report_action(dict(intervention, targetId=str(100 + i)))
+            await receive("action")
+        self.assertLess(await supervisor.workspace.xlen(key), 130)

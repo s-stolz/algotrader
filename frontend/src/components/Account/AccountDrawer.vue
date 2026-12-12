@@ -15,14 +15,31 @@ import RefreshOutline from '@vicons/ionicons5/es/RefreshOutline';
 import { useAccount, utc } from './useAccount';
 import StatusTag from './StatusTag.vue';
 import BacktestHistory from './BacktestHistory.vue';
+import RowAction from './RowAction.vue';
+import { unresolved, labels } from './useManualActions';
 import BotPanel from './bots/BotPanel.vue';
 import { accountKey, identity, type Account } from './bots/botConfiguration';
 import './drawer.css';
 const log = useExecutionLogStore();
-const { account, connection, stale, status, refresh, botRevision } =
-  useAccount();
+const {
+  account,
+  connection,
+  stale,
+  status,
+  refresh,
+  results,
+  submit,
+  check,
+  botRevision,
+} = useAccount();
 const expanded = defineModel<boolean>({ required: true });
 const section = ref('Positions');
+const action = computed(() =>
+  section.value === 'Positions' ? 'close' : 'cancel',
+);
+const outcomes = computed(() =>
+  results.value.filter((result) => result.action === action.value),
+);
 const botAccount = ref<Account>();
 const viewed = computed(
   () =>
@@ -212,33 +229,78 @@ if (log.consumesSpace) open('Trades');
             class="drawer-empty"
             :description="'No ' + section.toLowerCase()"
           />
-          <n-table
+          <div
             v-else
-            :bordered="false"
-            :single-line="true"
-            size="small"
+            class="activity-scroll"
+            ><n-table
+              :bordered="false"
+              :single-line="true"
+              size="small"
+            >
+              <thead
+                ><tr
+                  ><th>Instrument</th><th>Side</th><th>Units</th><th>Price</th
+                  ><th>Time</th><th>ID</th
+                  ><th
+                    v-if="section !== 'Deals'"
+                    class="action-cell"
+                    aria-label="Row action"
+                  ></th></tr
+              ></thead>
+              <tbody
+                ><tr
+                  v-for="row in rows"
+                  :key="row.id"
+                  ><td
+                    >{{ row.symbol }}<small>{{ row.instrumentId }}</small></td
+                  >
+                  <td>{{ row.side }}</td
+                  ><td>{{ row.quantity }}</td
+                  ><td>{{ row.price ?? '—' }}</td
+                  ><td>{{ utc(row.time) }}</td
+                  ><td>{{ row.id }}</td>
+                  <td
+                    v-if="section !== 'Deals'"
+                    class="action-cell"
+                  >
+                    <RowAction
+                      :row="row"
+                      :account="account"
+                      :action="action"
+                      :disabled="
+                        status.label !== 'Ready' ||
+                        outcomes.some(
+                          (item) =>
+                            item.targetId === row.id && unresolved(item),
+                        )
+                      "
+                      @submit="submit"
+                    /> </td></tr
+              ></tbody> </n-table
+          ></div>
+          <div
+            v-if="section !== 'Deals' && outcomes.length"
+            class="command-results"
+            role="status"
           >
-            <thead
-              ><tr
-                ><th>Instrument</th><th>Side</th><th>Quantity</th><th>Price</th
-                ><th>Time</th><th>ID</th></tr
-              ></thead
+            <div
+              v-for="item in outcomes"
+              :key="item.commandId"
             >
-            <tbody
-              ><tr
-                v-for="row in rows"
-                :key="row.id"
-                ><td
-                  >{{ row.symbol }}<small>{{ row.instrumentId }}</small></td
-                >
-                <td>{{ row.side }}</td
-                ><td>{{ row.quantity }}</td
-                ><td>{{ row.price ?? '—' }}</td
-                ><td>{{ utc(row.time) }}</td
-                ><td>{{ row.id }}</td></tr
-              ></tbody
-            >
-          </n-table>
+              {{ item.symbol }} · {{ item.targetId }} ·
+              {{ item.action === 'close' ? 'Close' : 'Cancel' }}
+              {{ item.quantity ?? item.remaining }}
+              <b>{{ labels[item.status] }}</b
+              >{{ item.reason ? ' · ' + item.reason : '' }}
+              <n-button
+                v-if="unresolved(item)"
+                size="tiny"
+                quaternary
+                @click="check(item)"
+                >Check outcome</n-button
+              >
+            </div>
+          </div>
         </template>
       </div>
       <footer
