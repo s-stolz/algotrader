@@ -4,6 +4,7 @@ from time import time_ns
 from typing import Annotated, Literal
 from uuid import UUID
 
+from app import bot_trades
 from app.database import get_db
 from app.models import json_document, metadata
 from fastapi import APIRouter, Depends, HTTPException, Path
@@ -69,6 +70,7 @@ async def list_bots(environment: Environment, account_id: AccountId, db: Databas
             saved[row["bot_id"]].setdefault("history", []).append(
                 {column.name: row[column.name] for column in history_columns}
             )
+    await bot_trades.attach_trades(db, saved)
     return list(saved.values())
 
 
@@ -215,3 +217,42 @@ async def stop_bot(
         raise HTTPException(404, "Execution not found")
     await db.commit()
     return saved
+
+
+@router.post("/{bot_id}/commands")
+async def reserve_command(
+    environment: Environment,
+    account_id: AccountId,
+    bot_id: int,
+    command: bot_trades.Command,
+    db: Database,
+):
+    run = await db.execute(
+        select(executions)
+        .filter_by(
+            environment=environment,
+            account_id=account_id,
+            bot_id=bot_id,
+            execution_id=str(command.execution_id),
+        )
+        .where(running, executions.c.started_ms < command.boundary_ms)
+        .with_for_update()
+    )
+    if not run.first():
+        raise HTTPException(409, "Execution no longer eligible")
+    await bot_trades.reserve(db, command)
+    return {"status": "pending"}
+
+
+@router.patch("/{bot_id}/commands/{command_id}")
+async def record_outcome(
+    environment: Environment,
+    account_id: AccountId,
+    bot_id: int,
+    command_id: UUID,
+    outcome: bot_trades.Outcome,
+    db: Database,
+):
+    account = dict(environment=environment, account_id=account_id)
+    eligible = select(executions.c.execution_id).filter_by(**account, bot_id=bot_id)
+    return await bot_trades.record(db, account, eligible, command_id, outcome)

@@ -34,6 +34,7 @@ from app.infrastructure.ctrader_mappers import (
 )
 from app.infrastructure.ctrader_protocol import CommandNotSentError, CtraderProtocol, QueuedCommand
 from app.infrastructure.ctrader_symbol_cache import SymbolCache
+from app.infrastructure.demo_orders import DemoOrder, Quotes
 from app.infrastructure.manual_actions import Intervention
 from app.infrastructure.stream_registry import (
     TickSubscription,
@@ -69,6 +70,7 @@ from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOASpotEvent,
     ProtoOASubscribeLiveTrendbarReq,
     ProtoOASubscribeSpotsReq,
+    ProtoOASymbolChangedEvent,
     ProtoOATraderReq,
     ProtoOATraderRes,
     ProtoOATraderUpdatedEvent,
@@ -148,7 +150,8 @@ class CtraderClient(BrokerPort, MarketDataPort):
         self._connection_session = "v1:" + uuid.uuid4().hex
         self._account_sessions: dict[int, str] = {}
         self._permission_versions: dict[int, int] = {}
-        self._reviewed_rows: dict[object, Intervention] = {}
+        self.quotes = Quotes()
+        self._reviewed_rows: dict[object, Intervention | DemoOrder] = {}
         self._restore_again = False
         self._shutting_down = False
         self._subscription_restore_task: asyncio.Task[None] | None = None
@@ -260,6 +263,43 @@ class CtraderClient(BrokerPort, MarketDataPort):
                 return False
 
         return current
+
+    def _demo_instrument_available(self, command: DemoOrder) -> bool:
+        cache = self._symbol_cache_for(int(command.account_id))
+        descriptor = cache.get_by_id(int(command.instrument_id))
+        return (
+            self._credentials.host_type == "demo"
+            and descriptor is not None
+            and descriptor.symbol_name == "BTCUSD"
+            and descriptor.enabled is True
+            and cache.get_by_name("BTCUSD") == descriptor
+        )
+
+    def _review_current(self, review: object | None) -> bool:
+        if review is None:
+            return False
+        action = self._reviewed_rows.get(review)
+        if isinstance(action, DemoOrder):
+            return self._demo_instrument_available(action)
+        return action is not None
+
+    async def demo_order(self, command: DemoOrder, eligible: Callable[[], bool], check: bool):
+        account = int(command.account_id)
+        if not self._demo_instrument_available(command):
+            raise ValueError("Demo instrument unavailable")
+        session = self._transport_session(account)
+        review = object()
+        self._reviewed_rows[review] = command
+        try:
+            send = partial(self._send_request, eligible=eligible, review=review)
+            if check:
+                digits = await command.verify(send, self.quotes, session)
+                if not self._review_current(review) or not eligible():
+                    raise CommandNotSentError()
+                return dict(tick_size=format(10**-digits, f".{digits}f"))
+            return await command.submit(send, self.quotes, session)
+        finally:
+            self._reviewed_rows.pop(review, None)
 
     async def intervene(
         self, action: Intervention, readback: bool, *, eligible: Callable[[], bool] | None = None
@@ -907,9 +947,20 @@ class CtraderClient(BrokerPort, MarketDataPort):
             for review, action in self._reviewed_rows.copy().items():
                 if action.references_row_in(event):
                     self._reviewed_rows.pop(review, None)
-        elif isinstance(event, ProtoOATraderUpdatedEvent) and event.trader.HasField("accessRights"):
+        elif isinstance(event, ProtoOATraderUpdatedEvent) and (
+            event.trader.HasField("accessRights") or event.trader.HasField("accountType")
+        ):
             account = event.ctidTraderAccountId
             self._permission_versions[account] = self._permission_versions.get(account, 0) + 1
+
+    def _invalidate_symbol_reviews(self, change: ProtoOASymbolChangedEvent) -> None:
+        for review, action in self._reviewed_rows.copy().items():
+            if (
+                isinstance(action, DemoOrder)
+                and int(action.account_id) == change.ctidTraderAccountId
+                and int(action.instrument_id) in change.symbolId
+            ):
+                self._reviewed_rows.pop(review, None)
 
     def _on_message(self, client: Client, message) -> None:
         if self._loop is None:
@@ -951,16 +1002,22 @@ class CtraderClient(BrokerPort, MarketDataPort):
                 )
             return
 
-        if payload_type == ProtoOASpotEvent().payloadType:
-            event = cast(ProtoOASpotEvent, Protobuf.extract(message))
-            transport_session = self._transport_session(event.ctidTraderAccountId)
-            asyncio.run_coroutine_threadsafe(self._emit_tick(event, transport_session), self._loop)
-
-            if event.trendbar:
-                asyncio.run_coroutine_threadsafe(
-                    self._emit_trendbars(event, transport_session), self._loop
-                )
+        if payload_type == ProtoOASymbolChangedEvent().payloadType:
+            self._invalidate_symbol_reviews(
+                cast(ProtoOASymbolChangedEvent, Protobuf.extract(message))
+            )
             return
+
+        if payload_type == ProtoOASpotEvent().payloadType:
+            self._receive_spot(cast(ProtoOASpotEvent, Protobuf.extract(message)), self._loop)
+
+    def _receive_spot(self, event: ProtoOASpotEvent, loop: asyncio.AbstractEventLoop) -> None:
+        session = self._transport_session(event.ctidTraderAccountId)
+        # The reactor can drain queued orders before asyncio delivers the tick.
+        self.quotes.observe(event, session)
+        asyncio.run_coroutine_threadsafe(self._emit_tick(event, session), loop)
+        if event.trendbar:
+            asyncio.run_coroutine_threadsafe(self._emit_trendbars(event, session), loop)
 
     async def _emit_tick(
         self, event: ProtoOASpotEvent, transport_session: str | None = None
@@ -1105,6 +1162,7 @@ class CtraderClient(BrokerPort, MarketDataPort):
         command_id: str | None = None,
         eligible: Callable[[], bool] | None = None,
         review: object | None = None,
+        dispatch_ready: Callable[[], bool] | None = None,
     ) -> Message:
         effective_timeout = timeout if timeout and timeout > 0 else self._request_timeout
         if eligible is None:
@@ -1119,7 +1177,14 @@ class CtraderClient(BrokerPort, MarketDataPort):
         queued = None
         if command_id and eligible:
             # The acknowledgement can itself change the row. Only guard the write.
-            queued = QueuedCommand(message, lambda: review in self._reviewed_rows and eligible())
+            queued = QueuedCommand(
+                message,
+                lambda: (
+                    self._review_current(review)
+                    and eligible()
+                    and (dispatch_ready is None or dispatch_ready())
+                ),
+            )
         deferred = self._client.send(
             queued or message, responseTimeoutInSeconds=timeout_seconds, clientMsgId=command_id
         )

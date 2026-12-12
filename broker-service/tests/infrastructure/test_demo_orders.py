@@ -1,0 +1,135 @@
+import time
+import unittest
+from uuid import uuid4
+
+from app.infrastructure.demo_orders import DemoOrder, Quotes
+from ctrader_open_api.messages import OpenApiMessages_pb2 as api
+
+
+class DemoOrdersTests(unittest.IsolatedAsyncioTestCase):
+    async def test_quote_times_are_independent_per_side_and_session(self):
+        now = time.time_ns() // 1_000_000
+        quotes = Quotes()
+        command = DemoOrder(
+            account_id="42",
+            instrument_id="7",
+            side="BUY",
+            quantity="0.05",
+            command_id=uuid4(),
+            boundary_ms=now,
+        )
+
+        def observe(session, age, **prices):
+            quotes.observe(
+                api.ProtoOASpotEvent(
+                    ctidTraderAccountId=42, symbolId=7, timestamp=now - age, **prices
+                ),
+                session,
+            )
+
+        observe("previous", 0, bid=10100000, ask=10200000)
+        observe("current", 100, bid=10100000)
+        self.assertFalse(quotes.ready(command, "current", 2))
+        observe("current", 500, ask=10200000)
+        self.assertTrue(quotes.ready(command, "current", 2))
+        observe("current", 200, bid=9900000, ask=10000000)
+        self.assertFalse(quotes.ready(command, "current", 2))
+        observe("current", 100, bid=9900000)
+        self.assertTrue(quotes.ready(command, "current", 2))
+
+    async def test_whole_prices_do_not_substitute_for_missing_tick_precision(self):
+        now = time.time_ns() // 1_000_000
+        quotes = Quotes()
+        quotes.observe(
+            api.ProtoOASpotEvent(
+                ctidTraderAccountId=42, symbolId=7, bid=10100000, ask=10200000, timestamp=now
+            ),
+            "session",
+        )
+        command = DemoOrder(
+            account_id="42",
+            instrument_id="7",
+            side="BUY",
+            quantity="0.05",
+            command_id=uuid4(),
+            boundary_ms=now,
+        )
+        symbols = api.ProtoOASymbolByIdRes(ctidTraderAccountId=42)
+        symbol = symbols.symbol.add(symbolId=7, minVolume=5, maxVolume=100, stepVolume=5)
+
+        async def send(request):
+            return symbols
+
+        with self.assertRaises(ValueError):
+            await command.verify(send, quotes, "session")
+        symbol.digits = 0
+        self.assertEqual(await command.verify(send, quotes, "session"), 0)
+
+    async def test_only_fresh_two_sided_tradable_quotes_allow_a_representable_order(self):
+        now = time.time_ns() // 1_000_000
+        quotes = Quotes()
+        command = DemoOrder(
+            account_id="42",
+            instrument_id="7",
+            side="BUY",
+            quantity="0.05",
+            command_id=uuid4(),
+            boundary_ms=now,
+        )
+        requests = []
+        error = None
+        symbols = api.ProtoOASymbolByIdRes(ctidTraderAccountId=42)
+        symbol = symbols.symbol.add(symbolId=7, digits=2, minVolume=5, maxVolume=100, stepVolume=5)
+
+        async def send(request, **kwargs):
+            if isinstance(request, api.ProtoOASymbolByIdReq):
+                return symbols
+            requests.append((request, kwargs))
+            if error:
+                return error
+            event = api.ProtoOAExecutionEvent(ctidTraderAccountId=42)
+            event.order.orderId = 19
+            return event
+
+        def ready():
+            return quotes.ready(command, "session", 2)
+
+        for bid, ask, timestamp in (
+            (0, 10200000, now),
+            (10100000, 10200000, now - 30000),
+            (10200000, 10100000, now),
+        ):
+            quotes.observe(
+                api.ProtoOASpotEvent(
+                    ctidTraderAccountId=42, symbolId=7, bid=bid, ask=ask, timestamp=timestamp
+                ),
+                "session",
+            )
+            self.assertFalse(ready())
+        quotes.observe(
+            api.ProtoOASpotEvent(
+                ctidTraderAccountId=42, symbolId=7, bid=10100000, ask=10200000, timestamp=now
+            ),
+            "session",
+        )
+        self.assertTrue(ready())
+        self.assertFalse(quotes.ready(command, "previous", 2))
+        symbol.stepVolume = 2
+        with self.assertRaises(ValueError):
+            await command.submit(send, quotes, "session")
+        symbol.stepVolume = 5
+        result = await command.submit(send, quotes, "session")
+        self.assertEqual(result, dict(status="pending", order_id="19"))
+        self.assertEqual(len(requests), 1)
+        request, kwargs = requests[0]
+        self.assertEqual(request.clientOrderId, str(command.command_id))
+        self.assertEqual(kwargs["command_id"], request.clientOrderId)
+        self.assertEqual((request.volume, request.symbolId, request.tradeSide), (5, 7, 1))
+
+        error = api.ProtoOAOrderErrorEvent(ctidTraderAccountId=43, errorCode="NO_MONEY")
+        self.assertEqual(await command.submit(send, quotes, "session"), dict(status="unknown"))
+        error.ctidTraderAccountId = 42
+        self.assertEqual(
+            await command.submit(send, quotes, "session"),
+            dict(status="rejected", reason="NO_MONEY"),
+        )

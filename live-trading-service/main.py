@@ -50,7 +50,14 @@ class Snapshot(BaseModel):
     cursor: str | None = None
 
 
+class BrokerDeal(Activity):
+    client_order_id: str | None = None
+    order_id: str | None = None
+    position_id: str | None = None
+
+
 class BrokerSnapshot(Snapshot):
+    deals: list[BrokerDeal]
     valuation: dict | None = None
     history_from: int
     session: str

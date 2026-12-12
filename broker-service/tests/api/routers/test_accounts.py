@@ -1,16 +1,23 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import unittest
+from dataclasses import replace
+from importlib import import_module
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from app.api.dependencies import get_account_service
 from app.api.routers import accounts
 from app.application.services.account_service import AccountService
+from app.domain.models import Account
+from app.domain.value_objects import SymbolDescriptor, SymbolId
 from app.infrastructure.account_events import AccountPublisher
 from app.infrastructure.ctrader_client import CtraderClient, Protobuf
 from ctrader_open_api.messages import OpenApiMessages_pb2 as api
+from ctrader_open_api.messages.OpenApiModelMessages_pb2 import ProtoOAAccountType
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
@@ -120,12 +127,16 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
         deals = api.ProtoOADealListRes(ctidTraderAccountId=account)
         deals.deal.add(
             dealId=account + 4,
+            orderId=101,
             symbolId=2,
             filledVolume=123,
             executionTimestamp=1750000000123,
             executionPrice=102.123456789,
         )
+        orders = api.ProtoOAOrderListRes(ctidTraderAccountId=account)
+        orders.order.add(orderId=101, clientOrderId="entry")
         replies = dict(
+            OrderList=orders,
             SymbolsForConversion=conversion,
             GetAccountListByAccessToken=token,
             Trader=trader,
@@ -219,6 +230,7 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(data["orders"][0]["quantity"], "11.11")
                 self.assertEqual(data["deals"][0]["id"], str(account + 4))
+                self.assertEqual(data["deals"][0]["clientOrderId"], "entry")
                 self.assertEqual(data["deals"][0]["time"], 1750000000123)
                 self.assertEqual(data["deals"][0]["price"], "102.123456789")
                 self.assertEqual([d["id"] for d in data["deals"]], [str(account + 4), "3"])
@@ -230,6 +242,327 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.get("/accounts/configured")).status_code, 503)
                 token.ClearField("ctidTraderAccount")
                 self.assertEqual((await client.get("/accounts/configured")).status_code, 403)
+
+
+class DemoOrderTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        with patch.object(CtraderClient, "_create_client"):
+            broker = CtraderClient(Mock(account_id="42", host_type="demo", access_token="test"))
+        broker._app_authenticated.set()
+        broker._authorized_accounts.add(42)
+        broker.bind_account(42, lambda: "test")
+        broker._symbol_cache_for(42).store_descriptor(SymbolDescriptor(SymbolId(7), "BTCUSD", True))
+        self.now = 1_750_000_000_000
+        self.enterContext(patch("app.infrastructure.demo_orders.time")).time_ns.side_effect = (
+            lambda: self.now * 1_000_000
+        )
+        self.broker = broker
+        self.quote()
+        broker._loop = asyncio.get_running_loop()
+        self.before_write = Mock()
+        self.queue_delay = self.response_delay = 0
+        self.sent = []
+        broker._client.send.side_effect = lambda request, **kwargs: request
+        self.enterContext(patch.object(broker, "_await_deferred", self.reply))
+        self.enterContext(patch.object(Protobuf, "extract", lambda message: message))
+        self.account = Account(
+            account_id=42,
+            mode="hedged",
+            permission_scope="SCOPE_TRADE",
+            access_rights="FULL_ACCESS",
+        )
+        self.entry = Mock(
+            environment="demo",
+            available=True,
+            host=Mock(broker_client=broker),
+            read=AsyncMock(return_value=self.account),
+        )
+        app = FastAPI()
+        app.include_router(accounts.router)
+        app.state.container = Mock(accounts={"42": self.entry})
+        self.client = await self.enterAsyncContext(
+            AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+        )
+        self.client.headers["X-Account-Id"] = "42"
+        self.command = dict(
+            account_id="42",
+            instrument_id="7",
+            boundary_ms=self.now,
+            side="BUY",
+            quantity="0.05",
+            close_id=None,
+            command_id="c07962e3-1d9a-4586-be7c-dba86233102c",
+        )
+
+    def quote(self, age=0):
+        self.broker.quotes.observe(
+            api.ProtoOASpotEvent(
+                ctidTraderAccountId=42,
+                symbolId=7,
+                bid=10100000,
+                ask=10200000,
+                timestamp=self.now - age,
+            ),
+            self.broker._transport_session(42),
+        )
+
+    async def reply(self, request):
+        if isinstance(request, api.ProtoOASymbolByIdReq):
+            symbols = api.ProtoOASymbolByIdRes(ctidTraderAccountId=42)
+            symbols.symbol.add(symbolId=7, digits=2, minVolume=5, stepVolume=5, maxVolume=100)
+            return symbols
+        if isinstance(request, api.ProtoOAReconcileReq):
+            book = api.ProtoOAReconcileRes(ctidTraderAccountId=42)
+            trade = book.position.add(positionId=6).tradeData
+            trade.symbolId, trade.tradeSide, trade.volume = 7, 1, 5
+            return book
+        self.now += self.queue_delay
+        self.before_write()
+        if request.cancel_before_write():
+            raise TimeoutError
+        self.sent.append(request.message)
+        self.now += self.response_delay
+        result = api.ProtoOAExecutionEvent(ctidTraderAccountId=42, executionType="ORDER_ACCEPTED")
+        result.order.orderId = 4 + len(self.sent)
+        return result
+
+    async def test_queued_orders_require_the_latest_quote_to_match_the_verified_tick(self):
+        for close_id, side in ((None, "BUY"), ("6", "SELL")):
+            for price, allowed in ((10100001, False), (10101000, True)):
+                with self.subTest(close_id=close_id, price=price):
+                    self.sent.clear()
+                    self.quote()
+                    update = api.ProtoOASpotEvent(
+                        ctidTraderAccountId=42, symbolId=7, bid=price, timestamp=self.now
+                    )
+                    self.before_write.side_effect = lambda event=update: self.broker.quotes.observe(
+                        event, self.broker._transport_session(42)
+                    )
+                    response = await self.client.post(
+                        "/accounts/demo-orders",
+                        json=dict(self.command, close_id=close_id, side=side),
+                    )
+                    self.assertEqual(len(self.sent), int(allowed))
+                    self.assertEqual(response.status_code, 200 if allowed else 409)
+
+    async def test_delayed_side_cannot_uncross_a_queued_order_or_enable_a_new_check(self):
+        url = "/accounts/demo-orders"
+
+        def spot(age, **price):
+            event = api.ProtoOASpotEvent(
+                ctidTraderAccountId=42, symbolId=7, timestamp=self.now - age, **price
+            )
+            self.broker._on_message(self.broker._client, event)
+
+        def delayed_bid():
+            spot(0, bid=10300000)
+            spot(1000, bid=10100000)
+
+        def delayed_ask():
+            spot(0, ask=10000000)
+            spot(1000, ask=10200000)
+
+        for change, close_id, side in ((delayed_bid, None, "BUY"), (delayed_ask, "6", "SELL")):
+            with self.subTest(side=side):
+                self.sent.clear()
+                self.before_write.side_effect = change
+                payload = dict(self.command, close_id=close_id, side=side)
+                self.assertEqual((await self.client.post(url, json=payload)).status_code, 409)
+                self.assertEqual(self.sent, [])
+                check = await self.client.post(url, params={"check": "true"}, json=payload)
+                self.assertEqual(check.status_code, 409)
+                self.before_write.side_effect = None
+                self.now += 1
+                self.quote()
+                self.assertEqual((await self.client.post(url, json=payload)).status_code, 200)
+                self.assertEqual(len(self.sent), 1)
+
+    async def test_transport_checks_received_spot_before_async_tick_delivery(self):
+        update = api.ProtoOASpotEvent(
+            ctidTraderAccountId=42, symbolId=7, ask=10200001, timestamp=self.now
+        )
+        self.before_write.side_effect = lambda: self.broker._on_message(self.broker._client, update)
+        response = await self.client.post("/accounts/demo-orders", json=self.command)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(response.status_code, 409)
+
+    async def test_demo_admission_cannot_outlive_its_account_or_instrument_review(self):
+        rights = api.ProtoOATraderUpdatedEvent(ctidTraderAccountId=42)
+        rights.trader.accessRights = 1
+        mode = api.ProtoOATraderUpdatedEvent(ctidTraderAccountId=42)
+        mode.trader.accountType = ProtoOAAccountType.Value("NETTED")
+        symbol = api.ProtoOASymbolChangedEvent(ctidTraderAccountId=42, symbolId=[7])
+        disconnect = api.ProtoOAAccountDisconnectEvent(ctidTraderAccountId=42)
+
+        async def change_during_verification(request):
+            if isinstance(request, api.ProtoOASymbolByIdReq):
+                self.broker._on_message(self.broker._client, change)
+            return await self.reply(request)
+
+        with patch.object(self.broker, "_await_deferred", change_during_verification):
+            for check in ("true", "false"):
+                for change in (rights, mode, symbol, disconnect):
+                    with self.subTest(check=check, change=change):
+                        self.broker._authorized_accounts.add(42)
+                        self.quote()
+                        response = await self.client.post(
+                            "/accounts/demo-orders", params={"check": check}, json=self.command
+                        )
+                        self.assertEqual(self.sent, [])
+                        self.assertEqual(response.status_code, 409)
+
+    async def test_queued_order_is_canceled_if_its_instrument_or_account_mode_changes(self):
+        mode = api.ProtoOATraderUpdatedEvent(ctidTraderAccountId=42)
+        mode.trader.accountType = ProtoOAAccountType.Value("NETTED")
+        symbol = api.ProtoOASymbolChangedEvent(ctidTraderAccountId=42, symbolId=[7])
+        cache = self.broker._symbol_cache_for(42)
+        for change in (
+            lambda: self.broker._on_message(self.broker._client, mode),
+            lambda: self.broker._on_message(self.broker._client, symbol),
+            lambda: cache.store_descriptor(SymbolDescriptor(SymbolId(7), "BTCUSD", False)),
+        ):
+            with self.subTest(change=change):
+                self.sent.clear()
+                self.before_write.side_effect = change
+                response = await self.client.post("/accounts/demo-orders", json=self.command)
+                self.assertEqual(self.sent, [])
+                self.assertEqual(response.status_code, 409)
+
+    async def test_expired_quote_or_boundary_blocks_dispatch_but_preserves_acknowledgement(self):
+        for age, offset in ((9900, 0), (0, 29900)):
+            for before in (True, False):
+                with self.subTest(age=age, offset=offset, before=before):
+                    self.sent.clear()
+                    self.now += age
+                    self.quote(age)
+                    self.queue_delay = 200 if before else 0
+                    self.response_delay = 0 if before else 200
+                    response = await self.client.post(
+                        "/accounts/demo-orders",
+                        json=dict(
+                            self.command, boundary_ms=self.now - offset, close_id="6", side="SELL"
+                        ),
+                    )
+                    if before:
+                        self.assertEqual(self.sent, [])
+                        self.assertEqual(response.status_code, 409)
+                    else:
+                        self.assertEqual(len(self.sent), 1)
+                        self.assertIsInstance(self.sent[0], api.ProtoOAClosePositionReq)
+                        self.assertEqual(response.json(), {"status": "pending", "order_id": "5"})
+
+    async def test_delayed_close_acknowledgement_links_the_deal_and_allows_a_fresh_signal(self):
+        live = Path(__file__).resolve().parents[4] / "live-trading-service"
+        with patch.object(sys, "path", [str(live), *sys.path]):
+            demo = import_module("demo_execution")
+
+        fills = []
+
+        async def request(method, url, **kwargs):
+            if url == "http://test/accounts/demo-orders":
+                response = await self.client.request(method, url, **kwargs)
+                return response.raise_for_status().json()
+            if "fill" in kwargs["json"]:
+                fills.append(kwargs["json"]["fill"])
+                return {"status": "filled"}
+            return {"status": "pending"}
+
+        directory = SimpleNamespace(broker_url="http://test", request=request)
+        bot = dict(instrument_id="7", configuration=dict(execution=dict(sizing=dict(value="0.05"))))
+        execution = demo.DemoExecution(directory, bot, "42", AsyncMock())
+        positions, deals = [], []
+        view = dict(mode="HEDGED", permission="Trading", positions=positions, deals=deals)
+        runtime = Mock(listeners=set(), manual_closes=set(), generation=1)
+        runtime.current_view.return_value = view
+        execution.start(Mock(runtime=runtime, run={"execution_id": "1"}, url="/run", stopped=False))
+        self.addCleanup(execution.task.cancel)
+
+        async def wait_for_count(items, count):
+            async with asyncio.timeout(1):
+                while len(items) < count:
+                    await asyncio.sleep(0.001)
+
+        execution.decide(self.now, 1)
+        await wait_for_count(self.sent, 1)
+        positions.append(dict(id="6", side="BUY", quantity="0.05"))
+        deal = dict(
+            id="12",
+            instrumentId="7",
+            positionId="6",
+            orderId="5",
+            side="BUY",
+            price="101.20",
+            quantity="0.05",
+            time=self.now,
+        )
+        deals.insert(0, deal)
+        execution.account_changed()
+        await wait_for_count(fills, 1)
+
+        self.now += 300000
+        self.quote(9900)
+        self.response_delay = 200
+        execution.decide(self.now, 0)
+        await wait_for_count(self.sent, 2)
+        self.assertIsInstance(self.sent[1], api.ProtoOAClosePositionReq)
+        positions.clear()
+        deals.insert(0, dict(deal, id="13", orderId="6", side="SELL", time=self.now))
+        execution.account_changed()
+        await wait_for_count(fills, 2)
+        self.assertEqual((fills[1]["deal_id"], fills[1]["order_id"]), ("13", "6"))
+
+        self.now += 299800
+        self.quote()
+        execution.decide(self.now, -1)
+        await wait_for_count(self.sent, 3)
+        self.assertIsInstance(self.sent[2], api.ProtoOANewOrderReq)
+        self.assertEqual(self.sent[2].tradeSide, 2)
+
+    async def test_disabled_short_selling_blocks_new_shorts_but_permits_long_exits(self):
+        async def disable_shorts(request):
+            result = await self.reply(request)
+            if isinstance(result, api.ProtoOASymbolByIdRes):
+                result.symbol[0].enableShortSelling = False
+            return result
+
+        url = "/accounts/demo-orders"
+        sell = dict(self.command, side="SELL")
+        with patch.object(self.broker, "_await_deferred", disable_shorts):
+            entry = await self.client.post(url, json=sell)
+            self.assertEqual(entry.status_code, 409)
+            self.assertEqual(self.sent, [])
+            close = await self.client.post(url, json=dict(sell, close_id="6"))
+            self.assertEqual(close.status_code, 200)
+            self.assertEqual(len(self.sent), 1)
+            self.assertIsInstance(self.sent[0], api.ProtoOAClosePositionReq)
+
+    async def test_only_a_confirmed_hedged_demo_command_dispatches(self):
+        url = "/accounts/demo-orders"
+        check = await self.client.post(url, params={"check": "true"}, json=self.command)
+        self.assertEqual(check.raise_for_status().json(), {"tick_size": "0.01"})
+        mismatch = await self.client.post(url, json=dict(self.command, account_id="43"))
+        self.assertEqual(mismatch.status_code, 403)
+        self.entry.environment = "live"
+        self.assertEqual((await self.client.post(url, json=self.command)).status_code, 403)
+        self.entry.environment = "demo"
+        for change in (
+            dict(account_id=43),
+            dict(mode="netted"),
+            dict(is_live=True),
+            dict(permission_scope="SCOPE_VIEW"),
+        ):
+            with self.subTest(change=change):
+                self.entry.read.return_value = replace(self.account, **change)
+                self.assertEqual((await self.client.post(url, json=self.command)).status_code, 403)
+        self.assertEqual(self.sent, [])
+        self.entry.read.return_value = self.account
+        response = await self.client.post(url, json=self.command)
+        self.assertEqual(response.raise_for_status().json(), {"status": "pending", "order_id": "5"})
+        self.assertEqual(len(self.sent), 1)
+        order = self.sent[0]
+        self.assertIsInstance(order, api.ProtoOANewOrderReq)
+        self.assertEqual((order.ctidTraderAccountId, order.symbolId, order.volume), (42, 7, 5))
+        self.assertEqual(order.clientOrderId, self.command["command_id"])
 
 
 class InterventionTests(unittest.IsolatedAsyncioTestCase):

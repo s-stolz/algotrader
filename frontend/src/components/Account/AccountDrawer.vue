@@ -21,7 +21,12 @@ import BacktestHistory from './BacktestHistory.vue';
 import RowAction from './RowAction.vue';
 import { unresolved, labels } from './useManualActions';
 import BotPanel from './bots/BotPanel.vue';
-import { accountKey, type Account } from './bots/botConfiguration';
+import {
+  accountKey,
+  botRequest,
+  type Bot,
+  type Account,
+} from './bots/botConfiguration';
 import './drawer.css';
 const log = useExecutionLogStore();
 const picker = ref<InstanceType<typeof AccountPicker>>();
@@ -65,6 +70,43 @@ const rows = computed(() => {
   if (section.value === 'Pending orders') return account.value.orders;
   return account.value.deals;
 });
+const origins = ref(new Map<string, string>());
+watch(
+  [viewed, botRevision, expanded, section, () => account.value?.positions],
+  async (_, __, cleanup) => {
+    origins.value = new Map();
+    const key = viewed.value;
+    if (
+      !key ||
+      !expanded.value ||
+      section.value !== 'Positions' ||
+      !account.value?.positions.length
+    )
+      return;
+    let current = true;
+    cleanup(() => (current = false));
+    const bots = await botRequest<Bot[]>(key).catch(() => []);
+    if (!current || !Array.isArray(bots)) return;
+    for (const bot of bots) {
+      const runs = bot.history ?? [];
+      runs.forEach((run, index) => {
+        for (const trade of run.trades ?? []) {
+          if (trade.close_id) continue;
+          for (const fill of trade.fills) {
+            const managed = bot.managed_positions?.includes(fill.position_id);
+            origins.value.set(
+              fill.position_id,
+              bot.name +
+                ' · Run ' +
+                (runs.length - index) +
+                (managed ? ' · Managed' : ' · Unmanaged'),
+            );
+          }
+        }
+      });
+    }
+  },
+);
 function amount(value: string | null) {
   if (!value) return '—';
   const [whole, fraction] = value.split('.');
@@ -247,7 +289,11 @@ if (log.consumesSpace) open('Trades');
                   v-for="row in rows"
                   :key="row.id"
                   ><td
-                    >{{ row.symbol }}<small>{{ row.instrumentId }}</small></td
+                    >{{ row.symbol }}<small>{{ row.instrumentId }}</small>
+                    <small
+                      v-if="section === 'Positions' && origins.has(row.id)"
+                      >{{ origins.get(row.id) }}</small
+                    ></td
                   >
                   <td>{{ row.side }}</td
                   ><td>{{ row.quantity }}</td

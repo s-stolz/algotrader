@@ -58,7 +58,9 @@ def activity(symbols: SymbolCache, identity: int, trade, volume: int, price, tim
     }
 
 
-async def read_history(account: int, now: int, history_from: int | None, read) -> tuple[int, dict]:
+async def read_history(
+    account: int, now: int, history_from: int | None, read, *, demo: bool
+) -> tuple[int, dict, dict[int, str]]:
     week = 7 * 86400000
     start = now - week
     if history_from is not None:
@@ -66,6 +68,24 @@ async def read_history(account: int, now: int, history_from: int | None, read) -
             raise RuntimeError("Invalid history boundary")
         start = min(start, history_from)
     deals = {}
+    clients = {}
+    async for page in history_pages(
+        account, start, now, read, api.ProtoOADealListReq, api.ProtoOADealListRes
+    ):
+        for deal in page.deal:
+            if deal.filledVolume > 0:
+                deals[deal.dealId] = deal
+    # An order and its fills may fall on opposite sides of a page boundary.
+    if demo and any(d.orderId for d in deals.values()):
+        async for page in history_pages(
+            account, start, now, read, api.ProtoOAOrderListReq, api.ProtoOAOrderListRes
+        ):
+            clients.update({o.orderId: o.clientOrderId for o in page.order if o.clientOrderId})
+    return start, deals, clients
+
+
+async def history_pages(account, start, now, read, request, response):
+    week = 7 * 86400000
     windows = [(start, now)]
     while windows:
         low, high = windows.pop()
@@ -73,21 +93,15 @@ async def read_history(account: int, now: int, history_from: int | None, read) -
             windows.extend([(low, high - week), (high - week, high)])
             continue
         page = await read(
-            api.ProtoOADealListReq(
-                ctidTraderAccountId=account, fromTimestamp=low, toTimestamp=high
-            ),
-            api.ProtoOADealListRes,
+            request(ctidTraderAccountId=account, fromTimestamp=low, toTimestamp=high), response
         )
-        for deal in page.deal:
-            if deal.filledVolume > 0:
-                deals[deal.dealId] = deal
+        yield page
         if page.hasMore:
             # Time windows overlap so tied executions survive either page ordering.
             if high - low <= 1:
                 raise RuntimeError("Broker history is incomplete")
             middle = (low + high) // 2
             windows.extend([(low, middle), (middle, high)])
-    return start, deals
 
 
 async def read_snapshot(
@@ -128,7 +142,9 @@ async def read_snapshot(
         api.ProtoOAAssetListReq(ctidTraderAccountId=account), api.ProtoOAAssetListRes
     )
     now = time.time_ns() // 1_000_000
-    start, deals = await read_history(account, now, history_from, read)
+    start, deals, clients = await read_history(
+        account, now, history_from, read, demo=environment == "demo"
+    )
     trader = (
         await read(api.ProtoOATraderReq(ctidTraderAccountId=account), api.ProtoOATraderRes)
     ).trader
@@ -210,7 +226,14 @@ async def read_snapshot(
             for o in book.order
         ],
         "deals": [
-            activity(symbols, d.dealId, d, d.filledVolume, d.executionPrice, d.executionTimestamp)
+            dict(
+                activity(
+                    symbols, d.dealId, d, d.filledVolume, d.executionPrice, d.executionTimestamp
+                ),
+                orderId=str(d.orderId),
+                clientOrderId=clients.get(d.orderId),
+                positionId=str(d.positionId),
+            )
             for d in sorted(deals.values(), key=lambda deal: deal.executionTimestamp, reverse=True)
         ],
         "moreDeals": False,

@@ -29,7 +29,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             "environment": "demo",
             "account_id": "9007199254740993",
             "broker_name": "Northbank",
-            "mode": "HEDGED",
+            "mode": "hedged",
             "ready": True,
         }
         draft = {
@@ -57,10 +57,21 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(request.headers["X-Account-Id"], account["account_id"])
                 self.assertEqual(request.url.path, "/symbols/")
                 return httpx.Response(200, json=[{"symbolId": 42, "symbolName": "BTCUSD"}])
+            if request.method == "PATCH":
+                self.assertEqual(str(request.url), "http://db" + path + "/2")
+                records[1].update(json.loads(request.content))
+                return httpx.Response(200, json=records[1])
             self.assertEqual(str(request.url), "http://db" + path)
             if request.method == "POST":
-                records.append({**json.loads(request.content), "id": 1})
-                return httpx.Response(200, json=records[0])
+                records.append(
+                    dict(
+                        json.loads(request.content),
+                        id=len(records) + 1,
+                        environment=account["environment"],
+                        account_id=account["account_id"],
+                    )
+                )
+                return httpx.Response(200, json=records[-1])
             return httpx.Response(200, json=records)
 
         app = create_app("http://broker", httpx.MockTransport(upstream), database_url="http://db")
@@ -113,6 +124,22 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 saved["configuration"]["execution"]["sizing"], draft["execution"]["sizing"]
             )
             self.assertEqual((await client.get(path)).json(), [saved])
+            self.assertFalse(saved.get("demo_orders"))
+
+            draft["execution"] = dict(
+                sizing=dict(mode="units", value="1", leverage="1"),
+                stop_loss=dict(mode="none"),
+                take_profit=dict(mode="none"),
+                allowed_directions="long_only",
+            )
+            response = await client.post(path, json=dict(draft, name="Copy"))
+            copy = response.raise_for_status().json()
+            self.assertIs(copy.get("demo_orders"), True)
+            self.assertEqual((await client.get(path)).json(), [saved, copy])
+            response = await client.patch(path + "/2", json={"name": "Morning"})
+            renamed = response.raise_for_status().json()
+            self.assertEqual(renamed, dict(copy, name="Morning"))
+            self.assertEqual((await client.get(path)).json(), [saved, renamed])
 
     async def test_review_and_save_bind_required_markets(self):
         from unittest.mock import patch
@@ -155,7 +182,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                             environment="demo",
                             account_id="42",
                             broker_name="FX",
-                            mode="HEDGED",
+                            mode="hedged",
                         )
                     ],
                 )

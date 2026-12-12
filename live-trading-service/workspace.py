@@ -137,9 +137,11 @@ class Book:
                 self.observed.pop(key, None)
                 self.updated[key] = int(fact["time"])
         row = self.activity(fact)
+        change = {"kind": "deal", **row}
+        row.update({k: fact[k] for k in ("orderId", "positionId", "clientOrderId") if k in fact})
         self.deals[row["id"]] = row
         self.view["deals"].insert(0, row)
-        return {"kind": "deal", **row}
+        return change
 
     def change(self, fact: dict[str, str]) -> dict | None:
         kind = fact["kind"]
@@ -255,6 +257,8 @@ class Runtime:
         self.reconciled_at: int | None = None
         self.confirmed: dict[str, dict] = {}
         self.evidence = Evidence()
+        self.listeners: set[Callable[[], None]] = set()
+        self.manual_closes: dict[str, tuple[str, Decimal]] = {}
 
     def current_view(self):
         if not self.book or self.loading:
@@ -304,6 +308,19 @@ class Runtime:
             if reason:
                 message.admission.set_result(reason)
                 return
+        if record["action"] == "close":
+            target = record["targetId"]
+            if message.admission:
+                remaining = Decimal(record["remaining"]) - Decimal(record["quantity"])
+                self.manual_closes[target] = (record["commandId"], remaining)
+                for listener in self.listeners:
+                    listener()
+            elif (
+                record["status"] == "rejected"
+                and target in self.manual_closes
+                and self.manual_closes[target][0] == record["commandId"]
+            ):
+                del self.manual_closes[target]
         if self.book and not self.loading:
             fields = ("commandId", "action", "targetId", "status", "reason")
             change = {k: record[k] for k in fields if k in record}
@@ -412,6 +429,8 @@ class Runtime:
         if self.book and self.loading:
             self.book.discard_disputed_rows()
         self.book = None
+        for listener in self.listeners:
+            listener()
         self.pending.clear()
         self.enqueue(Publication(self.generation, [{"kind": "reset"}], invalidate=True))
         self.reject_waiters()
@@ -475,6 +494,15 @@ class Runtime:
                     book.estimate.follow(self.broker, self.route, self.schedule_display)
                 )
             changes = [{"kind": "reset"}]
+        # A close acknowledgement may precede the position change or its recovery by reset.
+        if self.manual_closes and changes:
+            quantities = {row["id"]: Decimal(row["quantity"]) for row in book.view["positions"]}
+            for target, (_, remaining) in list(self.manual_closes.items()):
+                if quantities.get(target, 0) <= remaining:
+                    del self.manual_closes[target]
+        if changes:
+            for listener in self.listeners:
+                listener()
         self.enqueue(Publication(self.generation, changes))
 
     def apply_batch(self, book: Book, batch: Batch) -> list[dict]:

@@ -15,6 +15,12 @@ AccountId = Annotated[str, Path(pattern=r"^[1-9][0-9]{0,18}$")]
 Environment = Literal["demo", "live"]
 
 
+def demo_order_not_sent(response: httpx.Response) -> bool:
+    return response.status_code in {403, 422} or (
+        response.status_code == 503 and response.headers.get("X-Broker-Dispatch") == "not-sent"
+    )
+
+
 class BotDirectory:
     def __init__(
         self, broker_url: str, database_url: str, transport: httpx.AsyncBaseTransport | None
@@ -31,6 +37,11 @@ class BotDirectory:
                     raise HTTPException(404, "Bot or broker instrument unavailable")
                 if response.status_code == 409:
                     raise HTTPException(409, response.json()["detail"])
+                if url == f"{self.broker_url}/accounts/demo-orders" and demo_order_not_sent(
+                    response
+                ):
+                    detail = response.json()["detail"]
+                    raise HTTPException(409, detail if isinstance(detail, str) else "Invalid order")
                 response.raise_for_status()
                 return response.json()
         except (httpx.HTTPError, ValueError) as exc:
@@ -108,7 +119,8 @@ def bot_router(directory: BotDirectory, executions: Executions):
         bot = await directory.preview(draft, account_id, environment)
         if set(bot.pop("required_inputs")) != draft.inputs.keys():
             raise HTTPException(422, "Choose each additional Broker Market.")
-        return await directory.request("POST", url, json=bot)
+        saved = await directory.request("POST", url, json=bot)
+        return executions.describe([saved])[0]
 
     @router.get(scope)
     async def list_bots(url: str = Depends(directory.authorize)):
@@ -135,8 +147,9 @@ def bot_router(directory: BotDirectory, executions: Executions):
 
     @router.patch(scope + "/{bot_id}")
     async def rename(bot_id: int, change: BotName, url: str = Depends(directory.authorize)):
-        return await directory.request(
+        renamed = await directory.request(
             "PATCH", f"{url}/{bot_id}", json={"name": change.name.strip()}
         )
+        return executions.describe([renamed])[0]
 
     return router

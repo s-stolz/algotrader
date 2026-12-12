@@ -1,4 +1,4 @@
-"""Confirmed execution lifecycle and simulation-only dispatch."""
+"""Confirmed execution lifecycle and demo dispatch."""
 
 import asyncio
 import logging
@@ -8,6 +8,7 @@ from uuid import UUID
 
 from bot_configuration import required_inputs
 from candle_feed import CandleFeed, broker_market, validate_inputs
+from demo_execution import DemoExecution, prepare_demo, supported
 from domain.types import StrategyConfig
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict
@@ -23,6 +24,7 @@ logger = logging.getLogger(__name__)
 class Confirmation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     execution_id: UUID
+    demo_orders: bool = False
 
 
 def revision(config):
@@ -79,6 +81,12 @@ class Execution:
     reason: str = "Waiting for completed candles"
     task: asyncio.Task | None = None
     stopped: bool = False
+    demo: DemoExecution | None = None
+
+    def begin(self, demo):
+        self.demo = demo
+        if demo:
+            demo.start(self)
 
     def notify(self):
         self.runtime.bot_changed(self.bot_id)
@@ -91,6 +99,8 @@ class Execution:
     def dispatch(self, boundary, target, view):
         if not self.stopped and not restriction(view, self.feed.instrument):
             self.adapter.dispatch(boundary, target)
+            if self.demo:
+                self.demo.decide(boundary, target)
             self.notify()
 
     async def follow(self):
@@ -107,11 +117,12 @@ class Execution:
                     if boundary <= consumed:
                         continue
                     consumed = boundary
-                    self.status(
-                        "Recording orders"
-                        if isinstance(decision, OrderDecision)
-                        else "Recording targets"
-                    )
+                    if not self.demo:
+                        self.status(
+                            "Recording orders"
+                            if isinstance(decision, OrderDecision)
+                            else "Recording targets"
+                        )
                     if self.feed.waiting:
                         self.status(f"Waiting for completed candles from {self.feed.waiting}")
                     if self.stopped or target is None:
@@ -132,11 +143,15 @@ class Executions:
 
     def describe(self, rows):
         for bot in rows:
+            if supported(bot):
+                bot["demo_orders"] = True
             history = bot.get("history")
             if not history or history[0]["ended_ms"] is not None:
                 continue
             execution = self.active.get(history[0]["execution_id"])
             if execution:
+                if execution.demo:
+                    bot["managed_positions"] = [r["id"] for r in execution.demo.positions()]
                 bot["targets"] = execution.adapter.targets
                 bot["commands"] = execution.adapter.commands
                 bot["reason"] = (
@@ -148,6 +163,7 @@ class Executions:
         return rows
 
     async def start(self, directory, url, bot_id, confirmation, environment, account_id):
+        demo_orders = confirmation.pop("demo_orders", False)
         rows = await directory.request("GET", url)
         bot = next((row for row in rows if row["id"] == bot_id), None)
         if not bot:
@@ -172,6 +188,7 @@ class Executions:
             directory, view, instruments, inputs, required_inputs(strategy, config["symbol"])
         )
         market = await broker_market(directory, view, bot["instrument_id"], config["symbol"])
+        demo = await prepare_demo(demo_orders, directory, bot, view, self.account)
         runtime = self.supervisor.runtimes[f"{environment}:{account_id}"]
         feed = CandleFeed(directory, self.supervisor.broker, view, bot, market, strategy)
         # Replay opens that arrive while the database records Start.
@@ -187,17 +204,21 @@ class Executions:
             and (path, identity) not in self.stopped
         ):
             execution = Execution(path, bot_id, run, runtime, feed)
+            execution.begin(demo)
             self.active[identity] = execution
             execution.task = asyncio.create_task(execution.follow())
             execution.notify()
         return run
 
     async def stop(self, directory, path, confirmation):
+        confirmation.pop("demo_orders", None)
         identity = confirmation["execution_id"]
         execution = self.active.get(identity)
         self.stopped.add((path, identity))
         if execution and execution.url == path:
             execution.stopped = True
+            if execution.demo:
+                execution.demo.wake.set()
             if execution.task:
                 execution.task.cancel()
             self.active.pop(identity)

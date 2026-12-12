@@ -12,11 +12,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
-const account = {
+const defaultAccount = {
   environment: 'demo',
   account_id: '2048',
   broker_name: 'Northbank',
-  mode: 'HEDGED',
+  mode: 'hedged',
 };
 export const strategy = {
   strategy_id: 'sma_crossover',
@@ -31,7 +31,10 @@ export const strategy = {
 export async function setup(
   source_type: 'broker' | 'custom',
   required_inputs: string[] = [],
+  demoOrders = false,
+  pendingList?: Promise<void>,
 ) {
+  const account = { ...defaultAccount };
   const active = { ...strategy };
   const strategies = [active];
   let pendingPreview: Promise<void> | undefined;
@@ -82,6 +85,7 @@ export async function setup(
       );
       const bot = {
         required_inputs,
+        demo_orders: demoOrders,
         name,
         instrument_id,
         history,
@@ -97,6 +101,7 @@ export async function setup(
       else records.push(bot);
       return Response.json(bot);
     }
+    await pendingList;
     return Response.json(records);
   });
   const pinia = createPinia();
@@ -142,6 +147,7 @@ export async function setup(
   await flushPromises();
   return {
     drawer,
+    account,
     records,
     strategies,
     delayPreview() {

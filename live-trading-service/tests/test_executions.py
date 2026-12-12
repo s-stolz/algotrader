@@ -76,8 +76,9 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             symbols={"7": "BTCUSD"},
             session="broker",
             balanceVersion=0,
+            positionUpdates=dict[str, int](),
         )
-        self.config = dict(
+        self.config: dict = dict(
             strategy_id="sma_crossover",
             strategy_version=2,
             symbol="BTCUSD",
@@ -104,6 +105,9 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def read(self, streams, **kwargs):
         key = next(iter(streams))
         if key.startswith("account-events"):
+            if hasattr(self, "facts"):
+                batch = await self.facts.get()
+                return [(key, [(str(i) + "-1", fact) for i, fact in enumerate(batch)])]
             await asyncio.Future()
         self.assertEqual(key, "candles:42:BTCUSD:M1")
         batch = await self.events.get()
@@ -116,6 +120,8 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             "/accounts/demo/42": self.account,
             "/manual-actions": [],
         }
+        if path.startswith("/manual-actions") and request.method != "GET":
+            return self.manual(request)
         if path in snapshots:
             result = snapshots[path]
         elif path == "/connections":
@@ -125,7 +131,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
                     environment="demo",
                     ready=True,
                     broker_name="Example",
-                    mode="HEDGED",
+                    mode="hedged",
                 )
             ]
         elif path == "/bots/demo/42":
@@ -161,6 +167,49 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             self.history[0]["ended_ms"] = 221 * MINUTE
             result = self.history[0]
         else:
+            return self.trading(request)
+        return httpx.Response(200, json=result)
+
+    def manual(self, request):
+        body = json.loads(request.content)
+        if request.method == "POST":
+            self.action = dict(body, status="pending")
+            return httpx.Response(201, json=self.action)
+        self.action.update(body)
+        return httpx.Response(200, json=self.action)
+
+    def trading(self, request):
+        path = request.url.path
+        if path == "/accounts/actions":
+            if not self.missed_close:
+                self.facts.put_nowait(
+                    [dict(kind="removePosition", id="35", time=str(151 * MINUTE))]
+                )
+            result = dict(status="pending", orderId="81")
+        elif path == "/accounts/actions/readback":
+            result = dict(status="confirmed")
+        elif path == self.path + "/commands":
+            self.intents.append(json.loads(request.content))
+            result = dict(status="pending")
+        elif path.startswith(self.path + "/commands/"):
+            update = json.loads(request.content)
+            if "fill" in update:
+                self.fills.append(update["fill"])
+            result = dict(status="filled" if "fill" in update else "pending")
+        elif path == "/accounts/demo-orders":
+            self.assertEqual(request.method, "POST")
+            self.assertEqual(request.headers["X-Account-Id"], "42")
+            self.assertEqual(json.loads(request.content)["account_id"], "42")
+            if request.url.params.get("check"):
+                result = dict(tick_size="0.01")
+            else:
+                command = json.loads(request.content)
+                self.assertEqual(self.intents[-1]["command_id"], command["command_id"])
+                self.sent.append(command)
+                result = dict(status="pending", order_id=str(9 + len(self.sent)))
+                if len(self.sent) == 1 and self.entry_result:
+                    return self.refusal or httpx.Response(200, json=self.entry_result)
+        else:
             self.fail(str(request.url))
         return httpx.Response(200, json=result)
 
@@ -193,6 +242,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
 
         async def versions():
             catalog = (await self.client.get("/bots/catalog")).json()
+            self.assertEqual(catalog["accounts"][0]["mode"], "hedged")
             return [
                 s["strategy_version"] for s in catalog["strategies"] if s["strategy_id"] == "mine"
             ]
@@ -320,3 +370,249 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.redis.xadd.assert_any_await(
             "workspace:v1:demo:42", {"kind": "bot", "id": "1"}, maxlen=17, approximate=True
         )
+
+    async def test_demo_full_manual_close_survives_reconnect_until_a_fresh_signal(self):
+        await self.replay_demo(full_close=True)
+
+    async def test_demo_reverses_only_its_remaining_units(self):
+        await self.replay_demo(full_close=False)
+
+    async def test_rejected_demo_entry_allows_next_crossover(self):
+        await self.replay_demo(
+            full_close=False, entry_result=dict(status="rejected", reason="NO_MONEY")
+        )
+
+    async def test_permission_refusal_does_not_block_the_next_crossover(self):
+        await self.replay_demo(
+            full_close=False,
+            entry_result=dict(status="rejected", reason="Monitoring only"),
+            refusal=httpx.Response(403, json={"detail": "Monitoring only"}),
+        )
+
+    async def test_unavailable_broker_can_confirm_it_never_dispatched(self):
+        await self.replay_demo(
+            full_close=False,
+            entry_result=dict(status="rejected", reason="Unavailable"),
+            refusal=httpx.Response(
+                503, headers={"X-Broker-Dispatch": "not-sent"}, json={"detail": "Unavailable"}
+            ),
+        )
+
+    async def test_broker_outage_after_possible_dispatch_keeps_the_entry_for_recovery(self):
+        await self.replay_demo(
+            full_close=True,
+            entry_result=dict(status="unknown"),
+            refusal=httpx.Response(503, json={"detail": "Unavailable"}),
+        )
+
+    async def test_demo_recovers_missed_entry_without_resubmitting(self):
+        await self.replay_demo(full_close=True, entry_result=dict(status="unknown"))
+
+    async def test_demo_recovers_missed_manual_removal(self):
+        await self.replay_demo(full_close=True, missed_close=True)
+
+    async def test_demo_recovers_missed_manual_reduction(self):
+        await self.replay_demo(full_close=False, missed_close=True)
+
+    async def replay_demo(self, full_close, entry_result=None, missed_close=False, refusal=None):
+        self.refusal = refusal
+        self.missed_close = missed_close
+        self.entry_result = entry_result
+        self.config["execution"].update(
+            allowed_directions="long_and_short",
+            sizing=dict(mode="units", value="0.05", leverage="1"),
+            stop_loss=dict(mode="none"),
+            take_profit=dict(mode="none"),
+        )
+        self.intents = []
+        self.sent = []
+        self.fills = []
+        self.facts = asyncio.Queue()
+        start = self.path + "/start"
+        confirmation = dict(CONFIRMATION, demo_orders=True)
+        self.account["mode"] = "NETTED"
+        self.assertEqual((await self.client.post(start, json=confirmation)).status_code, 409)
+        self.account.update(mode="HEDGED", session="updated")
+        self.redis.get.return_value = "updated"
+        (await self.client.post(start, json=confirmation)).raise_for_status()
+        await self.events.put([("150-0", candle(150))])
+
+        await self.wait_for_demo(lambda: self.sent)
+        self.assertEqual(self.sent[0]["quantity"], "0.05")
+        self.assertEqual(self.sent[0]["side"], "BUY")
+        self.assertEqual(self.intents[0]["boundary_ms"], 150 * MINUTE)
+        if entry_result and entry_result["status"] == "rejected":
+            bot = (await self.client.get("/bots/demo/42")).json()[0]
+            self.assertEqual(bot["reason"], entry_result["reason"])
+            await self.next_crossover()
+            self.assertEqual(self.sent[1]["boundary_ms"], 220 * MINUTE)
+            self.assertEqual(self.sent[1]["side"], "SELL")
+            (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+            return
+        fill = dict(
+            kind="deal",
+            instrumentId="7",
+            side="BUY",
+            quantity="0.05",
+            time=str(150 * MINUTE),
+            price="101.20",
+            orderId="10",
+            positionId="35",
+            id="55",
+        )
+        row = dict(
+            kind="position",
+            instrumentId="7",
+            side="BUY",
+            quantity="0.05",
+            price="101.20",
+            time=fill["time"],
+            id="35",
+        )
+        if entry_result:
+            fill["clientOrderId"] = self.sent[0]["command_id"]
+            recovered = dict(fill, symbol="BTCUSD", time=150 * MINUTE)
+            self.account.update(
+                time=150 * MINUTE,
+                positions=[dict(row, symbol="BTCUSD", time=150 * MINUTE)],
+                deals=[dict(recovered, id="54", orderId="9", clientOrderId="other"), recovered],
+            )
+            (
+                await self.client.get("/account?refresh=true&environment=demo&account_id=42")
+            ).raise_for_status()
+        else:
+            await self.facts.put([fill, fill, row, dict(row, id="99")])
+        await self.wait_for_demo(lambda: self.fills)
+        self.assertEqual(self.fills[0]["deal_id"], "55")
+        self.assertEqual(len(self.sent), 1)
+        positions = [dict(row, id="99", symbol="BTCUSD", time=150 * MINUTE)]
+        if full_close or missed_close:
+            self.account.update(
+                time=150 * MINUTE,
+                positions=[*positions, dict(row, symbol="BTCUSD", time=150 * MINUTE)],
+                deals=[dict(fill, symbol="BTCUSD", time=150 * MINUTE)],
+            )
+            (
+                await self.client.get("/account?refresh=true&environment=demo&account_id=42")
+            ).raise_for_status()
+            with patch("workspace.time") as clock:
+                clock.time_ns.return_value = (150 * MINUTE + 200) * 1_000_000
+                response = await self.client.post(
+                    "/actions",
+                    json=dict(
+                        accountId="42",
+                        environment="demo",
+                        commandId=str(uuid4()),
+                        action="close",
+                        targetId="35",
+                        instrumentId="7",
+                        side="BUY",
+                        remaining="0.05",
+                        quantity="0.05" if full_close else "0.02",
+                    ),
+                )
+            self.assertEqual(response.raise_for_status().json()["status"], "confirmed")
+        if full_close and not missed_close:
+            await self.wait_for_demo(
+                lambda: any(
+                    c.args[1].get("kind") == "removePosition"
+                    for c in self.redis.xadd.await_args_list
+                )
+            )
+        if not full_close:
+            reduced = dict(row, quantity="0.03", time=str(151 * MINUTE))
+            positions.append(dict(reduced, symbol="BTCUSD", time=151 * MINUTE))
+        if not full_close and not missed_close:
+            await self.facts.put([reduced])
+            await self.wait_for_demo(
+                lambda: any(
+                    c.args[1].get("quantity") == "0.03" for c in self.redis.xadd.await_args_list
+                )
+            )
+        self.account.update(
+            time=151 * MINUTE,
+            positions=positions,
+            positionUpdates={} if full_close else {"35": 151 * MINUTE},
+            deals=[dict(fill, symbol="BTCUSD", time=150 * MINUTE)],
+        )
+        (
+            await self.client.get("/account?refresh=true&environment=demo&account_id=42")
+        ).raise_for_status()
+        await self.next_crossover()
+        self.assertEqual(len(self.fills), 1)
+        if full_close:
+            self.assertEqual(self.sent[1]["boundary_ms"], 220 * MINUTE)
+            self.assertEqual(self.sent[1]["side"], "SELL")
+            self.assertIsNone(self.sent[1]["close_id"])
+            (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+            return
+        self.assertEqual((self.sent[1]["close_id"], self.sent[1]["quantity"]), ("35", "0.03"))
+        exit_fill = dict(
+            fill, orderId="11", id="56", side="SELL", quantity="0.03", time=str(220 * MINUTE)
+        )
+        await self.facts.put(
+            [exit_fill, dict(kind="removePosition", id="35", time=exit_fill["time"])]
+        )
+        await self.wait_for_demo(lambda: len(self.sent) == 3)
+        self.assertEqual(self.sent[2]["side"], "SELL")
+        self.assertEqual(self.sent[2]["quantity"], "0.05")
+        self.assertEqual(
+            [i["boundary_ms"] for i in self.intents], [150 * MINUTE, 220 * MINUTE, 220 * MINUTE]
+        )
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def wait_for_demo(self, predicate):
+        async with asyncio.timeout(4):
+            while not predicate():
+                await asyncio.sleep(0.01)
+
+    async def next_crossover(self):
+        for i in range(151, 221):
+            await self.events.put([(str(i) + "-0", candle(i))])
+        await self.wait_for_demo(lambda: len(self.sent) == 2)
+
+    async def test_saved_windows_change_the_batch_and_unattended_decisions_together(self):
+        import pandas as pd
+        from strategy_engine.indicators import build_feature_frame
+        from strategy_engine.order_bars import feature_matrix
+
+        frame = pd.DataFrame(
+            [
+                dict(
+                    timestamp_ms=i * 5 * MINUTE,
+                    symbol="BTCUSD",
+                    open=p,
+                    high=p,
+                    low=p,
+                    close=p,
+                    volume=5,
+                )
+                for i, p in enumerate(PRICES)
+            ]
+        )
+
+        def batch(parameters):
+            strategy = build_sma_crossover_strategy(**parameters)
+            features = build_feature_frame(bars=frame, strategy=strategy, timeframe="M5")
+            decisions = strategy.decision_model(feature_matrix(features, "BTCUSD"))
+            return [
+                dict(boundary_ms=(index + 1) * 5 * MINUTE, target=int(value))
+                for index, value in enumerate(decisions.signals_by_symbol["BTCUSD"])
+                if value
+            ]
+
+        expected = batch(self.config["parameters"])
+        self.assertEqual([x["boundary_ms"] for x in expected], [150 * MINUTE, 220 * MINUTE])
+        self.assertEqual([x["boundary_ms"] for x in batch({})], [145 * MINUTE, 215 * MINUTE])
+        self.config["execution"]["allowed_directions"] = "long_and_short"
+        (await self.client.post(self.path + "/start", json=CONFIRMATION)).raise_for_status()
+        for i in range(150, 221):
+            await self.events.put([(str(i) + "-0", candle(i))])
+        async with asyncio.timeout(5):
+            while True:
+                await asyncio.sleep(0.02)
+                bot = (await self.client.get("/bots/demo/42")).json()[0]
+                if len(bot["targets"]) >= 2:
+                    break
+        self.assertEqual(bot["targets"], expected)
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()

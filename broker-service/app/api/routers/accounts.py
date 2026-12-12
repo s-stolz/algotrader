@@ -16,6 +16,7 @@ from app.api.serialization import to_jsonable
 from app.api.service_protocols import AccountServicePort
 from app.domain.value_objects import AccountId
 from app.infrastructure.config import BrokerHost, ServiceContainer
+from app.infrastructure.demo_orders import DemoOrder
 from app.infrastructure.manual_actions import Intervention
 
 router = APIRouter(prefix="/accounts", tags=["accounts"])
@@ -72,6 +73,32 @@ async def readback(
     if action.account_id != str(account_id):
         raise HTTPException(403, "Account mismatch")
     return await host.broker_client.intervene(action, readback=True)
+
+
+@router.post("/demo-orders")
+async def demo_order(
+    command: DemoOrder,
+    check: bool = False,
+    account_id: AccountId = Depends(get_account_id),
+    container: ServiceContainer = Depends(get_container),
+) -> dict:
+    if command.account_id != str(account_id):
+        raise HTTPException(403, "Account mismatch")
+    entry = enrolled_account(container, command.account_id)
+    broker = entry.host.broker_client
+    try:
+        session = broker.trading_session(int(account_id))
+        account = await verify_access(entry, require_trading=True)
+        if (
+            account.account_id != int(account_id)
+            or entry.environment != "demo"
+            or account.is_live
+            or account.mode != "hedged"
+        ):
+            raise HTTPException(403, "Hedged demo account required")
+        return await broker.demo_order(command, lambda: entry.available and session(), check)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.get("/{environment}/{account_id}")

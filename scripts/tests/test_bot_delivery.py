@@ -95,7 +95,11 @@ class BotDeliveryTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://live"
         ) as client:
-            joined = (await client.get("/account")).raise_for_status().json()
+            joined = (
+                (await client.get("/account?environment=demo&account_id=42"))
+                .raise_for_status()
+                .json()
+            )
             bridge.subscribe(socket, dict(joined, subscription="first"))
             (await client.post(path + "/start", json=confirmation)).raise_for_status()
             await loading.wait()
@@ -127,6 +131,7 @@ class BotDeliveryTests(unittest.IsolatedAsyncioTestCase):
                     kind="deal",
                     id="4",
                     orderId="5",
+                    clientOrderId="41459563-e9c2-42dd-8db4-5c66cd4e385b",
                     positionId="6",
                     instrumentId="7",
                     side="BUY",
@@ -207,7 +212,8 @@ class BotDeliveryTests(unittest.IsolatedAsyncioTestCase):
             ],
             "/symbols/": [dict(symbolId=7, symbolName="BTCUSD")],
             "/markets": [market],
-            "/accounts/configured": account,
+            "/accounts/demo/42": account,
+            "/manual-actions": [],
             "/bots/demo/42": [bot],
         }
 

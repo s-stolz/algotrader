@@ -25,11 +25,11 @@ const timestamp = new Intl.DateTimeFormat(undefined, {
           ><th scope="col">Ended</th></tr
         >
       </thead>
-      <tbody>
-        <tr
-          v-for="(run, index) in runs"
-          :key="run.execution_id"
-        >
+      <tbody
+        v-for="(run, index) in runs"
+        :key="run.execution_id"
+      >
+        <tr>
           <th scope="row">#{{ runs.length - index }}</th>
           <td>
             <time :datetime="new Date(run.started_ms).toISOString()">{{
@@ -47,6 +47,27 @@ const timestamp = new Intl.DateTimeFormat(undefined, {
             <span v-else>Running</span>
           </td>
         </tr>
+        <tr v-if="run.trades?.length"
+          ><td colspan="3">
+            <div
+              v-for="trade in run.trades"
+              :key="trade.command_id"
+              class="trade"
+            >
+              {{ trade.close_id ? 'Close' : trade.side }} {{ trade.quantity }} ·
+              {{ trade.status }}
+              <small v-if="trade.reason">{{ trade.reason }}</small>
+              <small
+                v-for="fill in trade.fills"
+                :key="fill.deal_id"
+              >
+                {{ fill.quantity }} @ {{ fill.price }} ·
+                {{ timestamp.format(fill.time) }} · Deal {{ fill.deal_id }} ·
+                Order {{ fill.order_id }} · Position {{ fill.position_id }}
+              </small>
+            </div>
+          </td></tr
+        >
       </tbody>
     </table>
   </details>
@@ -57,6 +78,10 @@ const timestamp = new Intl.DateTimeFormat(undefined, {
   margin-bottom: var(--design-space-md);
   border-bottom: 1px solid var(--design-color-border);
   padding-bottom: var(--design-space-sm);
+}
+.trade {
+  margin-top: var(--design-space-sm);
+  overflow-wrap: anywhere;
 }
 .run-history summary {
   cursor: pointer;
@@ -83,6 +108,9 @@ const timestamp = new Intl.DateTimeFormat(undefined, {
 .run-history td {
   padding: 6px 6px 6px 0;
   vertical-align: top;
+}
+.run-history th {
+  white-space: nowrap;
 }
 .run-history td {
   font-variant-numeric: tabular-nums;

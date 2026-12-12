@@ -161,10 +161,41 @@ it('blocks review until the exact leverage reaches 1', async () => {
 it('dismisses Start and preserves collapsed history on Stop', async () => {
   const send = vi.spyOn(wsService, 'send').mockResolvedValue(undefined);
   const on = vi.spyOn(wsService, 'on');
-  const { drawer, records } = await setup('broker');
+  let finishList!: () => void;
+  const pendingList = new Promise<void>((resolve) => {
+    finishList = resolve;
+  });
+  const { drawer, records, account } = await setup(
+    'broker',
+    [],
+    true,
+    pendingList,
+  );
   await edit('Bot name', 'Morning');
+  await press('Parameters');
+  await edit('Fast SMA', '8');
+  await edit('Slow SMA', '21');
+  await press('Execution');
+  const select = (label: string) =>
+    drawer
+      .findAllComponents(BaseSelect)
+      .find((item) => item.attributes('aria-label') === label)!;
+  select('Sizing mode').vm.$emit('update:value', 'units');
+  select('Stop-loss source').vm.$emit('update:value', 'none');
+  select('Take-profit source').vm.$emit('update:value', 'none');
+  await flushPromises();
   await press('Review');
   await press('Create Bot');
+  expect(records[0]).toMatchObject({
+    configuration: {
+      parameters: { fast_window: 8, slow_window: 21 },
+      execution: {
+        sizing: { mode: 'units', leverage: '1' },
+        stop_loss: { mode: 'none' },
+        take_profit: { mode: 'none' },
+      },
+    },
+  });
   const receive = on.mock.calls.find(
     ([event]) => event === 'workspace',
   )![1] as (message: WorkspaceMessage) => void;
@@ -202,12 +233,60 @@ it('dismisses Start and preserves collapsed history on Stop', async () => {
   await flushPromises();
   expect(records[0]).toMatchObject({ history: [] });
   await start();
+  expect(document.body.textContent).toContain('Places demo market orders');
+  finishList();
+  await flushPromises();
+  expect(document.body.textContent).toContain('Places demo market orders');
+  await workspace('gap');
+  account.mode = 'netted';
+  await workspace('ready');
+  expect(
+    drawer.findAll('button').find((b) => b.text() === 'Start Bot')!.element
+      .disabled,
+  ).toBe(true);
+  expect(
+    drawer
+      .find('[aria-label*="Demo orders require a hedged account"]')
+      .exists(),
+  ).toBe(true);
+  expect(document.body.textContent).toContain(
+    'Demo orders require a hedged account',
+  );
+  expect(
+    Array.from(
+      document.querySelectorAll<HTMLButtonElement>('.base-step-modal button'),
+    ).find((b) => b.textContent?.trim() === 'Confirm Start')!.disabled,
+  ).toBe(true);
+  await press('Confirm Start');
+  expect(records[0]).toMatchObject({ history: [] });
+  account.mode = 'hedged';
   await workspace('gap');
   await press('Confirm Start');
   expect(records[0]).toMatchObject({ history: [] });
   await workspace('ready');
   await press('Confirm Start');
+  expect(records[0]).toMatchObject({ history: [{ demo_orders: true }] });
   expect(drawer.text()).toContain('Running');
+  const current = records[0] as { history: object[] };
+  Object.assign(current.history[0], {
+    trades: [
+      {
+        command_id: 'entry',
+        side: 'BUY',
+        status: 'filled',
+        quantity: '0.03',
+        fills: [
+          {
+            deal_id: '55',
+            position_id: '35',
+            quantity: '0.03',
+            price: '90001.23',
+            time: 1500000,
+          },
+        ],
+      },
+    ],
+  });
   await workspace('gap');
   await drawer
     .findAll('button')
@@ -223,6 +302,9 @@ it('dismisses Start and preserves collapsed history on Stop', async () => {
     false,
   );
   expect(document.body.textContent).toContain('Times in UTC');
+  expect(document.querySelector('.run-history')?.textContent).toContain(
+    '0.03 @ 90001.23',
+  );
 });
 
 it('blocks superseded Starts and requires an explicit selection on copy', async () => {

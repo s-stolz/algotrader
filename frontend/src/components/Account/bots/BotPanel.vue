@@ -65,6 +65,8 @@ function restriction(bot: Bot) {
   if (selected.value !== props.viewed) return 'Account not connected';
   if (props.permission !== 'Trading')
     return props.permission || 'Trading permission unavailable';
+  if (bot.demo_orders && account.value?.mode !== 'hedged')
+    return 'Demo orders require a hedged account.';
   if (['W1', 'MN1'].includes(bot.configuration.timeframe))
     return 'Recording supports strategies on intraday and daily bars.';
   if (
@@ -93,7 +95,7 @@ async function confirm() {
   try {
     const result = await botRequest<BotExecution>(
       key + '/' + bot.id + (stopping ? '/stop' : '/start'),
-      { execution_id },
+      { execution_id, demo_orders: !stopping && bot.demo_orders },
     );
     if (key !== selected.value) return;
     bot.history = [
@@ -407,16 +409,29 @@ async function rename() {
       <template v-if="action === 'stop'">
         <h3>Execution {{ inspected.history?.length }}</h3>
         <p
-          >0 managed positions stay open with broker protections. Active
-          strategy management ends.</p
+          >Open positions stay with the broker. Active strategy management
+          ends.</p
         >
-        <p>No pending entries for this execution.</p>
+        <p v-if="inspected.managed_positions?.length">
+          Managed positions · {{ inspected.managed_positions.join(', ') }}
+        </p>
       </template>
       <template v-else>
         <ExecutionHistory
           v-if="action === 'configuration' && inspected.history?.length"
           :runs="inspected.history"
         />
+        <p
+          v-if="
+            !running(inspected) &&
+            inspected.demo_orders &&
+            !restriction(inspected)
+          "
+          class="flow-hint"
+        >
+          Places demo market orders without a stop-loss or take-profit. Requires
+          a hedged account.
+        </p>
         <BotConfigurationSummary
           :account="account"
           :bot="inspected"
@@ -434,7 +449,7 @@ async function rename() {
           ><b>Start unavailable</b> · {{ restriction(inspected) }}</p
         >
         <p
-          v-else-if="!running(inspected)"
+          v-else-if="!running(inspected) && !inspected.demo_orders"
           class="bot-source"
           >Records strategy decisions only. No broker orders will be placed.</p
         >

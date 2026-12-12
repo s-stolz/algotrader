@@ -55,7 +55,7 @@ async function sweep() {
     account_id,
     environment: 'demo',
     broker_name: 'Northbank',
-    mode: 'HEDGED',
+    mode: 'hedged',
   }));
   const records: unknown[] = [];
   vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
