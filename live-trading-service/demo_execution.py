@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import time
+from dataclasses import replace
 from decimal import Decimal
 from uuid import uuid4
 
@@ -15,6 +16,7 @@ from command_recovery import (
     unresolved,
 )
 from domain.enums import StrategySignal
+from domain.schedule import DAY_MS, DailyTradingSchedule
 from entry_protection import EXITS, entry_distances, protection_warning
 from entry_sizing import require_margin, size_entry
 from fastapi import HTTPException
@@ -51,7 +53,7 @@ def supported(bot):
             (config.get("execution_mode") == "targets" and size.get("mode") == "strategy")
             or (
                 (config["strategy_id"], config["strategy_version"])
-                in (("sma_crossover", 2), ("rsi_momentum", 1))
+                in (("sma_crossover", 2), ("rsi_momentum", 1), ("macd_ema", 4))
                 and (
                     size.get("mode") in ("units", "exposure", "equity_exposure")
                     or (
@@ -62,6 +64,8 @@ def supported(bot):
             )
             or (
                 config.get("execution_mode") == "orders"
+                and not settings.get("daily_schedule")
+                and not settings.get("max_entries_per_day")
                 and size.get("mode") == "units"
                 and Decimal(size["leverage"]) == 1
                 and config["strategy_id"] != "opening_range_breakout"
@@ -75,14 +79,11 @@ def supported(bot):
             settings[k]["mode"] in ("strategy", "none", "distance", "ticks")
             for k in ("stop_loss", "take_profit")
         )
-        and not any(
-            settings.get(k)
-            for k in ("daily_schedule", "max_entries_per_day", "max_position_quantity")
-        )
+        and not settings.get("max_position_quantity")
     )
 
 
-async def prepare_demo(enabled, directory, bot, view, account):
+async def prepare_demo(enabled, directory, bot, view, account, opening_deals):
     if not enabled:
         return None
     if view["mode"] != "HEDGED" or not supported(dict(bot, environment=view["environment"])):
@@ -94,18 +95,28 @@ async def prepare_demo(enabled, directory, bot, view, account):
         if bot["configuration"].get("execution_mode") == "orders"
         else DemoExecution
     )
-    demo = adapter(directory, bot, view["accountId"], account)
+    demo = adapter(directory, bot, view["accountId"], account, opening_deals)
     await demo.verify()
     return demo
 
 
 class DemoExecution:
-    def __init__(self, directory, bot, account_id, recover):
+    def __init__(self, directory, bot, account_id, recover, opening_deals=None):
         self.recover = recover
         self.directory = directory
         self.account = account_id
         self.instrument = bot["instrument_id"]
         self.settings = bot["configuration"]["execution"]
+        self.schedule = DailyTradingSchedule.from_payload(self.settings.get("daily_schedule"))
+        self.limit = self.settings.get("max_entries_per_day")
+        # Stopped executions can still confirm late fills after this Bot restarts.
+        self.opening_deals = opening_deals if opening_deals is not None else {}
+        for run in bot.get("history", []) if self.limit else ():
+            for trade in run.get("trades", []):
+                if not trade.get("close_id"):
+                    for fill in trade["fills"]:
+                        self.count_opening_fill(fill)
+        self.blocked = ""
         self.protection = None
         self.entries = {}
         self.awaiting_positions = {}
@@ -119,6 +130,7 @@ class DemoExecution:
         self.task = None
         self.rebuilding = False
         self.reductions = {}
+        self.exit_check_boundary = None
         self.reserved_close = None
         self.epoch = 0
 
@@ -162,7 +174,9 @@ class DemoExecution:
             self.signal = None
 
     def recover_targets(self, boundary, decisions):
-        # Exposure may still be unknown. Keep the latest applicable target for each side.
+        # The feed omits HOLDs and broker evidence can arrive after candle recovery.
+        if self.schedule:
+            self.exit_check_boundary = boundary
         for decision in decisions:
             self.signal = None
             for side, exposure in (("BUY", 1), ("SELL", -1)):
@@ -177,8 +191,39 @@ class DemoExecution:
             self.signal = None
         self.wake.set()
 
+    def exit_due(self, boundary):
+        return self.schedule and any(
+            boundary >= self.schedule.exit_timestamp(self.entries[row["id"]]["filled_at"])
+            for row in self.positions()
+        )
+
+    def count_opening_fill(self, fill):
+        day = fill["time"] // DAY_MS
+        self.opening_deals.setdefault(day, set()).add(fill["deal_id"])
+
+    def entry_restriction(self, boundary):
+        if self.schedule:
+            if boundary % DAY_MS == 0:
+                return "Entry expired at the UTC day boundary"
+            if not self.schedule.allows_entry(boundary):
+                return "Outside the UTC entry window"
+        if self.limit and len(self.opening_deals.get(boundary // DAY_MS, ())) >= self.limit:
+            return "Daily entry limit reached"
+        return ""
+
+    def hold_until_reconciled(self, boundary):
+        if self.schedule and (self.awaiting_positions or self.pending()):
+            self.recover_targets(boundary, [])
+
     def decide(self, decision):
         boundary = decision.boundary_ms
+        due = self.exit_due(boundary)
+        disabled = getattr(decision, "blocked_entry", None)
+        if due:
+            decision = replace(decision, signal=StrategySignal.FLAT, target_quantity=0)
+        elif decision.target_quantity is None and not disabled:
+            self.hold_until_reconciled(boundary)
+            return
         if self.awaiting_positions:
             self.recover_targets(boundary, [decision])
             return
@@ -191,11 +236,11 @@ class DemoExecution:
             self.recover_targets(boundary, [decision])
             self.execution.status("Waiting for broker confirmation")
             return
-        rows = self.positions()
-        exposure = (1 if rows[0]["side"] == "BUY" else -1) if rows else 0
-        if not StrategySignal.applies(decision.signal, exposure):
+        target = self.permitted_target(boundary, decision.target_quantity, decision, due, disabled)
+        if target is None:
             return
-        target = decision.target_quantity
+        if not target and decision.target_quantity:
+            decision = replace(decision, signal=StrategySignal.FLAT, target_quantity=0)
         try:
             self.sizing_inputs = (
                 self.capture_valuation() if target and not self.positions() else None
@@ -207,6 +252,24 @@ class DemoExecution:
         self.protection = decision.protection
         self.signal = decision
         self.wake.set()
+
+    def permitted_target(self, boundary, target, decision, due, disabled):
+        rows = self.positions()
+        exposure = (1 if rows[0]["side"] == "BUY" else -1) if rows else 0
+        if disabled:
+            self.blocked = f"{disabled.name.capitalize()} entries disabled"
+            self.execution.status(self.blocked)
+        if not due and decision and not StrategySignal.applies(decision.signal, exposure):
+            return None
+        if not disabled:
+            self.blocked = self.entry_restriction(boundary) if target else ""
+            if self.blocked:
+                self.execution.status(self.blocked)
+        if due:
+            return 0
+        if self.blocked and target:
+            return 0 if target * exposure < 0 else None
+        return target
 
     def pending(self):
         return bool(self.unsaved) or any(unresolved(order) for order in self.orders.values())
@@ -289,7 +352,17 @@ class DemoExecution:
         finally:
             self.runtime.listeners.discard(self.account_changed)
 
+    def check_recovered_exit(self):
+        boundary = self.exit_check_boundary
+        if boundary is None or self.pending() or not self.eligible():
+            return
+        self.exit_check_boundary = None
+        if self.exit_due(boundary):
+            self.signal = None
+            self.reductions.update(BUY=(boundary, None), SELL=(boundary, None))
+
     async def process_ready(self):
+        self.check_recovered_exit()
         if self.reserved_close:
             await self.check_reserved_close(*self.reserved_close)
         elif self.eligible() and not self.pending():
@@ -359,6 +432,7 @@ class DemoExecution:
         row = positions[0] if positions else None
         if not row and not side:
             self.signal = None
+            self.check_readback()
             return
         command = self.command(
             boundary, side or ("BUY" if row and row["side"] == "SELL" else "SELL"), row
@@ -472,7 +546,9 @@ class DemoExecution:
     async def dispatch(self, command, current, recovered, row, required=None):
         identity = command["command_id"]
         order = self.orders[identity] = dict(command, status="pending")
-        if not current or not self.eligible():
+        if not row and (reason := self.entry_restriction(command["boundary_ms"])):
+            result = dict(status="rejected", reason=reason)
+        elif not current or not self.eligible():
             result = dict(status="rejected", reason="Account or management changed")
         else:
             try:
@@ -548,6 +624,9 @@ class DemoExecution:
         self.check_readback()
 
     def record_entry(self, command, deal):
+        if self.limit:
+            self.count_opening_fill(command["fills"][-1])
+        command.setdefault("filled_at", deal["time"])
         if self.execution.stopped:
             return
         identity = deal["positionId"]
@@ -578,4 +657,4 @@ class DemoExecution:
             return
         if not self.pending() and not self.signal and self.orders:
             if list(self.orders.values())[-1]["status"] in ("filled", "partially filled"):
-                self.execution.status("")
+                self.execution.status(self.blocked)

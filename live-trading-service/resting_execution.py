@@ -196,8 +196,8 @@ class Entry:
 
 
 class RestingExecution(DemoExecution):
-    def __init__(self, directory, bot, account_id, recover):
-        super().__init__(directory, bot, account_id, recover)
+    def __init__(self, directory, bot, account_id, recover, opening_deals=None):
+        super().__init__(directory, bot, account_id, recover, opening_deals)
         self.settings = bot["configuration"]["execution"]
         self.resting_entries: list[Entry] = []
         self.queue = deque()

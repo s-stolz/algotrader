@@ -5,6 +5,8 @@ from unittest.mock import Mock, patch
 
 from demo_execution import DemoExecution, supported
 from domain.enums import StrategySignal
+from domain.schedule import DAY_MS, MINUTE_MS
+from strategy_engine.evaluation import TargetDecision
 from valuation import Valuation
 
 NOW = 1_750_000_000_000
@@ -153,3 +155,52 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
         self.run_state.status.assert_called_with(
             "Check entry size and protection against broker precision"
         )
+
+
+class DemoExecutionTests(unittest.TestCase):
+    def test_fill_day_and_schedule_survive_a_gap_over_midnight(self):
+        settings = dict(
+            sizing=dict(mode="units", value="0.05"),
+            allowed_directions="long_and_short",
+            max_entries_per_day=2,
+            daily_schedule=dict(
+                entry_start_minute_utc=0, last_entry_minute_utc=720, exit_minute_utc=725
+            ),
+        )
+        bot = dict(
+            instrument_id="7",
+            configuration=dict(execution=settings),
+            history=[
+                dict(
+                    trades=[
+                        dict(
+                            boundary_ms=DAY_MS - MINUTE_MS,
+                            fills=[
+                                dict(deal_id="1", time=DAY_MS - 1),
+                                dict(deal_id="2", time=DAY_MS),
+                                dict(deal_id="2", time=DAY_MS),
+                            ],
+                        ),
+                        dict(fills=[dict(deal_id="3", time=DAY_MS + 1)]),
+                    ]
+                )
+            ],
+        )
+        demo = DemoExecution(Mock(), bot, "42", Mock())
+        self.assertEqual(demo.entry_restriction(5 * MINUTE_MS), "")
+        self.assertEqual(demo.entry_restriction(720 * MINUTE_MS), "Outside the UTC entry window")
+        self.assertEqual(demo.entry_restriction(DAY_MS), "Entry expired at the UTC day boundary")
+        self.assertEqual(
+            demo.entry_restriction(DAY_MS + 5 * MINUTE_MS), "Daily entry limit reached"
+        )
+        after_gap = 2 * DAY_MS + 5 * MINUTE_MS
+        self.assertEqual(demo.entry_restriction(after_gap), "")
+
+        demo.runtime = Mock(manual_closes={})
+        demo.runtime.current_view.return_value = dict(
+            positions=[dict(id="35", side="BUY", instrumentId="7", quantity="1")]
+        )
+        demo.owned.add("35")
+        demo.entries["35"] = dict(filled_at=DAY_MS + 1, side="BUY", fills=[dict(quantity="1")])
+        demo.decide(TargetDecision(after_gap, StrategySignal.HOLD, None))
+        self.assertEqual(demo.signal, TargetDecision(after_gap, StrategySignal.FLAT, 0))

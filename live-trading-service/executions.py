@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict
 from strategies.registry import StrategyVersionUnavailableError, build_strategy
 from strategy_catalog import current_strategy
-from strategy_engine.evaluation import OrderDecision
+from strategy_engine.evaluation import OrderDecision, TargetDecision
 from strategy_engine.indicator_inputs import validate_session_timeframes
 from workspace import Decision, Runtime, Supervisor
 
@@ -116,7 +116,8 @@ class Execution:
             if self.demo and not isinstance(target, OrderDecision):
                 self.demo.recover_targets(boundary, [decision])
         else:
-            self.adapter.dispatch(boundary, target)
+            if target is not None:
+                self.adapter.dispatch(boundary, target)
             if self.demo:
                 self.demo.decide(decision)
             self.notify()
@@ -148,7 +149,12 @@ class Execution:
                         )
                     if self.feed.waiting:
                         self.status(f"Waiting for completed candles from {self.feed.waiting}")
-                    if self.stopped or target is None:
+                    observe_hold = (
+                        self.demo
+                        and isinstance(decision, TargetDecision)
+                        and (self.demo.schedule or decision.blocked_entry)
+                    )
+                    if self.stopped or (target is None and not observe_hold):
                         continue
                     await self.runtime.inbox.put(
                         Decision(partial(self.dispatch, boundary, target, decision=decision))
@@ -228,14 +234,21 @@ class Executions:
             directory, view, instruments, inputs, required_inputs(strategy, config["symbol"])
         )
         market = await broker_market(directory, view, bot["instrument_id"], config["symbol"])
-        demo = await prepare_demo(demo_orders, directory, bot, view, self.account)
+        path = f"{url}/{bot_id}"
         runtime = self.supervisor.runtimes[f"{environment}:{account_id}"]
+        demo = await prepare_demo(
+            demo_orders,
+            directory,
+            bot,
+            view,
+            self.account,
+            runtime.stopped_commands.opening_deals.setdefault(bot_id, {}),
+        )
         feed = CandleFeed(directory, self.supervisor.broker, view, bot, market, strategy)
         # Replay opens that arrive while the database records Start.
         await feed.capture_tail()
         if reason := restriction(runtime.current_view(), bot["instrument_id"]):
             raise HTTPException(409, reason)
-        path = f"{url}/{bot_id}"
         run = await directory.request("POST", path + "/start", json=confirmation)
         identity = run["execution_id"]
         if (

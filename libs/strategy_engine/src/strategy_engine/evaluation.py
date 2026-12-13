@@ -23,6 +23,7 @@ class TargetDecision:
     signal: StrategySignal
     target_quantity: float | None
     protection: OrderProtection | None = None
+    blocked_entry: StrategySignal | None = None
 
 
 @dataclass(frozen=True)
@@ -99,8 +100,21 @@ def _evaluate_target(
         target_quantity=model.target_quantity,
         allowed_directions=allowed_directions,
     )
+    blocked_entry = None
+    if not quantity and allowed_directions != AllowedDirections.LONG_AND_SHORT:
+        unrestricted = StrategySignal(
+            model.evaluate_sequential_signal(previous=previous, current=current)
+        ).target_signal
+        if (
+            unrestricted == StrategySignal.SHORT
+            and allowed_directions == AllowedDirections.LONG_ONLY
+        ) or (
+            unrestricted == StrategySignal.LONG
+            and allowed_directions == AllowedDirections.SHORT_ONLY
+        ):
+            blocked_entry = unrestricted
     if quantity is None:
-        return TargetDecision(boundary, signal, None)
+        return TargetDecision(boundary, signal, None, blocked_entry=blocked_entry)
     transformed = strategy.transform_targets(
         ExecutionArrayBundle([snapshot.timestamp_ms], {snapshot.symbol: [quantity]})
     )
@@ -121,7 +135,7 @@ def _evaluate_target(
                 take_profit_pct=model.protective_exit.take_profit_pct,
             )
         )
-    return TargetDecision(boundary, signal, target, protection)
+    return TargetDecision(boundary, signal, target, protection, blocked_entry)
 
 
 def target_quantity_for_signal(

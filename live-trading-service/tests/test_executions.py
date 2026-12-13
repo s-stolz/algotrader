@@ -493,6 +493,173 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             "workspace:v1:demo:42", {"kind": "bot", "id": "1"}, maxlen=17, approximate=True
         )
 
+    async def test_macd_demo_follows_batch_crosses_and_exits_on_a_hold(self):
+        await self.replay_macd("long_and_short")
+
+    async def test_macd_direction_blocks_entry_but_preserves_the_close(self):
+        await self.replay_macd("long_only")
+
+    async def test_macd_recovers_scheduled_exit_on_hold_before_position_readback(self):
+        await self.replay_macd("long_and_short", gap_end=585)
+
+    async def test_macd_exit_on_first_hold_after_recovery_while_awaiting_fill(self):
+        await self.replay_macd("long_and_short", gap_end=580)
+
+    async def recover_macd(self, gap_end, close):
+        for i in range(531, gap_end - 4):
+            await self.events.put([(str(i) + "-0", candle(i))])
+        self.clock.time_ns.return_value = (close * MINUTE + 200) * 1_000_000
+        await self.candle_gap(gap_end)
+        if gap_end == close:
+            return
+        for i in range(gap_end + 1, close + 2):
+            await self.events.put([(str(i) + "-0", candle(i))])
+        await self.wait_for_demo(lambda: self.events.empty())
+
+    async def replay_macd(self, directions, *, gap_end=None):
+        import pandas as pd
+        from domain.enums import StrategySignal
+        from strategies.examples.macd_ema import build_macd_ema_strategy
+        from strategy_engine.indicators import build_feature_frame
+        from strategy_engine.order_bars import feature_matrix
+
+        prices = [100] * 100 + [90] * 5 + [101] * 10 + [110] * 5 + [99] * 10
+        prices += [110] * 4 + [108] * 10
+        self.enterContext(patch.object(sys.modules[__name__], "PRICES", prices))
+        parameters = dict(fast_window=8, slow_window=21, signal_window=5, ema_window=100)
+        strategy = build_macd_ema_strategy(**parameters)
+        bars = pd.DataFrame(
+            [
+                dict(
+                    timestamp_ms=i * 5 * MINUTE,
+                    symbol="BTCUSD",
+                    open=p,
+                    high=p,
+                    low=p,
+                    close=p,
+                    volume=5,
+                )
+                for i, p in enumerate(prices)
+            ]
+        )
+        frame = build_feature_frame(bars=bars, strategy=strategy, timeframe="M5")
+        batch = strategy.decision_model(feature_matrix(frame, "BTCUSD"))
+        crosses = [
+            (i + 1, StrategySignal(value))
+            for i, value in enumerate(batch.signals_by_symbol["BTCUSD"])
+            if value
+        ]
+        self.assertEqual(
+            crosses,
+            [
+                (101, StrategySignal.CLOSE_LONG),  # Signal below zero rules out short.
+                (106, StrategySignal.LONG),
+                (121, StrategySignal.SHORT),
+                (131, StrategySignal.LONG),
+                (139, StrategySignal.CLOSE_LONG),  # Above EMA rules out short.
+            ],
+        )
+        self.config.update(
+            strategy_id="macd_ema",
+            strategy_version=4,
+            parameters=parameters,
+            execution=dict(
+                allowed_directions=directions,
+                sizing=dict(mode="units", value="0.05", leverage="1"),
+                stop_loss=dict(mode="none"),
+                take_profit=dict(mode="none"),
+                daily_schedule=dict(
+                    entry_start_minute_utc=530, last_entry_minute_utc=580, exit_minute_utc=583
+                ),
+            ),
+        )
+        restricted = directions == "long_only"
+        if restricted:
+            self.config["execution"]["daily_schedule"] = None
+        self.history_end = 499
+        self.clock.time_ns.return_value = 530 * MINUTE * 1_000_000
+        self.started_ms = 499 * MINUTE + 10
+        self.redis.hgetall.return_value.update(
+            current=json.dumps(candle(499)), previous=json.dumps(candle(498))
+        )
+        self.sent, self.fills, self.intents = [], [], []
+        self.entry_result = None
+        self.facts = asyncio.Queue()
+        confirmation = dict(CONFIRMATION, demo_orders=True)
+        (await self.client.post(self.path + "/start", json=confirmation)).raise_for_status()
+        for i in range(500, 531):
+            await self.events.put([(str(i) + "-0", candle(i))])
+        await self.wait_for_demo(lambda: self.sent)
+        self.assertEqual(self.sent[0]["boundary_ms"], 530 * MINUTE)
+        fill = dict(
+            kind="deal",
+            instrumentId="7",
+            id="55",
+            orderId="10",
+            positionId="35",
+            quantity="0.05",
+            side="BUY",
+            price="101.20",
+            time=str(530 * MINUTE + 120),
+        )
+        row = dict(
+            kind="position",
+            instrumentId="7",
+            id="35",
+            side="BUY",
+            price="101.20",
+            quantity="0.05",
+            time=fill["time"],
+        )
+        close = 605 if restricted else 585
+        if gap_end:
+            await self.recover_macd(gap_end, close)
+            await self.facts.put([fill])
+            await self.wait_for_demo(lambda: self.fills)
+            self.assertEqual(len(self.sent), 1)
+            await self.facts.put([row])
+        else:
+            await self.facts.put([row, fill])
+            await self.wait_for_demo(lambda: self.fills)
+            for i in range(531, close + 1):
+                await self.events.put([(str(i) + "-0", candle(i))])
+        await self.wait_for_demo(lambda: len(self.sent) == 2)
+        self.assertEqual(self.sent[1]["close_id"], "35")
+        self.assertEqual(self.intents[1]["boundary_ms"], close * MINUTE)
+        self.assertEqual(self.sent[1]["boundary_ms"], close * MINUTE + (200 if gap_end else 0))
+        await self.facts.put(
+            [
+                dict(fill, id="56", side="SELL", orderId="11", time=str(close * MINUTE + 10)),
+                dict(kind="removePosition", id="35", time=str(close * MINUTE + 10)),
+            ]
+        )
+        await self.wait_for_demo(lambda: len(self.fills) == 2)
+        if restricted:
+            bot = (await self.client.get("/bots/demo/42")).json()[0]
+            self.assertEqual(bot["reason"], "Short entries disabled")
+            self.assertEqual(bot["targets"][-1], dict(boundary_ms=605 * MINUTE, target=0))
+            self.assertEqual(len(self.sent), 2)
+            (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+            return
+        for i in range(close + 1, 696):
+            await self.events.put([(str(i) + "-0", candle(i))])
+        async with asyncio.timeout(5):
+            while True:
+                bot = (await self.client.get("/bots/demo/42")).json()[0]
+                if len(bot["targets"]) >= len(crosses):
+                    break
+                await asyncio.sleep(0.01)
+        self.assertEqual(
+            bot["targets"],
+            [
+                dict(boundary_ms=i * 5 * MINUTE, target=0 if s == StrategySignal.CLOSE_LONG else s)
+                for i, s in crosses
+            ],
+        )
+        self.assertEqual(bot["reason"], "Outside the UTC entry window")
+        self.assertEqual(len(self.sent), 2)
+        (await self.client.post(self.path + "/stop", json=confirmation)).raise_for_status()
+
     async def test_rsi_preview_ignores_only_inactive_exit_parameters(self):
         draft = dict(
             name="Momentum",
@@ -672,6 +839,26 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_demo_full_manual_close_survives_reconnect_until_a_fresh_signal(self):
         await self.replay_demo(full_close=True)
+
+    async def test_daily_limit_preserves_only_the_remaining_close_on_reversal(self):
+        self.config["execution"]["max_entries_per_day"] = 1
+        await self.replay_demo(full_close=False)
+
+    async def test_entry_budget_counts_only_distinct_opening_deals_on_the_fill_day(self):
+        self.config["execution"]["max_entries_per_day"] = 3
+        self.history.append(
+            dict(
+                execution_id=str(uuid4()),
+                ended_ms=100 * MINUTE,
+                trades=[
+                    dict(status="cancelled", fills=[]),
+                    dict(close_id="45", fills=[dict(deal_id="1", time=1)]),
+                    dict(fills=[dict(deal_id="2", time=-1)]),
+                    dict(fills=[dict(deal_id="3", time=2), dict(deal_id="3", time=2)]),
+                ],
+            )
+        )
+        await self.replay_demo(full_close=False)
 
     async def test_demo_reverses_only_its_remaining_units(self):
         await self.replay_demo(full_close=False)
@@ -863,6 +1050,13 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         await self.facts.put(
             [exit_fill, dict(kind="removePosition", id="35", time=exit_fill["time"])]
         )
+        if self.config["execution"].get("max_entries_per_day") == 1:
+            await self.wait_for_demo(lambda: len(self.fills) == 2)
+            bot = (await self.client.get("/bots/demo/42")).json()[0]
+            self.assertEqual(bot["reason"], "Daily entry limit reached")
+            self.assertEqual(len(self.sent), 2)
+            (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+            return
         await self.wait_for_demo(lambda: len(self.sent) == 3)
         self.assertEqual(self.sent[2]["side"], "SELL")
         self.assertEqual(self.sent[2]["quantity"], "0.05" if mode == "units" else "0.06")

@@ -3,6 +3,9 @@
 import asyncio
 import logging
 from decimal import Decimal
+from functools import partial
+
+from domain.schedule import DAY_MS
 
 logger = logging.getLogger(__name__)
 
@@ -298,8 +301,13 @@ class StoppedCommands:
     def __init__(self, runtime):
         self.runtime = runtime
         self.commands = {}
+        self.opening_deals: dict[str, dict[int, set[str]]] = {}
         self.changed = asyncio.Event()
         self.task: asyncio.Task | None = None
+
+    def count_entry(self, bot_id, command, deal):
+        by_day = self.opening_deals.setdefault(bot_id, {})
+        by_day.setdefault(deal["time"] // DAY_MS, set()).add(deal["id"])
 
     def observe(self, directory, url, bot_id, instrument, command):
         if not correctable(command):
@@ -327,7 +335,13 @@ class StoppedCommands:
                     try:
                         seen = {fill["deal_id"] for fill in command.get("fills", [])}
                         if await reconcile_command(
-                            directory, url, command["instrument_id"], command, view, seen
+                            directory,
+                            url,
+                            command["instrument_id"],
+                            command,
+                            view,
+                            seen,
+                            partial(self.count_entry, bot_id),
                         ):
                             self.runtime.bot_changed(bot_id)
                         if command["status"] == "filled":
@@ -389,7 +403,15 @@ async def recover_account(
             for identity, (bot_id, instrument, command) in list(pending.items()):
                 path = f"{url}/{bot_id}/commands"
                 seen = {fill["deal_id"] for fill in command["fills"]}
-                if await reconcile_command(directory, path, instrument, command, view, seen):
+                if await reconcile_command(
+                    directory,
+                    path,
+                    instrument,
+                    command,
+                    view,
+                    seen,
+                    partial(runtime.stopped_commands.count_entry, bot_id),
+                ):
                     runtime.bot_changed(bot_id)
                 if not unresolved(command):
                     runtime.stopped_commands.observe(directory, path, bot_id, instrument, command)
