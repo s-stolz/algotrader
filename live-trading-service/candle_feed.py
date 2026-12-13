@@ -92,6 +92,8 @@ class MinuteSource:
         self.rows: dict[int, dict] = {}
         self.live: set[int] = set()
         self.confirmed_until = 0
+        self.refreshed_until = 0
+        self.snapshot_end = 0
         self.seed: tuple[int, int] | None = None
 
     @property
@@ -151,6 +153,10 @@ class MinuteSource:
         return prior[-count] if len(prior) >= count else None
 
     async def confirm_history(self, directory, start, end):
+        await self.refresh_history(directory, start, end)
+        self.confirmed_until = end
+
+    async def refresh_history(self, directory, start, end):
         # A gap is provisional until ingestion finishes. Read again after the
         # guards clear because recovery may have corrected existing prices too.
         status = f"{directory.database_url}/recoveries"
@@ -170,7 +176,13 @@ class MinuteSource:
         if recovery is not None and recovery["next_ms"] < end and recovery["target_ms"] >= start:
             raise ContinuityError
         await self.backfill(directory, start, end)
-        self.confirmed_until = end
+        self.refreshed_until = max(self.refreshed_until, end)
+
+    def needs_refresh(self, boundary):
+        # A leading snapshot can span several future input closes. Only trust
+        # restored minutes once their own scheduled close has cleared repair.
+        end = boundary - boundary % self.duration
+        return self.refreshed_until < min(end, self.snapshot_end)
 
     async def verify_gaps(self, directory, start, end):
         first = min((t for t in self.rows if start <= t < end), default=end)
@@ -204,6 +216,8 @@ class MinuteSource:
         self.rows.clear()
         self.live.clear()
         self.confirmed_until = 0
+        self.refreshed_until = 0
+        self.snapshot_end = 0
         self.seed = None
         if (
             not tail.get("continuity")
@@ -216,6 +230,7 @@ class MinuteSource:
         if tail.get("previous"):
             self.add(json.loads(tail["previous"]))
         self.current = self.add(json.loads(tail["current"]))
+        self.snapshot_end = self.current
         if self.on_open:
             self.on_open(self.current)
         self.cursor = tail["cursor"]
@@ -365,8 +380,19 @@ class CandleFeed:
         return ready
 
     async def prepare_inputs(self, boundary):
+        assert self.start is not None
         opened = boundary - self.traded.duration
         for source in self.sources:
+            if source.needs_refresh(boundary):
+                end = boundary - boundary % source.duration
+                if not source.cursor or source.current < end:
+                    continue
+                try:
+                    await source.refresh_history(
+                        self.directory, max(0, self.start - 2 * source.duration), end
+                    )
+                except (ContinuityError, HTTPException):
+                    continue
             session = self.input_sessions.get(source.symbol)
             if session and source.cursor:
                 try:
@@ -448,29 +474,98 @@ class CandleFeed:
             await source.confirm_history(self.directory, self.start, boundary)
             if not await self.prepare_history(opened + source.duration):
                 raise ContinuityError
-            decisions = await asyncio.to_thread(self.missed_decisions, consumed, boundary)
-        latest = await self.redis.hgetall("chart-tail:" + source.key)
-        if (
-            latest.get("continuity") != tail["continuity"]
-            or int(json.loads(latest["current"])["t"]) >= boundary + source.duration
-            or not await self.redis.xrange(source.key, min=source.cursor, max=source.cursor)
-        ):
+            try:
+                inputs = await self.restore_replay_inputs(opened, boundary)
+                decisions = await asyncio.to_thread(
+                    self.missed_decisions, consumed, boundary, inputs
+                )
+                for feature in self.sources:
+                    await self.check_replay_tail(feature)
+            except (ContinuityError, HTTPException, RedisError):
+                # Discard the whole feature snapshot. A price-only exit can still
+                # protect exposure, but a HOLD must leave dependent replay pending.
+                decisions = await asyncio.to_thread(self.missed_decisions, consumed, boundary, None)
+                if not decisions:
+                    raise
+                # A complete Redis tail can precede repair of persisted minutes.
+                for feature in self.sources:
+                    self.tails[feature.key] = {}
+        latest = await self.check_replay_tail(source)
+        if int(json.loads(latest["current"])["t"]) >= boundary + source.duration:
             raise ContinuityError
         return max(consumed, boundary), decisions
 
-    def missed_decisions(self, consumed, boundary):
+    async def restore_replay_inputs(self, opened, boundary):
+        assert self.start is not None
+        timestamps = self.traded.buckets(self.start, boundary)
+        inputs = {}
+        for source in self.sources:
+            await self.recover_input(source, self.tails[source.key])
+            end = boundary - boundary % source.duration
+            if not source.cursor or source.current < end:
+                raise ContinuityError
+            await source.confirm_history(
+                self.directory, max(0, self.start - 2 * source.duration), end
+            )
+            inputs[source.symbol] = await self.replay_input(source, timestamps, opened, boundary)
+        return inputs
+
+    async def replay_input(self, source, timestamps, opened, boundary):
+        session = self.input_sessions.get(source.symbol)
+        duration = self.traded.duration
+        if not session:
+            return await asyncio.to_thread(source.aligned, timestamps, duration)
+
+        frames = []
+        bounds = session.bounds(opened)
+        while bounds.day_start_ms < boundary:
+            await source.prepare_seed(self.directory, bounds.day_start_ms)
+            if not source.seed:
+                raise ContinuityError
+            # A closed session can have no bars while the traded market stays open.
+            # Leave those features unavailable and seed the next day independently.
+            day = [t for t in timestamps if bounds.day_start_ms <= t < bounds.day_end_ms]
+            schedule = source.input_schedule(day, duration)
+            frame = await asyncio.to_thread(source.aligned, schedule, duration)
+            if frame.empty or frame.timestamp_ms.iloc[0] != schedule[0]:
+                raise ContinuityError
+            frames.append(frame)
+            bounds = session.bounds(bounds.day_end_ms)
+        return pd.concat(frames).drop_duplicates("timestamp_ms").sort_values("timestamp_ms")
+
+    async def check_replay_tail(self, source):
+        latest = await self.redis.hgetall("chart-tail:" + source.key)
+        if (
+            latest.get("continuity") != self.tails[source.key]["continuity"]
+            or latest.get("instrument") != source.instrument
+            or latest.get("environment", "").lower() != source.environment
+            or not await self.redis.xrange(source.key, min=source.cursor, max=source.cursor)
+        ):
+            raise ContinuityError
+        return latest
+
+    def missed_decisions(self, consumed, boundary, inputs):
         source = self.traded
-        bars = source.aligned(source.buckets(self.start, boundary), source.duration)
+        timestamps = source.buckets(self.start, boundary)
+        bars = source.aligned(timestamps, source.duration)
         if bars.empty or bars.timestamp_ms.iloc[-1] != boundary - source.duration:
             raise ContinuityError
         decisions = []
         for decision in evaluate_completed_bars(
-            self.strategy, bars, self.timeframe, self.direction
+            self.strategy,
+            bars,
+            self.timeframe,
+            self.direction,
+            feature_bars=(
+                inputs if inputs is not None else {s.symbol: pd.DataFrame() for s in self.sources}
+            ),
+            history_complete=inputs is not None,
         ):
             if (
                 isinstance(decision, TargetDecision)
                 and decision.boundary_ms > consumed
                 and decision.target_quantity is not None
+                and (inputs is not None or decision.target_quantity == 0)
             ):
                 decisions.append(decision)
         return decisions
@@ -508,7 +603,7 @@ class CandleFeed:
         waiting = [] if complete and len(bars) == expected else [self.traded.symbol]
         for source in self.sources:
             # A rejoin snapshot can include corrections published after this close.
-            if (
+            if source.needs_refresh(boundary) or (
                 source.cursor
                 and stream_position(source.cursor)[0] >= stream_position(self.traded.cursor)[0]
             ):

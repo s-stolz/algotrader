@@ -310,7 +310,190 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(observed[decision.boundary_ms]["strength"], batch.strength.iloc[-1])
         self.assertEqual(observed[decision.boundary_ms]["indicators_available"], 1)
 
-    async def test_daily_basket_holds_entries_on_late_input_but_keeps_exits(self):
+    async def test_rebuild_basket_waits_for_inputs_and_uses_only_completed_source_closes(self):
+        from demo_execution import DemoExecution
+        from indicator_engine.indicators.currency_strength import CurrencyStrength
+        from strategies.base import (
+            BarStrategyModel,
+            IndicatorFeatureRequirement,
+            StrategyDefinition,
+        )
+        from strategies.conditions import ConditionRule
+        from workspace import ContinuityError
+
+        model = BarStrategyModel(
+            (ConditionRule.above("strength", 0),), (ConditionRule.below("strength", 0),)
+        )
+        strategy = StrategyDefinition(
+            "basket",
+            ("strength",),
+            model.build_signals,
+            model.build_positions,
+            (
+                IndicatorFeatureRequirement(
+                    "strength", "currency_strength", "EUR", output_asset="FX"
+                ),
+            ),
+            model,
+        )
+        sources = {
+            asset: dict(market_id=i, instrument_id=str(i), timeframe="M10")
+            for i, asset in enumerate(CurrencyStrength.spec.required_assets or [], 10)
+        }
+        config = dict(
+            symbol="BTCUSD",
+            timeframe="M5",
+            inputs=sources,
+            execution=dict(allowed_directions="long_only"),
+        )
+        bot = dict(configuration=config, instrument_id="7")
+        redis = AsyncMock()
+        tails = {
+            asset: tail(5790, str(source["instrument_id"])) for asset, source in sources.items()
+        }
+        tails["BTCUSD"] = tail(5775)
+        redis.hgetall.side_effect = lambda name: tails.get(name.split(":")[3], {})
+        redis.xrange.return_value = [("1-0", {})]
+        redis.xread.side_effect = [
+            [("candles:42:BTCUSD:M1", [(f"{i}-0", minute(i, i)) for i in range(5776, 5781)])]
+        ]
+
+        def request(method, url, params):
+            if "/recoveries/" in url:
+                return dict(guard=None, pending=None)
+            asset = url.split("/")[-1]
+            if asset == "BTCUSD":
+                return history(4315, 5775)
+            self.assertEqual(params["market_id"], sources[asset]["market_id"])
+            # Friday's last close seeds Monday. EUR falls at 5770 and rebounds at 5780.
+            rows = history(1430, 1440) + history(5760, 5790)
+            for row in rows:
+                price = 100
+                if asset == "EURUSD" and row["timestamp_ms"] >= 5760 * MINUTE:
+                    price = 90 if row["timestamp_ms"] < 5770 * MINUTE else 110
+                row.update(open=price, high=price, low=price, close=price)
+            return rows
+
+        directory = AsyncMock(database_url="http://db")
+        directory.request.side_effect = request
+        feed = CandleFeed(
+            directory, redis, dict(environment="demo", accountId="42"), bot, 9, strategy
+        )
+        eur = tails.pop("EURUSD")
+        with self.assertRaises(ContinuityError):
+            await feed.rebuild_target(5755 * MINUTE)
+        tails["EURUSD"] = eur
+        boundary, decisions = await feed.rebuild_target(5755 * MINUTE)
+        self.assertEqual(boundary, 5775 * MINUTE)
+        self.assertEqual(
+            [(d.boundary_ms, d.target_quantity) for d in decisions],
+            [(5770 * MINUTE, 0), (5775 * MINUTE, 0)],
+        )
+        demo = DemoExecution(directory, bot, "42", AsyncMock())
+        demo.recover_targets(boundary, decisions)
+        self.assertEqual(demo.reductions["BUY"], (boundary, None))
+        self.assertIsNone(demo.signal)
+        fresh = await anext(feed.follow())
+        assert isinstance(fresh, TargetDecision)
+        self.assertEqual((fresh.boundary_ms, fresh.target_quantity), (5780 * MINUTE, 1))
+
+    async def test_follow_confirms_next_input_close_after_successful_replay(self):
+        from strategies.base import BarStrategyModel
+        from strategies.conditions import ConditionRule
+
+        directory = AsyncMock(database_url="http://db")
+        redis = AsyncMock()
+        model = BarStrategyModel(
+            (ConditionRule.above("strength", 0),), (ConditionRule.below("strength", 0),)
+        )
+        feed, sources = self.daily_basket(directory, redis, model)
+        tails = {
+            asset: tail(1451, str(source["instrument_id"])) for asset, source in sources.items()
+        }
+        tails["BTCUSD"] = tail(1445)
+        redis.hgetall.side_effect = lambda name: tails[name.split(":")[3]]
+        redis.xrange.return_value = [("1-0", {})]
+        redis.xread.side_effect = [
+            [("candles:42:BTCUSD:M1", [(f"{i}-0", minute(i, i)) for i in range(1446, 1456)])]
+        ]
+        pending = dict(next_ms=1441 * MINUTE, target_ms=1449 * MINUTE)
+
+        def request(method, url, params):
+            if url.endswith(f"/recoveries/{sources['EURUSD']['market_id']}"):
+                return dict(pending=pending)
+            if "/recoveries/" in url:
+                return dict(guard=None, pending=None)
+            rows = history(1420, params["end_ms"] // MINUTE)
+            if not url.endswith("/BTCUSD"):
+                for row in rows:
+                    price = 100
+                    if url.endswith("/EURUSD") and row["timestamp_ms"] == 1449 * MINUTE:
+                        price = 110 if pending else 90
+                    row.update(open=price, close=price, high=price, low=price)
+            return rows
+
+        directory.request.side_effect = request
+        self.assertEqual(await feed.rebuild_target(1440 * MINUTE), (1445 * MINUTE, []))
+        follow = feed.follow()
+        held = await anext(follow)
+        assert isinstance(held, TargetDecision)
+        self.assertIsNone(held.target_quantity)
+        self.assertEqual(feed.waiting, "EURUSD")
+        pending = None
+        corrected = await anext(follow)
+        assert isinstance(corrected, TargetDecision)
+        self.assertEqual((corrected.boundary_ms, corrected.target_quantity), (1455 * MINUTE, 0))
+        self.assertFalse(feed.waiting)
+
+    async def test_recovery_keeps_independent_exit_while_fx_is_late(self):
+        from demo_execution import DemoExecution
+
+        directory = AsyncMock(database_url="http://db")
+        redis = AsyncMock()
+        feed, sources = self.daily_basket(directory, redis)
+        tails = {
+            asset: tail(1448 if asset == "EURUSD" else 1460, str(source["instrument_id"]))
+            for asset, source in sources.items()
+        }
+        tails["BTCUSD"] = dict(tail(1455), previous=json.dumps(minute(1454, 1000)))
+        redis.hgetall.side_effect = lambda name: tails[name.split(":")[3]]
+        redis.xrange.return_value = [("1-0", {})]
+
+        pending = dict(next_ms=1441 * MINUTE, target_ms=1449 * MINUTE)
+
+        def request(method, url, params):
+            if url.endswith(f"/recoveries/{sources['EURUSD']['market_id']}"):
+                return dict(pending=pending)
+            if "/recoveries/" in url:
+                return dict(guard=None, pending=None)
+            return history(1420, params["end_ms"] // MINUTE)
+
+        directory.request.side_effect = request
+        boundary, decisions = await feed.rebuild_target(1445 * MINUTE)
+        self.assertEqual(boundary, 1455 * MINUTE)
+        self.assertEqual([(d.boundary_ms, d.target_quantity) for d in decisions], [(boundary, 0)])
+        bot = dict(instrument_id="7", configuration=dict(execution={}))
+        demo = DemoExecution(directory, bot, "42", AsyncMock())
+        demo.recover_targets(boundary, decisions)
+        self.assertEqual(demo.reductions["BUY"], (boundary, None))
+        self.assertIsNone(demo.signal)
+
+        tails["EURUSD"] = tail(1460, str(sources["EURUSD"]["instrument_id"]))
+        self.assertEqual(await feed.rebuild_target(boundary), (boundary, []))
+        redis.xread.side_effect = [
+            [("candles:42:BTCUSD:M1", [(f"{i}-0", minute(i, i)) for i in range(1456, 1466)])]
+        ]
+        follow = feed.follow()
+        held = await anext(follow)
+        assert isinstance(held, TargetDecision)
+        self.assertIsNone(held.target_quantity)
+        self.assertIn("EURUSD", feed.waiting)
+        pending = None
+        fresh = await anext(follow)
+        assert isinstance(fresh, TargetDecision)
+        self.assertEqual((fresh.boundary_ms, fresh.target_quantity), (1465 * MINUTE, 1))
+
+    def daily_basket(self, directory, redis, model=None):
         from indicator_engine.indicators.currency_strength import CurrencyStrength
         from strategies.base import (
             BarStrategyModel,
@@ -319,7 +502,7 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
         )
         from strategies.conditions import ConditionRule
 
-        model = BarStrategyModel(
+        model = model or BarStrategyModel(
             (ConditionRule.above("close", "open"),), (ConditionRule.below("close", "open"),)
         )
         strategy = StrategyDefinition(
@@ -344,7 +527,20 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
             inputs=sources,
             execution=dict(allowed_directions="long_only"),
         )
+        feed = CandleFeed(
+            directory,
+            redis,
+            dict(environment="demo", accountId="42"),
+            dict(configuration=config, instrument_id="7"),
+            9,
+            strategy,
+        )
+        return feed, sources
+
+    async def test_daily_basket_holds_entries_on_late_input_but_keeps_exits(self):
+        directory = AsyncMock(database_url="http://db")
         redis = AsyncMock()
+        feed, sources = self.daily_basket(directory, redis)
         key = "candles:42:BTCUSD:M1"
 
         def snapshot(name):
@@ -368,18 +564,13 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
                 ),
             ],
         ]
-        directory = AsyncMock(database_url="http://db")
-        directory.request.side_effect = lambda *args, params: history(
-            1420, params["end_ms"] // MINUTE
-        )
-        feed = CandleFeed(
-            directory,
-            redis,
-            dict(environment="demo", accountId="42"),
-            dict(configuration=config, instrument_id="7"),
-            9,
-            strategy,
-        )
+
+        def persisted(method, url, params):
+            if "/recoveries/" in url:
+                return dict(guard=None, pending=None)
+            return history(1420, params["end_ms"] // MINUTE)
+
+        directory.request.side_effect = persisted
         decisions = feed.follow()
 
         async def target():
@@ -429,11 +620,11 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
         ]
         recovered = False
 
-        async def replay(*args, params):
-            rows = history(1420, params["end_ms"] // MINUTE)
-            if args[1].endswith("EURUSD") and not recovered:
+        async def replay(method, url, params):
+            if url.endswith("EURUSD") and not recovered:
+                rows = history(1420, params["end_ms"] // MINUTE)
                 return [row for row in rows if row["timestamp_ms"] != 1442 * MINUTE]
-            return rows
+            return persisted(method, url, params)
 
         directory.request.side_effect = replay
         decisions = feed.follow()
@@ -449,6 +640,8 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
         recovered = False
 
         def missing_predecessor(method, url, params):
+            if "/recoveries/" in url:
+                return dict(guard=None, pending=None)
             first = 1420 if recovered else 1440
             return history(first, params["end_ms"] // MINUTE)
 
@@ -533,6 +726,8 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
         repaired = False
 
         def persisted(method, url, params):
+            if "/recoveries/" in url:
+                return dict(guard=None, pending=None)
             first = 1439 if url.endswith("BTCUSD") and not repaired else 1300
             return history(first, params["end_ms"] // MINUTE)
 
