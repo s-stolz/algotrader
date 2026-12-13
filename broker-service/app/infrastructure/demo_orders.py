@@ -169,6 +169,7 @@ class DemoOrder(BaseModel):
     quantity: Units
     side: Literal["BUY", "SELL"]
     close_id: Identity | None = None
+    position_quantity: Units | None = None
     netted: bool = False
     sizing_check: Literal["market", "margin"] | None = None
     resting: Resting | None = None
@@ -185,7 +186,7 @@ class DemoOrder(BaseModel):
                 targetId=self.close_id,
                 action="close",
                 quantity=self.quantity,
-                remaining=self.quantity,
+                remaining=self.position_quantity or self.quantity,
                 side="SELL" if self.side == "BUY" else "BUY",
             )
         )
@@ -285,6 +286,10 @@ class DemoOrder(BaseModel):
     async def submit(self, send, quotes, session):
         if self.sizing_check:
             raise ValueError("Sizing checks cannot place orders")
+        if self.position_quantity is not None and (
+            not self.close_id or Decimal(self.position_quantity) < Decimal(self.quantity)
+        ):
+            raise ValueError("Invalid position size for reduction")
         if self.resting and self.close_id:
             raise ValueError("Conflicting Bot actions")
         if self.resting and self.resting.action == "cancel":

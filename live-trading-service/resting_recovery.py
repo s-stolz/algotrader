@@ -48,7 +48,8 @@ def restore_entry(trade):
 def resume_observation(directory, url, runtime, account_id, bot, run, snapshot):
     trades = [t for t in run["trades"] if "resting" in t]
     entries = [restore_entry(t) for t in trades if t["resting"]["action"] == "submit"]
-    boundary = min(t["boundary_ms"] for t in trades)
+    siblings = [t for t in run["trades"] if "resting" not in t and t.get("oco_group")]
+    boundary = min(t["boundary_ms"] for t in [*trades, *siblings])
 
     async def readback(environment, account, refresh=False):
         await snapshot(environment, account, boundary)
@@ -57,6 +58,9 @@ def resume_observation(directory, url, runtime, account_id, bot, run, snapshot):
     observer = RestingExecution(directory, bot, account_id, readback, opening_deals)
     observer.boundary = run["ended_ms"]
     observer.resting_entries = entries
+    for sibling in siblings:
+        observer.orders[sibling["command_id"]] = dict(sibling, instrument_id=observer.instrument)
+        observer.seen.update(fill["deal_id"] for fill in sibling["fills"])
     observer.consumed.update(entry.signal for entry in entries if entry.outcome.get("consumed"))
     for trade in trades:
         if trade["resting"]["action"] == "cancel":

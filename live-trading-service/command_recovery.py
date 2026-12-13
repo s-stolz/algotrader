@@ -15,6 +15,7 @@ def unresolved(command):
         "filled",
         "partially filled",
         "rejected",
+        "cancelled",
     )
 
 
@@ -82,7 +83,11 @@ def position_agrees(command, instrument, positions, identity, total):
         return True
     row = rows[0]
     closing = bool(command.get("close_id"))
-    limit = Decimal(command["quantity"]) - total if closing else total
+    limit = (
+        Decimal(command.get("position_quantity", command.get("quantity"))) - total
+        if closing
+        else total
+    )
     return (
         len(rows) == 1
         and row["instrumentId"] == instrument
@@ -368,14 +373,6 @@ async def recover_account(
             if pending is None:
                 bots = await directory.request("GET", url)
                 # A delayed startup read may include executions already handled by this process.
-                pending = {
-                    trade["command_id"]: (bot["id"], bot["instrument_id"], trade)
-                    for bot in bots
-                    for run in bot.get("history", [])
-                    if run["ended_ms"] is not None and run["execution_id"] not in local_runs
-                    for trade in run.get("trades", [])
-                    if "resting" not in trade and (unresolved(trade) or correctable(trade))
-                }
                 resting = {
                     run["execution_id"]: (bot, run)
                     for bot in bots
@@ -386,6 +383,16 @@ async def recover_account(
                         t.get("resting", {}).get("action") == "submit"
                         for t in run.get("trades", [])
                     )
+                }
+                pending = {
+                    trade["command_id"]: (bot["id"], bot["instrument_id"], trade)
+                    for bot in bots
+                    for run in bot.get("history", [])
+                    if run["ended_ms"] is not None and run["execution_id"] not in local_runs
+                    for trade in run.get("trades", [])
+                    if "resting" not in trade
+                    and not (trade.get("oco_group") and run["execution_id"] in resting)
+                    and (unresolved(trade) or correctable(trade))
                 }
             if not pending and not resting:
                 return

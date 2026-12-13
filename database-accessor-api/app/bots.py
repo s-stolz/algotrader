@@ -183,7 +183,7 @@ async def read_execution(db: Database, scope: dict):
 def command_accounts(*, include_corrections=False):
     commands = bot_trades.commands
     status = commands.c.status
-    eligible = status.not_in(("filled", "partially filled", "rejected"))
+    eligible = status.not_in(("filled", "partially filled", "rejected", "cancelled"))
     if include_corrections:
         eligible |= status.in_(("partially filled", "rejected")) & commands.c.order_id.is_not(None)
     return (

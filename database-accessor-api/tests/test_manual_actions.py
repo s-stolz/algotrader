@@ -44,7 +44,9 @@ class TradingDatabase(unittest.IsolatedAsyncioTestCase):
         for version in (25, 26, 27, 29, 30, 31, 32, 33, 34, 35):
             await db.execute(next(migrations.glob(f"V{version:03}__*.sql")).read_text())
 
-        self.upgrade = next(migrations.glob("V036__*.sql")).read_text()
+        self.upgrade = "\n".join(
+            next(migrations.glob(f"V{version:03}__*.sql")).read_text() for version in (36, 37, 38)
+        )
 
 
 class ManualActionsTests(TradingDatabase):

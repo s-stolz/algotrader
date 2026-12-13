@@ -68,6 +68,8 @@ commands = Table(
     Column("currency", String),
     Column("valued_at", DateTime(timezone=True)),
     Column("close_id", BigInteger),
+    Column("position_quantity", number),
+    Column("oco_group", String),
     Column("stop_distance", number),
     Column("target_distance", number),
     Column("status", String),
@@ -111,6 +113,8 @@ class Command(BaseModel):
     valuation_ms: int | None = Field(default=None, ge=0, lt=253402300800000)
     close_id: Identity | None = None
     reserved_quantity: Units | None = None
+    position_quantity: Units | None = None
+    oco_group: str | None = Field(default=None, min_length=1)
     stop_distance: Decimal | None = Field(default=None, gt=0)
     target_distance: Decimal | None = Field(default=None, gt=0)
 
@@ -125,7 +129,7 @@ class Fill(BaseModel):
 
 
 class Outcome(BaseModel):
-    status: Literal["pending", "rejected", "unknown"] = "pending"
+    status: Literal["pending", "rejected", "unknown", "cancelled"] = "pending"
     order_id: Identity | None = None
     reason: str | None = None
     fill: Fill | None = None
@@ -134,7 +138,8 @@ class Outcome(BaseModel):
 
 async def resize_close(db, command: Command, reserved: Decimal):
     quantity = Decimal(command.quantity)
-    if not command.close_id or quantity >= reserved:
+    position = Decimal(command.position_quantity) if command.position_quantity else None
+    if not command.close_id or quantity > reserved or (quantity == reserved and not position):
         raise HTTPException(409, "Expected a smaller close")
     # Retrying after a lost storage acknowledgement must keep the original signal slot.
     resized = await db.execute(
@@ -149,7 +154,12 @@ async def resize_close(db, command: Command, reserved: Decimal):
             order_id=None,
         )
         .where(commands.c.quantity.in_((reserved, quantity)))
-        .values(quantity=quantity)
+        .where(
+            commands.c.position_quantity >= position
+            if position is not None
+            else commands.c.position_quantity.is_(None)
+        )
+        .values(quantity=quantity, position_quantity=position)
         .returning(commands.c.command_id)
     )
     if resized.scalar_one_or_none() is None:
@@ -175,6 +185,9 @@ async def reserve(db, command: Command):
             currency=command.currency,
             valued_at=datetime.fromtimestamp(command.valuation_ms / 1000, timezone.utc),
         )
+    position = Decimal(command.position_quantity) if command.position_quantity else None
+    if position is not None and (not command.close_id or position < Decimal(command.quantity)):
+        raise HTTPException(422, "Invalid position size for reduction")
     if command.reserved_quantity is not None:
         return await resize_close(db, command, Decimal(command.reserved_quantity))
     intent = dict(
@@ -188,6 +201,8 @@ async def reserve(db, command: Command):
         target_distance=command.target_distance,
         status="pending",
         close_id=int(command.close_id) if command.close_id else None,
+        position_quantity=position,
+        oco_group=command.oco_group,
     )
     if command.close_id:
         # The running execution is locked. Only its original writer can know
@@ -265,6 +280,18 @@ async def record(db, account, eligible, command_id, outcome: Outcome):
     command = row.mappings().one_or_none()
     if not command:
         raise HTTPException(404, "Unknown command")
+    if command["status"] == "cancelled":
+        return {"status": "cancelled"}
+    if outcome.status == "cancelled" and (
+        not command["oco_group"]
+        or command["close_id"]
+        or command["order_id"]
+        or command["status"] != "pending"
+        or outcome.fill
+        or outcome.order_id
+        or outcome.executed_quantity
+    ):
+        raise HTTPException(409, "Only an unsent OCO entry can be cancelled")
     order = outcome.fill.order_id if outcome.fill else outcome.order_id
     if order and command["order_id"] not in (None, int(order)):
         raise HTTPException(409, "Order mismatch")

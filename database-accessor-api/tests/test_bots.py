@@ -92,6 +92,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 equity="123.4567890123456789",
                 valuation_ms=run["started_ms"],
                 currency="EUR",
+                oco_group="range",
                 stop_distance="1.47",
                 target_distance="2.94",
                 quantity="0.05",
@@ -130,6 +131,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             history = (await client.get(path)).json()[0]["history"]
             trade = history[0]["trades"][0]
             self.assertEqual((trade["stop_distance"], trade["target_distance"]), ("1.47", "2.94"))
+            self.assertEqual(trade["oco_group"], "range")
             self.assertEqual(trade["fills"], [fill])
             self.assertEqual(history[0]["trades"][0]["status"], "filled")
             trade = history[0]["trades"][0]
@@ -207,6 +209,53 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(trades), 1)
             self.assertEqual(trades[0]["quantity"], "0.03")
             self.assertEqual(trades[0]["command_id"], command["command_id"])
+
+            partial = dict(
+                command, command_id=str(uuid4()), close_id="36", position_quantity="0.10"
+            )
+            (await client.post(url, json=partial)).raise_for_status()
+            shrink = dict(partial, reserved_quantity="0.05", position_quantity="0.08")
+            for _ in range(2):
+                (await client.post(url, json=shrink)).raise_for_status()
+            for size in ("0.03", "0.10"):
+                stale = dict(shrink, position_quantity=size)
+                self.assertIn((await client.post(url, json=stale)).status_code, (409, 422))
+            trades = (await client.get(path)).json()[0]["history"][0]["trades"]
+            reduction = next(t for t in trades if t["close_id"] == "36")
+            self.assertEqual(
+                (reduction["position_quantity"], reduction["quantity"]), ("0.08", "0.05")
+            )
+
+    async def test_unsent_market_oco_cancellation_is_terminal_on_restart(self):
+        session = InMemoryAsyncSession()
+        self.addCleanup(session.close)
+        main.app.dependency_overrides[main.get_db] = lambda: session
+        self.addCleanup(main.app.dependency_overrides.pop, main.get_db)
+        path = "/bots/demo/42"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=main.app), base_url="http://db"
+        ) as client:
+            draft = dict(name="Pair", instrument_id="7", configuration={})
+            (await client.post(path, json=draft)).raise_for_status()
+            start = dict(request_id=str(uuid4()))
+            run = (await client.post(path + "/1/start", json=start)).json()
+            url = path + "/1/commands"
+            command = dict(
+                execution_id=run["execution_id"],
+                command_id=str(uuid4()),
+                boundary_ms=run["started_ms"] + 1,
+                side="SELL",
+                quantity="0.05",
+                oco_group="range",
+            )
+            (await client.post(url, json=command)).raise_for_status()
+            outcome = url + "/" + command["command_id"]
+            for _ in range(2):
+                result = await client.patch(outcome, json=dict(status="cancelled"))
+                self.assertEqual(result.raise_for_status().json()["status"], "cancelled")
+            self.assertEqual((await client.post("/bot-recovery")).json(), [])
+            trade = (await client.get(path)).json()[0]["history"][0]["trades"][0]
+            self.assertEqual(trade["status"], "cancelled")
 
     async def test_restart_stops_once_and_holds_the_pair_until_the_late_fill(self):
         await self.recover_fill("0.05")

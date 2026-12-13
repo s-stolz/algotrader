@@ -39,18 +39,23 @@ def entry_distances(settings, protection, market):
     return distances
 
 
-def protection_warning(row, command):
+def protection_warning(row, command, amended=None):
+    amended = amended or {}
     warnings = []
     direction = 1 if row["side"] == "BUY" else -1
     for _, field, price, label, sign in EXITS:
-        if field not in command:
+        if field not in command and price not in amended:
             continue
         if not row.get(price):
             warnings.append(f"{label} missing")
-        elif not row.get("price"):
-            warnings.append(f"{label} unverified")
-        else:
+            continue
+        if price in amended:
+            expected = Decimal(amended[price])
+        elif row.get("price"):
             expected = Decimal(row["price"]) + sign * direction * Decimal(command[field])
-            if Decimal(row[price]) != expected:
-                warnings.append(f"{label} differs from requested price {expected}")
+        else:
+            warnings.append(f"{label} unverified")
+            continue
+        if Decimal(row[price]) != expected:
+            warnings.append(f"{label} differs from requested price {expected}")
     return " · ".join(warnings)

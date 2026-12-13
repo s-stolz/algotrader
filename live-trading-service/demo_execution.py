@@ -144,6 +144,7 @@ class DemoExecution:
         self.blocked = ""
         self.protection = None
         self.entries = {}
+        self.amended_protections = {}
         self.awaiting_positions = {}
         self.orders = {}
         self.unsaved = {}
@@ -386,14 +387,17 @@ class DemoExecution:
             return "Waiting for consistent broker fills"
         rows = self.positions()
         for row in rows:
-            command = self.entries[row["id"]]
+            command = self.entries.get(row["id"])
+            if not command:
+                continue
             filled = sum(Decimal(fill["quantity"]) for fill in command["fills"])
             if not position_agrees(command, self.instrument, rows, row["id"], filled):
                 return "Waiting for a matching broker position"
-            if warning := protection_warning(row, command):
+            amended = self.amended_protections.get(row["id"], {})
+            if warning := protection_warning(row, command, amended):
                 return warning
             for _, field, price, _, _ in EXITS:
-                if field not in command and row.get(price) is not None:
+                if field not in command and price not in amended and row.get(price) is not None:
                     return "Check broker protection on the managed position"
         return ""
 
@@ -510,7 +514,7 @@ class DemoExecution:
         ready = False
         if required and current:
             remaining = Decimal(current["quantity"])
-            reserved = Decimal(command["quantity"])
+            reserved = Decimal(command.get("position_quantity", command["quantity"]))
             retry_resize = Decimal(row["quantity"]) < reserved
             if retry_resize or 0 < remaining < reserved:
                 await self.resize_close(command, row if retry_resize else current)
@@ -525,6 +529,9 @@ class DemoExecution:
         # resize it. Replay the same write on a lost response before rechecking.
         self.reserved_close = command, position
         resized = dict(command, quantity=position["quantity"])
+        if "position_quantity" in command:
+            resized["position_quantity"] = position["quantity"]
+            resized["quantity"] = min(command["quantity"], position["quantity"], key=Decimal)
         intent = self.intent(resized)
         intent["reserved_quantity"] = command["quantity"]
         await self.directory.request("POST", self.url, json=intent)
@@ -588,7 +595,7 @@ class DemoExecution:
             raise ValueError("Entry expired. Currency conversion unavailable")
         return self.runtime.generation, dict(view), conversion
 
-    async def prepare_entry(self, command):
+    async def prepare_entry(self, command, *, committed=Decimal(0), allowed=None):
         require_current_entry(command["boundary_ms"])
         generation, view, conversion = self.sizing_inputs or self.capture_valuation()
         valuation = dict(
@@ -604,11 +611,13 @@ class DemoExecution:
             self.market,
             view,
             command.get("stop_distance"),
+            committed=committed,
         )
         command["quantity"] = quantity
         check = await self.broker(dict(command, sizing_check="margin"), check=True)
         required = max(required, Decimal(check["margin"]))
-        if not self.signal or generation != self.runtime.generation or not self.eligible():
+        current = allowed() if allowed else self.signal
+        if not current or generation != self.runtime.generation or not self.eligible():
             raise ValueError("Account or management changed")
         require_margin(view, required)
         require_margin(self.runtime.current_view(), required)
@@ -621,7 +630,7 @@ class DemoExecution:
         intent["execution_id"] = self.execution.run["execution_id"]
         return intent
 
-    async def submit(self, command, row, recovered, valuation, required):
+    async def submit(self, command, row, recovered, valuation, required, *, allowed=None):
         epoch = self.epoch
         identity = command["command_id"]
         intent = self.intent(command, valuation)
@@ -651,24 +660,34 @@ class DemoExecution:
             epoch == self.epoch
             and generation == self.runtime.generation
             and (not row or row in self.positions())
+            and (allowed is None or allowed())
         )
         if row and (recovered or self.reductions or not current):
             # A refresh can replace the snapshot without a feed interruption.
             # Expire the reversal entry and recheck the unsent close against the latest target.
-            self.interrupt()
+            if not current or "position_quantity" not in command:
+                self.interrupt()
             self.reserved_close = command, row
+            if current and "position_quantity" in command:
+                await self.check_reserved_close(command, row)
             self.wake.set()
             return
         await self.dispatch(command, current, recovered=False, row=row, required=required)
 
+    def dispatch_restriction(self, command, current, row):
+        if not current and command.get("oco_group"):
+            return dict(status="cancelled", reason="OCO entry no longer eligible before dispatch")
+        if not row and (reason := self.entry_restriction(command["boundary_ms"])):
+            return dict(status="rejected", reason=reason)
+        if not current or not self.eligible():
+            return dict(status="rejected", reason="Account or management changed")
+        return None
+
     async def dispatch(self, command, current, recovered, row, required=None):
         identity = command["command_id"]
         order = self.orders[identity] = dict(command, status="submitting")
-        if not row and (reason := self.entry_restriction(command["boundary_ms"])):
-            result = dict(status="rejected", reason=reason)
-        elif not current or not self.eligible():
-            result = dict(status="rejected", reason="Account or management changed")
-        else:
+        result = self.dispatch_restriction(command, current, row)
+        if result is None:
             try:
                 if not row:
                     require_margin(self.runtime.current_view(), required)
@@ -679,7 +698,7 @@ class DemoExecution:
                     request = dict(command, boundary_ms=time.time_ns() // 1_000_000)
                 else:
                     request = command
-                result = await self.broker(request)
+                result = await self.broker({k: v for k, v in request.items() if k != "oco_group"})
             except CloseDeferred as exc:
                 del self.orders[identity]
                 self.signal = None

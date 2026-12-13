@@ -33,3 +33,13 @@ class EntryProtectionTests(unittest.TestCase):
         warning = protection_warning(changed, command)
         self.assertIn("Stop-loss differs", warning)
         self.assertIn("Take-profit missing", warning)
+
+    def test_amended_short_stop_preserves_the_fill_relative_target(self):
+        command = dict(stop_distance="1.49", target_distance="2.98")
+        amended = dict(stopLoss="107")
+        row = dict(side="SELL", price="106.50", stopLoss="107.00", takeProfit="103.52")
+        self.assertEqual(protection_warning(row, command, amended), "")
+        changed = dict(row, stopLoss=None, takeProfit="103.51")
+        warning = protection_warning(changed, command, amended)
+        self.assertIn("Stop-loss missing", warning)
+        self.assertIn("Take-profit differs from requested price 103.52", warning)

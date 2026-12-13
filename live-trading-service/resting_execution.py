@@ -6,7 +6,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from command_recovery import command_evidence, position_agrees
+from command_recovery import command_evidence, position_agrees, unresolved
 from demo_execution import DemoExecution, require_current_entry
 from domain.orders import OrderAction, OrderCommand
 from domain.schedule import DAY_MS, MINUTE_MS
@@ -235,6 +235,7 @@ class RestingExecution(DemoExecution):
         super().__init__(directory, bot, account_id, recover, opening_deals)
         self.settings = bot["configuration"]["execution"]
         self.resting_entries: list[Entry] = []
+        self.market_exits = {}
         self.queue = deque()
         self.outstanding: dict[str, dict] = {}
         self.protections: dict[str, Protection] = {}
@@ -256,6 +257,8 @@ class RestingExecution(DemoExecution):
 
     def observe_open(self, instant):
         self.latest_open = max(self.latest_open, instant)
+        if any(instant >= exit_at for exit_at in self.market_exits.values()):
+            self.wake.set()
         for entry in self.resting_entries:
             if entry.exit_at is not None and instant >= entry.exit_at and entry.exit_open is None:
                 entry.exit_open = instant
@@ -267,20 +270,36 @@ class RestingExecution(DemoExecution):
             return
         if not self.eligible():
             return
+        for row in self.positions():
+            command = self.entries.get(row["id"])
+            if not command:
+                continue
+            exit_at = self.market_exits.get(command["command_id"])
+            if exit_at and self.latest_open >= exit_at and self.can_schedule_close(row):
+                side = "SELL" if row["side"] == "BUY" else "BUY"
+                self.reductions[row["side"]] = (self.latest_open, None)
+                close = self.command(self.latest_open, side, row)
+                await self.submit(close, row, True, None, Decimal(0))
+                return
         for entry in self.resting_entries:
             if entry.exit_open is None:
                 continue
             positions = {fill["position_id"] for fill in entry.outcome["fills"]}
             for row in self.positions():
-                if row["id"] not in positions or any(
-                    order["close_id"] == row["id"] for order in self.orders.values()
-                ):
+                if row["id"] not in positions or not self.can_schedule_close(row):
                     continue
                 side = "SELL" if row["side"] == "BUY" else "BUY"
                 self.reductions[row["side"]] = (entry.exit_open, None)
                 command = self.command(entry.exit_open, side, row)
                 await self.submit(command, row, True, None, Decimal(0))
                 return
+
+    def can_schedule_close(self, row):
+        return not any(
+            order["close_id"] == row["id"]
+            and ("position_quantity" not in order or unresolved(order))
+            for order in self.orders.values()
+        )
 
     def pending(self):
         return (
@@ -348,6 +367,8 @@ class RestingExecution(DemoExecution):
     def management_issue(self):
         if self.netting:
             return ""
+        if warning := super().management_issue():
+            return warning
         rows = self.positions()
         for entry in self.resting_entries:
             totals: dict[str, Decimal] = {}
@@ -398,7 +419,7 @@ class RestingExecution(DemoExecution):
         self.wake.set()
 
     def account_changed(self):
-        self.observe_netting()
+        super().account_changed()
         for entry in self.resting_entries:
             book = self.runtime.book
             if book and entry.consistent(book, self.instrument):
@@ -434,10 +455,41 @@ class RestingExecution(DemoExecution):
                 return False
         return remaining == 0 and book.updated.get(key, 0) <= max(d["time"] for d in deals)
 
-    def flat(self):
-        book = self.runtime.book
-        if not book or self.positions():
+    def market_blocks_entry(self, group):
+        if not group:
+            return super().pending()
+        return bool(self.unsaved) or any(
+            unresolved(order) and not self.acknowledged_sibling(order, group)
+            for order in self.orders.values()
+        )
+
+    def acknowledged_sibling(self, order, group):
+        if order.get("oco_group") != group or order.get("close_id"):
             return False
+        book = self.runtime.book
+        evidence = command_evidence(order, self.instrument, book.view) if book else None
+        if not evidence:
+            return False
+        identity, history, _, total, terminal = evidence
+        quantity = Decimal(order["quantity"])
+        # An acknowledgement can admit the other leg, but never override
+        # execution evidence that arrived ahead of the deal stream.
+        return (
+            not total
+            and not terminal
+            and identity not in book.executed_orders
+            and identity not in book.order_outcomes
+            and book.order_remaining.get(identity, quantity) == quantity
+            and (order["status"] == "pending" or bool(history) or identity in book.order_remaining)
+        )
+
+    def flat(self, group=None):
+        book = self.runtime.book
+        if not book or self.positions() or self.market_blocks_entry(group):
+            return False
+        for key, command in self.entries.items():
+            if not self.reconciled_close(book, key, command["side"]):
+                return False
         for entry in self.resting_entries:
             if entry.missing_fills:
                 return False
@@ -459,16 +511,18 @@ class RestingExecution(DemoExecution):
             return
         for entry in list(self.resting_entries):
             await self.observe(entry)
+        await self.observe_protections()
         if self.orders:
             await super().reconcile()
-        await self.observe_protections()
         for entry in list(self.resting_entries):
             await self.cleanup(entry)
         while self.queue and self.eligible():
-            if self.awaiting_sibling(self.queue[0]):
-                return
             command = self.queue.popleft()
             try:
+                if self.awaiting_sibling(command):
+                    require_current_entry(command.effective_at_ms)
+                    self.queue.appendleft(command)
+                    return
                 await self.apply(command)
             except ValueError as exc:
                 self.execution.status(str(exc))
@@ -477,7 +531,13 @@ class RestingExecution(DemoExecution):
         if command.action != OrderAction.SUBMIT or command.effective_at_ms != self.boundary:
             return False
         group = command.order.oco_group
-        return group is not None and any(
+        if not group or self.triggered(group) or command.effective_at_ms in self.consumed:
+            return False
+        waiting = self.needs_readback() if command.order.market else self.market_blocks_entry(group)
+        if waiting:
+            self.execution.status("Waiting for broker confirmation")
+            return True
+        return any(
             member.oco_group == group and member.outcome["status"] == "unknown"
             for member in self.resting_entries
         )
@@ -541,8 +601,23 @@ class RestingExecution(DemoExecution):
             await self.record(entry.identity, saved)
             entry.saved = saved
 
+    def market_triggered(self, command):
+        if command.get("fills") or command["status"] in {"filled", "partially filled", "rejected"}:
+            return True
+        # The account stream can confirm execution before the submission returns.
+        view = self.runtime.current_view()
+        evidence = command_evidence(command, self.instrument, view) if view else None
+        return bool(evidence and (evidence[3] or evidence[4]))
+
     def triggered(self, group, exclude=None):
-        return group is not None and any(
+        if group is None:
+            return False
+        if any(
+            order.get("oco_group") == group and self.market_triggered(order)
+            for order in self.orders.values()
+        ):
+            return True
+        return any(
             member is not exclude
             and member.oco_group == group
             and (
@@ -596,7 +671,7 @@ class RestingExecution(DemoExecution):
             and entry.flat_only
             and not entry.missing_fills
             and not entry.outcome["fills"]
-            and not self.flat()
+            and not self.flat(entry.oco_group)
         )
 
     def can_replace(self, entry):
@@ -616,7 +691,8 @@ class RestingExecution(DemoExecution):
     async def apply(self, command):
         key = command.order_id
         if command.action == OrderAction.PROTECT:
-            await self.protect(command)
+            if command.effective_at_ms == self.boundary and self.decision_epoch == self.epoch:
+                await self.protect(command)
             return
         successor = next(
             (
@@ -643,12 +719,19 @@ class RestingExecution(DemoExecution):
             for member in successor.members:
                 if member.replacement is successor:
                     member.replacement = None
-        elif command.action == OrderAction.UPDATE and self.specification(command):
+        elif command.action == OrderAction.UPDATE and (
+            self.market_allowed(command) if command.order.market else self.specification(command)
+        ):
             successor.command = command
 
     async def submit_entry(self, command):
         boundary = command.effective_at_ms
-        if not self.can_place(command, boundary) or not self.specification(command):
+        if not self.can_place(command, boundary):
+            return
+        if command.order.market:
+            if not self.market_allowed(command):
+                return
+        elif not self.specification(command):
             return
         group = command.order.replace_group
         members = tuple(e for e in self.resting_entries if group and self.in_group(e, group))
@@ -662,6 +745,93 @@ class RestingExecution(DemoExecution):
             member.replacement = replacement
             if member.active:
                 await self.cancel(member, boundary)
+
+    async def reduce_market(self, instruction, members, side, quantity):
+        boundary = instruction.effective_at_ms
+        # An update can retire an old order, but a flat account has nothing to close.
+        if instruction.order.only_when_flat or not self.can_place(instruction, boundary):
+            return
+        if not all(self.can_replace(member) for member in members):
+            return
+        for row in self.positions():
+            if (
+                self.reserved_close
+                or self.decision_epoch != self.epoch
+                or boundary != self.boundary
+                or not self.eligible()
+            ):
+                return
+            if row["side"] == side or row not in self.positions():
+                continue
+            if any(
+                order["close_id"] == row["id"] and unresolved(order)
+                for order in self.orders.values()
+            ):
+                continue
+            amount = min(quantity, Decimal(row["quantity"]))
+            if amount % Decimal("0.01"):
+                raise ValueError("Check reduction against broker precision")
+            command = self.command(boundary, side, row)
+            command.update(quantity=format(amount, "f"), position_quantity=row["quantity"])
+            self.reductions[row["side"]] = (boundary, None)
+            await self.submit(command, dict(row), True, None, Decimal(0))
+            quantity -= amount
+            if not quantity:
+                return
+
+    def market_allowed(self, command):
+        order = command.order
+        if order.expires_at_ms is not None and order.expires_at_ms <= command.effective_at_ms:
+            return False
+        if order.reduce_only:
+            return True
+        forbidden = "long_only" if order.side.value.upper() == "SELL" else "short_only"
+        return self.settings["allowed_directions"] != forbidden
+
+    async def submit_market(self, command, members=()):
+        boundary = command.effective_at_ms
+        order = command.order.resolve_ticks(self.tick)
+        side = order.side.value.upper()
+        if order.expires_at_ms is not None and order.expires_at_ms <= boundary:
+            return
+        if order.reduce_only:
+            await self.reduce_market(command, members, side, Decimal(str(order.quantity)))
+            return
+        entry = Entry(command.order_id, boundary, side, {})
+        committed = self.committed_quantity(entry)
+
+        def allowed():
+            return (
+                self.can_place(command, boundary)
+                and all(self.can_replace(member) for member in members)
+                and not self.needs_readback()
+                and self.committed_quantity(entry) == committed
+            )
+
+        if not allowed():
+            return
+        if not self.sizing_inputs:
+            raise ValueError(self.sizing_error)
+        self.target = order.quantity
+        self.protection = order.protection
+        request = self.command(boundary, side)
+        try:
+            valuation, required = await self.prepare_entry(
+                request, committed=committed, allowed=allowed
+            )
+        except ArithmeticError:
+            raise ValueError("Check entry size and protection against broker precision") from None
+        except HTTPException as exc:
+            raise ValueError(str(exc.detail)) from exc
+        if exit_at := self.exit_time(command):
+            self.market_exits[request["command_id"]] = exit_at
+        if order.oco_group:
+            request["oco_group"] = order.oco_group
+            await self.while_observing(
+                self.submit(request, None, False, valuation, required, allowed=allowed)
+            )
+        else:
+            await self.submit(request, None, False, valuation, required, allowed=allowed)
 
     def in_group(self, entry, group):
         if entry.replacement:
@@ -705,6 +875,12 @@ class RestingExecution(DemoExecution):
         return spec
 
     async def place(self, command, signal, members=()):
+        if command.order.market:
+            try:
+                await self.submit_market(command, members)
+            except ValueError as exc:
+                self.execution.status(str(exc))
+            return
         if not self.can_place(command, signal):
             return
         spec = self.specification(command)
@@ -744,6 +920,26 @@ class RestingExecution(DemoExecution):
         return min(times, default=None)
 
     def can_place(self, command, signal):
+        if command.order.market and command.order.reduce_only:
+            return (
+                self.eligible()
+                and not self.reserved_close
+                and self.decision_epoch == self.epoch
+                and command.effective_at_ms == self.boundary
+                and not self.triggered(command.order.oco_group)
+                and (
+                    command.action == OrderAction.UPDATE
+                    or not command.order.only_when_flat
+                    or self.flat(command.order.oco_group)
+                )
+            )
+        if (
+            self.market_blocks_entry(command.order.oco_group)
+            or self.reserved_close
+            or self.protections
+        ):
+            self.execution.status("Waiting for broker confirmation")
+            return False
         if reason := self.entry_restriction(command.effective_at_ms):
             self.execution.status(reason)
             return False
@@ -754,20 +950,27 @@ class RestingExecution(DemoExecution):
             and signal not in self.consumed
             and command.effective_at_ms == self.boundary
             and not any(e.outcome["status"] == "unknown" for e in self.resting_entries)
-            and (not command.order.only_when_flat or self.flat())
+            and (not command.order.only_when_flat or self.flat(command.order.oco_group))
         )
 
     async def update(self, entry, command):
-        spec = self.specification(command)
         if (
-            not spec
-            or not self.can_place(command, entry.signal)
-            or entry.outcome["fills"]
+            entry.outcome["fills"]
             or entry.missing_fills
+            or not self.can_place(command, entry.signal)
         ):
             return
+        if command.order.market:
+            if not self.market_allowed(command):
+                return
+            spec = None
+        else:
+            spec = self.specification(command)
+            if not spec:
+                return
         if (
-            spec["kind"] != entry.instruction["kind"]
+            spec is None
+            or spec["kind"] != entry.instruction["kind"]
             or command.order.side.value.upper() != entry.side
             or any(spec.get(k) != entry.instruction.get(k) for k in ("expiry", "stop", "profit"))
         ):
@@ -875,6 +1078,11 @@ class RestingExecution(DemoExecution):
         for identity, request in list(self.protections.items()):
             if any(request.matches(row, self.instrument) for row in self.positions()):
                 status = "accepted"
+                if request.position in self.entries:
+                    amended = self.amended_protections.setdefault(request.position, {})
+                    for key, field in (("stop", "stopLoss"), ("profit", "takeProfit")):
+                        if key in request.fields:
+                            amended[field] = request.fields[key]
             elif (
                 self.runtime.book and ("positions", request.position) in self.runtime.book.terminal
             ):
@@ -950,6 +1158,9 @@ class RestingExecution(DemoExecution):
             if row["side"] == entry.side
         }
         total = sum(positions.values(), Decimal(0))
+        for order in self.orders.values():
+            if unresolved(order) and not order.get("close_id") and order["side"] == entry.side:
+                total += Decimal(order["quantity"])
         for prior in self.resting_entries:
             if prior is entry or prior.side != entry.side:
                 continue

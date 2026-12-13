@@ -632,6 +632,26 @@ class DemoOrderTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(self.sent[2], api.ProtoOANewOrderReq)
         self.assertEqual(self.sent[2].tradeSide, 2)
 
+    async def test_partial_bot_close_requires_the_reviewed_residual_and_position_size(self):
+        async def position(request):
+            result = await self.reply(request)
+            if isinstance(result, api.ProtoOAReconcileRes):
+                result.position[0].tradeData.volume = 15
+            return result
+
+        url = "/accounts/demo-orders"
+        command = dict(self.command, side="SELL", close_id="6")
+        with patch.object(self.broker, "_await_deferred", position):
+            for size in ("0.10", "0.12", "0.04"):
+                response = await self.client.post(url, json=dict(command, position_quantity=size))
+                self.assertEqual(response.status_code, 409)
+            self.assertEqual(self.sent, [])
+            response = await self.client.post(url, json=dict(command, position_quantity="0.15"))
+            response.raise_for_status()
+            [close] = self.sent
+            self.assertIsInstance(close, api.ProtoOAClosePositionReq)
+            self.assertEqual((close.positionId, close.volume), (6, 5))
+
     async def test_disabled_short_selling_blocks_new_shorts_but_permits_long_exits(self):
         async def disable_shorts(request):
             result = await self.reply(request)
