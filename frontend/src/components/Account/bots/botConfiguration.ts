@@ -81,6 +81,7 @@ export interface Bot {
   required_inputs?: string[];
   history?: BotExecution[];
   reason?: string;
+  unplaced_exit?: string;
   id: number;
   name: string;
   instrument_id: string;
@@ -233,4 +234,21 @@ export function submission(d: Draft) {
       daily_schedule: rules.schedule,
     },
   };
+}
+
+export function botWarnings(bot: Bot, restriction: string) {
+  if (restriction) return [{ label: 'Start blocked', detail: restriction }];
+  const warnings = [];
+  if (bot.history?.[0]?.ended_ms === null && bot.unplaced_exit) {
+    warnings.push({ label: 'Exit not placed', detail: bot.unplaced_exit });
+  }
+  if (bot.reason) {
+    const recording =
+      bot.reason === 'Recording targets' || bot.reason === 'Recording orders';
+    warnings.push({
+      label: recording ? 'Recording' : 'Waiting',
+      detail: bot.reason,
+    });
+  }
+  return warnings;
 }

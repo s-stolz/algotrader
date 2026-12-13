@@ -300,7 +300,25 @@ class RestingExecution(DemoExecution):
         except ValueError as exc:
             self.sizing_inputs = None
             self.sizing_error = str(exc)
-        self.queue.extend(target.commands)
+        for command in target.commands:
+            order = command.order
+            if order and order.reduce_only and order.order_type == "limit":
+                # A position link proves neither execution guarantee. No account
+                # mode has demo evidence for both, so never queue or retry this exit.
+                try:
+                    limit = price(order.resolve_ticks(self.tick).price)
+                except ValueError as exc:
+                    self.execution.unplaced_exit = str(exc)
+                else:
+                    self.execution.unplaced_exit = (
+                        f"{order.side.value.upper()} at {limit} was not placed. "
+                        "The limit price and remaining managed quantity guarantees "
+                        "are unverified for this account mode."
+                    )
+                if self.execution.reason == "Waiting for completed candles":
+                    self.execution.status("")
+                continue
+            self.queue.append(command)
         self.wake.set()
 
     def account_changed(self):

@@ -11,6 +11,7 @@ from domain.orders import (
     OrderProtection,
     TakeProfitTier,
 )
+from domain.risk import InstrumentSpec
 from run_execution.orders import OrderExecutionConfig, OrderExecutionState, execute_minute
 
 
@@ -98,6 +99,74 @@ class OrderExecutionTests(unittest.TestCase):
         self.assertEqual(conservative.position, 1)
         self.assertEqual(optimistic.position, 0)
         self.assertEqual(len(optimistic.fills), 2)
+
+    def test_resting_exit_after_a_racing_target(self):
+        for opening, closing, limit, target in (
+            (OrderSide.BUY, OrderSide.SELL, 105, 103),
+            (OrderSide.SELL, OrderSide.BUY, 95, 97),
+        ):
+            for taken in (6, 10):
+                with self.subTest(opening=opening, taken=taken):
+                    protection = OrderProtection(
+                        take_profits=(TakeProfitTier(target, quantity=taken),)
+                    )
+                    state = self.state(LimitOrder("open", opening, 100, 10, protection=protection))
+                    state = self.minute(state, (100,) * 4)
+                    exit_order = LimitOrder("exit", closing, limit, 10, reduce_only=True)
+                    state.command(OrderCommand(60_000, OrderAction.SUBMIT, "exit", exit_order))
+                    reduced = self.minute(state, (target,) * 4)
+                    self.assertEqual(abs(reduced.position), 10 - taken)
+                    self.assertEqual(len(reduced.fills), 2)
+                    if taken == 10:
+                        self.assertNotIn("exit", reduced.active)
+                        continue
+                    result = self.minute(reduced, (limit,) * 4, slippage_bps=100)
+                    self.assertEqual(result.position, 0)
+                    self.assertEqual(result.fills[-1].quantity, 4)
+                    self.assertEqual(result.fills[-1].price, limit)
+                    self.assertEqual(result.fills[-1].side, closing)
+
+    def test_reversal_risk_belongs_to_the_fill_when_resting_exits_expire(self):
+        instrument = InstrumentSpec(7, "USD", 1, 0.01, 0.01, 0.01)
+        for opening, reversing, limit, price, stop in (
+            (OrderSide.BUY, OrderSide.SELL, 105, 102, 110),
+            (OrderSide.SELL, OrderSide.BUY, 95, 98, 90),
+        ):
+            with self.subTest(opening=opening):
+                state = self.minute(self.state(LimitOrder("open", opening, 100, 10)), (100,) * 4)
+                for order in (
+                    LimitOrder("exit", reversing, limit, 10, reduce_only=True),
+                    LimitOrder(
+                        "reverse",
+                        reversing,
+                        price,
+                        12,
+                        protection=OrderProtection(stop),
+                        planned_risk=14,
+                    ),
+                ):
+                    state.command(OrderCommand(60_000, OrderAction.SUBMIT, order.order_id, order))
+                result = self.minute(
+                    state, (price,) * 4, instrument=instrument, initial_capital=2000
+                )
+                filled, cancelled = result.events[len(state.events) :]
+                self.assertEqual(filled["order_id"], "reverse")
+                self.assertEqual(filled["outcome"], "filled")
+                self.assertEqual(filled["fill_price"], price)
+                self.assertEqual(filled["quantity"], 12)
+                self.assertEqual(filled.get("stop_price"), stop)
+                self.assertEqual(filled["risk_at_fill"], 16)
+                self.assertEqual(filled["risk_difference"], 2)
+                self.assertEqual(cancelled["order_id"], "exit")
+                self.assertEqual(cancelled["outcome"], "reduce_only_cancelled")
+                for key in (
+                    "fill_price",
+                    "quantity",
+                    "stop_price",
+                    "risk_at_fill",
+                    "risk_difference",
+                ):
+                    self.assertNotIn(key, cancelled)
 
     def test_reduce_only_never_reverses(self):
         state = self.state(

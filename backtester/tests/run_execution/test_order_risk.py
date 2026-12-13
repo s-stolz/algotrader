@@ -56,6 +56,33 @@ class OrderRiskTests(unittest.TestCase):
             self.assertFalse(state.active)
             self.assertEqual(state.events[-1]["outcome"], "insufficient_margin")
 
+    def test_reversal_expires_every_exit_for_the_previous_position(self):
+        for config, state, execute in self.runtimes(sizing=None):
+            with self.subTest(runtime=type(state).__name__):
+                self.submit(state, "open")
+                state = execute(
+                    state, symbol="X", timestamp_ms=60000, prices=(100,) * 4, config=config
+                )
+                for order in (
+                    LimitOrder("near", OrderSide.SELL, 105, 1, reduce_only=True),
+                    LimitOrder("far", OrderSide.SELL, 110, 1, reduce_only=True),
+                    LimitOrder("flip", OrderSide.SELL, 102, 3),
+                ):
+                    state.command(OrderCommand(120000, OrderAction.SUBMIT, order.order_id, order))
+                result = execute(
+                    state, symbol="X", timestamp_ms=120000, prices=(102,) * 4, config=config
+                )
+                self.assertEqual(result.position, -2)
+                self.assertFalse(result.active)
+                fill, *expired = result.events[len(state.events) :]
+                self.assertEqual(fill["order_id"], "flip")
+                self.assertEqual(fill["risk_at_fill"], 10)
+                self.assertCountEqual([event["order_id"] for event in expired], ["near", "far"])
+                for event in expired:
+                    self.assertEqual(event["outcome"], "reduce_only_cancelled")
+                    self.assertNotIn("risk_at_fill", event)
+                    self.assertNotIn("stop_price", event)
+
     def test_rejected_reversal_records_its_executed_close(self):
         for sizing, stop, rejection in (
             (SizingPolicy("units", 10, 1), ProtectionSetting("none"), "insufficient_margin"),

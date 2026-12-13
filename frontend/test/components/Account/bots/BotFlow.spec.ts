@@ -269,6 +269,7 @@ it.each([false, true])('Stop retention %s', async (retain) => {
   expect(drawer.text()).toContain('Running');
   const current = records[0] as { history: object[] };
   Object.assign(current, {
+    unplaced_exit: 'SELL at 105 was not placed. Limit price unverified.',
     open_positions: [{ id: '35', side: 'BUY', quantity: '0.03' }],
   });
   Object.assign(current.history[0], {
@@ -305,6 +306,13 @@ it.each([false, true])('Stop retention %s', async (retain) => {
     ],
   });
   await workspace('gap');
+  const warning = drawer.get('[aria-label^="Exit not placed."]');
+  expect(warning.attributes('aria-label')).toContain('SELL at 105');
+  expect(drawer.text()).toContain('Running');
+  await warning.trigger('focus');
+  await flushPromises();
+  expect(document.body.textContent).toContain('Limit price unverified');
+  await warning.trigger('blur');
   await drawer
     .findAll('button')
     .find((b) => b.text() === 'Stop Bot')!

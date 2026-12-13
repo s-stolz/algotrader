@@ -90,6 +90,7 @@ class Execution:
     feed: CandleFeed
     adapter: RecordingAdapter = field(default_factory=RecordingAdapter)
     reason: str = "Waiting for completed candles"
+    unplaced_exit: str = ""
     task: asyncio.Task | None = None
     stopped: bool = False
     retain_entries: bool = False
@@ -198,6 +199,8 @@ class Executions:
                     bot["open_positions"] = [
                         {key: row[key] for key in ("id", "side", "quantity")} for row in positions
                     ]
+                if execution.unplaced_exit:
+                    bot["unplaced_exit"] = execution.unplaced_exit
                 bot["targets"] = execution.adapter.targets
                 bot["commands"] = execution.adapter.commands
                 bot["reason"] = (

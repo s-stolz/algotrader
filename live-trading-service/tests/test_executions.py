@@ -3464,6 +3464,63 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("entire position", bot["reason"])
         (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
 
+    async def test_unplaced_sell_limit_after_partial_fill_and_manual_reduction(self):
+        await self.check_unplaced_exit("BUY", "SELL", "105")
+
+    async def test_unplaced_cover_after_partial_fill_and_manual_reduction(self):
+        await self.check_unplaced_exit("SELL", "BUY", "95")
+
+    async def check_unplaced_exit(self, opening, closing, limit):
+        self.account.update(balance="2000", equity="2000", freeMargin="2000")
+        self.config["execution"]["allowed_directions"] = "long_and_short"
+        await self.open_entries(units="10", missed=True, exit_side=closing)
+        order = self.sent[0]
+        self.assertEqual(order["side"], opening)
+        row = dict(
+            instrumentId="7", side=opening, quantity="6", time=str(151 * MINUTE), price="100"
+        )
+        await self.facts.put(
+            [
+                dict(row, kind="deal", id="55", orderId="10", positionId="35"),
+                dict(row, kind="position", id="35", stopLoss=order["resting"]["stop"]),
+                dict(row, kind="order", id="10", quantity="4", clientOrderId=order["command_id"]),
+            ]
+        )
+        await self.wait_for_demo(lambda: self.outcomes[order["command_id"]]["status"] == "partial")
+        await self.facts.put(
+            [
+                dict(
+                    row,
+                    kind="position",
+                    id="35",
+                    quantity="4",
+                    time=str(152 * MINUTE),
+                    stopLoss=order["resting"]["stop"],
+                ),
+            ]
+        )
+        await self.advance_orders(155, 1)
+        async with asyncio.timeout(4):
+            while True:
+                [bot] = (await self.client.get("/bots/demo/42")).json()
+                if len(bot["commands"]) >= 2:
+                    break
+                await asyncio.sleep(0.01)
+        self.assertIsNone(bot["history"][0]["ended_ms"])
+        self.assertEqual(bot["open_positions"][0]["quantity"], "4")
+        self.assertIn(f"{closing} at {limit}", bot["unplaced_exit"])
+        self.assertIn("limit price", bot["unplaced_exit"])
+        self.assertIn("remaining managed quantity", bot["unplaced_exit"])
+        self.assertEqual(len(self.intents), 1)
+        await self.advance_orders(160, 2)
+        self.assertEqual([o["resting"]["action"] for o in self.sent], ["submit", "cancel"])
+        self.assertEqual(self.sent[1]["resting"]["target"], "10")
+        await self.cancelled()
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+        [bot] = (await self.client.get("/bots/demo/42")).json()
+        self.assertNotIn("unplaced_exit", bot)
+        self.assertEqual(len(self.intents), 2)
+
     async def open_entries(
         self,
         group=False,
@@ -3477,6 +3534,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         revise=False,
         units="0.05",
         blocked=False,
+        exit_side=None,
     ):
         self.config.update(
             strategy_id="resting_test",
@@ -3492,6 +3550,8 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
                 revise=revise,
             ),
         )
+        if exit_side:
+            self.config.update(strategy_id="reduce_test", parameters=dict(side=exit_side))
         self.config["execution"].update(
             sizing=dict(mode="units", value=units, leverage="1"),
             stop_loss=dict(mode="strategy"),
@@ -3742,6 +3802,45 @@ def tier_strategy(*, declared: bool = True):
         model.build_signals,
         model.build_positions,
         metadata={"requires_native_take_profit_tiers": declared},
+        order_model=OrderStrategyModel(
+            lambda _, times: [c for t in times for c in instructions(t)], instructions
+        ),
+    )
+
+
+@register_strategy("reduce_test", execution_mode="orders", provides=("stop_loss",))
+def reduce_strategy(*, side: str = "SELL"):
+    from domain.enums import OrderSide
+    from domain.orders import LimitOrder, OrderAction, OrderCommand, OrderProtection
+    from strategies.base import BarStrategyModel, StrategyDefinition
+    from strategies.orders import OrderStrategyModel
+
+    def instructions(boundary, *_):
+        sell = side == "SELL"
+        if boundary == 150 * MINUTE:
+            entry = LimitOrder(
+                "open",
+                OrderSide.BUY if sell else OrderSide.SELL,
+                100,
+                10,
+                protection=OrderProtection(stop_price=90 if sell else 110),
+            )
+            return [OrderCommand(boundary, OrderAction.SUBMIT, "open", entry)]
+        if boundary == 155 * MINUTE:
+            exit_order = LimitOrder(
+                "exit", OrderSide[side], 105 if sell else 95, 10, reduce_only=True
+            )
+            return [OrderCommand(boundary, OrderAction.SUBMIT, "exit", exit_order)]
+        if boundary == 160 * MINUTE:
+            return [OrderCommand(boundary, OrderAction.CANCEL, "open")]
+        return []
+
+    model = BarStrategyModel((), ())
+    return StrategyDefinition(
+        "reduce_test",
+        (),
+        model.build_signals,
+        model.build_positions,
         order_model=OrderStrategyModel(
             lambda _, times: [c for t in times for c in instructions(t)], instructions
         ),

@@ -16,6 +16,7 @@ import {
   accountKey,
   identity,
   botRequest,
+  botWarnings,
   type Account,
   type Bot,
   type BotExecution,
@@ -319,17 +320,11 @@ async function rename() {
                 :detail="identity(account)"
               />
               <StatusTag
-                v-if="restriction(bot) || bot.reason"
-                :label="
-                  restriction(bot)
-                    ? 'Start blocked'
-                    : bot.reason === 'Recording targets' ||
-                        bot.reason === 'Recording orders'
-                      ? 'Recording'
-                      : 'Waiting'
-                "
+                v-for="warning in botWarnings(bot, restriction(bot))"
+                :key="warning.label"
+                :label="warning.label"
+                :detail="warning.detail"
                 tone="warning"
-                :detail="restriction(bot) || bot.reason || ''"
               /> </div
           ></td>
           <td class="bot-action-cell"
