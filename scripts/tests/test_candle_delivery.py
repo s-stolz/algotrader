@@ -15,6 +15,23 @@ from unittest.mock import AsyncMock, patch
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def history_directory(timestamps):
+    directory = AsyncMock(database_url="http://db")
+    candles = [dict(timestamp_ms=t, open=1, high=1, low=1, close=1, volume=1) for t in timestamps]
+
+    def request(method, url, **kwargs):
+        if url.startswith("http://db/recoveries/live-writes/"):
+            return {"guard": None}
+        if url.startswith("http://db/recoveries/"):
+            return {"pending": None}
+        if url.startswith("http://db/candles/"):
+            return candles
+        raise AssertionError(f"Unexpected request: {method} {url}")
+
+    directory.request.side_effect = request
+    return directory
+
+
 @unittest.skipUnless(os.getenv("RUN_CHART_REDIS_TESTS") == "1", "Opt in to chart Redis")
 class CandleDeliveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_missed_revisions_and_session_change_during_formation(self):
@@ -68,11 +85,7 @@ class CandleDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 ),
             )
 
-        directory = AsyncMock(database_url="http://db")
-        directory.request.return_value = [
-            dict(timestamp_ms=start + i * MINUTE, open=1, high=1, low=1, close=1, volume=1)
-            for i in range(-10, 5)
-        ]
+        directory = history_directory(start + i * MINUTE for i in range(-10, 5))
         bot = dict(
             instrument_id="7",
             configuration=dict(
@@ -146,11 +159,7 @@ class CandleDeliveryTests(unittest.IsolatedAsyncioTestCase):
             inputs=inputs,
             execution=dict(allowed_directions="long_only"),
         )
-        directory = AsyncMock(database_url="http://db")
-        directory.request.return_value = [
-            dict(timestamp_ms=i * MINUTE, open=1, high=1, low=1, close=1, volume=1)
-            for i in range(1420, 1450)
-        ]
+        directory = history_directory(i * MINUTE for i in range(1420, 1450))
         account = dict(environment="demo", accountId=f"9{sequence}{int(split)}")
         feed = CandleFeed(
             directory, redis, account, dict(configuration=config, instrument_id="7"), 9, strategy
