@@ -1,14 +1,14 @@
 """Manage resting entries from confirmed broker rows and account-scoped deals."""
 
-import time
 from collections import deque
 from copy import deepcopy
 from dataclasses import dataclass, field
 from decimal import Decimal
 
 from command_recovery import position_agrees
-from demo_execution import DemoExecution
+from demo_execution import DemoExecution, require_current_entry
 from domain.orders import OrderAction, OrderCommand
+from entry_sizing import require_margin, size_entry
 from fastapi import HTTPException
 
 TERMINAL = {"cancelled", "expired", "filled", "rejected"}
@@ -173,8 +173,8 @@ class RestingExecution(DemoExecution):
         self.boundary = 0
 
     async def verify(self):
-        result = await self.broker(self.command(time.time_ns() // 1_000_000, "BUY"), check=True)
-        self.tick = float(result["tick_size"])
+        await super().verify()
+        self.tick = float(self.market["tick_size"])
 
     def start(self, execution):
         super().start(execution)
@@ -220,6 +220,12 @@ class RestingExecution(DemoExecution):
 
     def decide(self, target):
         self.boundary = target.boundary_ms
+        try:
+            self.sizing_inputs = self.capture_valuation()
+            self.sizing_error = ""
+        except ValueError as exc:
+            self.sizing_inputs = None
+            self.sizing_error = str(exc)
         self.queue.extend(target.commands)
         self.wake.set()
 
@@ -473,16 +479,19 @@ class RestingExecution(DemoExecution):
             signal,
             command.order.side.value.upper(),
             spec,
-            self.quantity,
             group=command.order.replace_group,
             flat_only=command.order.only_when_flat,
         )
+        prepared = await self.prepare_resting(entry, command.effective_at_ms, spec)
+        if not prepared:
+            return
         identity, result = await self.send(
             entry,
             command.effective_at_ms,
             dict(action="submit", **spec),
             lambda: self.can_place(command, signal)
             and all(self.can_replace(member) for member in members),
+            prepared,
         )
         entry.identity = identity
         entry.outcome.update(result)
@@ -547,7 +556,12 @@ class RestingExecution(DemoExecution):
                 )
             )
 
-        identity, result = await self.send(entry, boundary, instruction, eligible)
+        prepared = None
+        if amendment:
+            prepared = await self.prepare_resting(entry, boundary, instruction)
+            if not prepared:
+                return
+        identity, result = await self.send(entry, boundary, instruction, eligible, prepared)
         result.pop("orderId", None)
         result["order_id"] = entry.broker_id
         if result["status"] == "rejected":
@@ -594,8 +608,42 @@ class RestingExecution(DemoExecution):
             await self.record(identity, dict(status=status, order_id=request.order_id))
             del self.protections[identity]
 
-    async def send(self, entry, boundary, instruction, eligible):
-        command = dict(self.command(boundary, entry.side), resting=instruction)
+    async def prepare_resting(self, entry, boundary, instruction):
+        try:
+            require_current_entry(boundary)
+            if not self.sizing_inputs:
+                raise ValueError(self.sizing_error)
+            generation, view, conversion = self.sizing_inputs
+            command = self.command(boundary, entry.side)
+            market = await self.broker(dict(command, sizing_check="market"), check=True)
+            market.update(conversion=conversion, ask=instruction["price"], bid=instruction["price"])
+            quantity, required = size_entry(self.settings, 0, entry.side, market, view)
+            if entry.quantity and Decimal(entry.quantity) != Decimal(quantity):
+                raise ValueError("The resting quantity no longer matches broker limits")
+            command.update(quantity=quantity, sizing_check="margin")
+            check = await self.broker(command, check=True)
+            required = max(required, Decimal(check["margin"]))
+            require_margin(view, required)
+            require_margin(self.runtime.current_view(), required)
+            require_current_entry(boundary)
+            if generation != self.runtime.generation or self.boundary != boundary:
+                raise ValueError("Account or management changed")
+            entry.quantity = quantity
+            return view, required
+        except ArithmeticError:
+            self.execution.status("Check entry size and protection against broker precision")
+        except HTTPException as exc:
+            self.execution.status(str(exc.detail))
+        except ValueError as exc:
+            self.execution.status(str(exc))
+        return None
+
+    async def send(self, entry, boundary, instruction, eligible, prepared=None):
+        command = dict(
+            self.command(boundary, entry.side),
+            resting=instruction,
+            quantity=entry.quantity or instruction["remaining"],
+        )
         identity = str(command["command_id"])
         intent = {
             k: v for k, v in command.items() if k not in ("account_id", "instrument_id", "close_id")
@@ -603,13 +651,23 @@ class RestingExecution(DemoExecution):
         intent.update(
             execution_id=self.execution.run["execution_id"], entry=entry.key, signal_ms=entry.signal
         )
+        if prepared:
+            view, required = prepared
+            intent.update(
+                equity=view["equity"], currency=view["currency"], valuation_ms=view["time"]
+            )
         generation = self.runtime.generation
         await self.directory.request("POST", self.url, json=intent)
         if generation != self.runtime.generation or not eligible():
             result = dict(status="rejected", reason="Account or management changed")
         else:
             try:
+                if prepared:
+                    require_current_entry(boundary)
+                    require_margin(self.runtime.current_view(), prepared[1])
                 result = await self.broker(command)
+            except ValueError as exc:
+                result = dict(status="rejected", reason=str(exc))
             except HTTPException as exc:
                 result = dict(
                     status="rejected" if exc.status_code == 409 else "unknown",

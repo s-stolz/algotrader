@@ -32,6 +32,10 @@ def revision(config):
         raise HTTPException(409, "Recording supports strategies on intraday and daily bars.")
     try:
         entry = current_strategy(config["strategy_id"])
+        if config["execution"].get("sizing", {}).get("mode") == "strategy" and (
+            entry.execution_mode != config.get("execution_mode") or "sizing" not in entry.provides
+        ):
+            raise HTTPException(409, "Choose a strategy that provides sizing")
         strategy, _ = build_strategy(
             StrategyConfig(entry.strategy_id, config["parameters"], config["strategy_version"]),
             entry,

@@ -210,7 +210,10 @@ async def read_snapshot(
     balance = amount(trader.balance, digits)
     unrealized = amount(sum(v.netUnrealizedPnL for v in pnl.positionUnrealizedPnL), pnl.moneyDigits)
     gross = amount(sum(v.grossUnrealizedPnL for v in pnl.positionUnrealizedPnL), pnl.moneyDigits)
-    routes = await conversion_routes(account, symbols, book.position, trader.depositAssetId, read)
+    instruments = {p.tradeData.symbolId for p in book.position}
+    if environment == "demo" and (market := symbols.get_by_name("BTCUSD")) and market.enabled:
+        instruments.add(market.symbol_id)
+    routes = await conversion_routes(account, symbols, instruments, trader.depositAssetId, read)
     equity = balance + unrealized
     margin = used_margin(book.position, trader, digits)
     can_trade = (
@@ -300,11 +303,11 @@ async def read_snapshot(
 
 
 async def conversion_routes(
-    account: int, symbols: SymbolCache, positions, deposit: int, read
+    account: int, symbols: SymbolCache, instruments, deposit: int, read
 ) -> dict:
     paths: dict[int, list[str]] = {deposit: []}
     routes = {}
-    for symbol_id in {p.tradeData.symbolId for p in positions}:
+    for symbol_id in instruments:
         symbol = symbols.get_by_id(symbol_id)
         if not symbol or not symbol.quote_asset_id:
             continue

@@ -7,7 +7,8 @@ instrument's settlement currency; no implicit currency conversion is performed.
 import math
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal
-from typing import Literal
+from fractions import Fraction
+from typing import Literal, TypeVar
 
 SizingMode = Literal["strategy", "units", "exposure", "equity_exposure", "risk", "equity_risk"]
 ProtectionMode = Literal["none", "strategy", "percent", "distance", "ticks"]
@@ -148,6 +149,36 @@ class SizingDecision:
     reason: str | None = None
 
 
+Amount = TypeVar("Amount", float, Decimal, Fraction)
+
+
+def entry_request(
+    mode: SizingMode,
+    value: Amount | None,
+    equity: Amount,
+    strategy_quantity: Amount,
+    unit_notional: Amount,
+    unit_risk: Amount | None,
+) -> tuple[Amount | None, Amount]:
+    """Apply the same budget rules to simulation floats and exact execution amounts."""
+    if mode == "strategy":
+        if strategy_quantity <= 0 or not math.isfinite(strategy_quantity):
+            raise ValueError("strategy_quantity must be positive and finite")
+        return None, strategy_quantity
+    if value is None or value <= 0:
+        raise ValueError("Sizing mode requires a positive value")
+    budget: Amount = value * (equity / 100) if mode in ("equity_exposure", "equity_risk") else value
+    if mode == "units":
+        return budget, budget
+    if mode in ("risk", "equity_risk"):
+        if unit_risk is None or unit_risk <= 0:
+            raise ValueError("Risk sizing requires an initial stop")
+        return budget, budget / unit_risk
+    if mode not in ("exposure", "equity_exposure"):
+        raise ValueError("Unknown sizing mode")
+    return budget, budget / unit_notional
+
+
 def size_entry(  # noqa: C901
     policy: SizingPolicy,
     instrument: InstrumentSpec,
@@ -177,21 +208,14 @@ def size_entry(  # noqa: C901
     elif policy.mode in ("risk", "equity_risk") and distance is None:
         reason = "invalid_stop"
     else:
-        if policy.mode in ("equity_exposure", "equity_risk"):
-            assert budget is not None
-            budget *= equity / 100
-        if policy.mode == "strategy":
-            positive("strategy_quantity", strategy_quantity)
-            quantity = strategy_quantity
-        elif policy.mode == "units":
-            assert budget is not None
-            quantity = budget
-        elif policy.mode in ("risk", "equity_risk"):
-            assert budget is not None and distance is not None
-            quantity = budget / distance
-        else:
-            assert budget is not None
-            quantity = budget / instrument.notional(1, entry_price)
+        budget, quantity = entry_request(
+            policy.mode,
+            budget,
+            equity,
+            strategy_quantity,
+            instrument.notional(1, entry_price),
+            distance,
+        )
     rounded = instrument.round_quantity(quantity) if quantity > 0 else 0.0
     if reason is None and rounded == 0:
         reason = "below_minimum_quantity"

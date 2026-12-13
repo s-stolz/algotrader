@@ -5,6 +5,7 @@ import time
 from collections import defaultdict
 from collections.abc import Callable
 from decimal import Decimal
+from fractions import Fraction
 from typing import cast
 
 from redis.asyncio import Redis
@@ -78,6 +79,20 @@ class Valuation:
             self.quotes[instrument] = bid, ask, timestamp
         except (ValueError, ArithmeticError):
             self.quotes.pop(instrument, None)
+
+    def entry_conversion(self, instrument: str) -> Fraction:
+        """Cost of one settlement unit in account currency at executable sides."""
+        rate = Fraction(1)
+        now = now_ms()
+        try:
+            for leg in self.routes[instrument]:
+                bid, ask, timestamp = self.quotes[leg.removeprefix("-")]
+                if not fresh(timestamp, now):
+                    raise KeyError(leg)
+                rate = rate / Fraction(bid) if leg.startswith("-") else rate * Fraction(ask)
+        except KeyError as exc:
+            raise ValueError("Entry expired. Currency conversion unavailable") from exc
+        return rate
 
     def profit(self, position: dict, now: int) -> Decimal:
         def price(key):

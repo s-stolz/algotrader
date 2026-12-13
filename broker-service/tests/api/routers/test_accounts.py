@@ -106,6 +106,7 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
         assets.asset.add(assetId=1, name="USD")
         symbols = api.ProtoOASymbolsListRes(ctidTraderAccountId=account)
         symbols.symbol.add(symbolId=2, symbolName="BTCEUR", quoteAssetId=3)
+        symbols.symbol.add(symbolId=7, symbolName="BTCUSD", quoteAssetId=1, enabled=True)
         conversion = api.ProtoOASymbolsForConversionRes(ctidTraderAccountId=account)
         conversion.symbol.add(symbolId=9, baseAssetId=1, quoteAssetId=3)
         spots = []
@@ -214,13 +215,13 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
                     dict(
                         costs="-0.0033",
                         digits=3,
-                        routes={"2": ["-9"]},
+                        routes={"2": ["-9"], "7": []},
                         margins={str(account + 2): "1.23"},
                         marginMode="MAX",
                         quoteFrom=broker.publishers[account].quote_from,
                     ),
                 )
-                self.assertCountEqual(spots, [2, 9])
+                self.assertCountEqual(spots, [2, 7, 9])
                 await broker._emit_tick(
                     api.ProtoOASpotEvent(
                         ctidTraderAccountId=account,
@@ -348,6 +349,11 @@ class DemoOrderTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def reply(self, request):
+        if isinstance(request, api.ProtoOAExpectedMarginReq):
+            self.assertEqual(list(request.volume), [5])
+            response = api.ProtoOAExpectedMarginRes(ctidTraderAccountId=42, moneyDigits=3)
+            response.margin.add(volume=5, buyMargin=1234, sellMargin=1356)
+            return response
         if isinstance(request, api.ProtoOASymbolByIdReq):
             symbols = api.ProtoOASymbolByIdRes(ctidTraderAccountId=42)
             symbols.symbol.add(symbolId=7, digits=2, minVolume=5, stepVolume=5, maxVolume=100)
@@ -366,6 +372,28 @@ class DemoOrderTests(unittest.IsolatedAsyncioTestCase):
         result = api.ProtoOAExecutionEvent(ctidTraderAccountId=42, executionType="ORDER_ACCEPTED")
         result.order.orderId = 4 + len(self.sent)
         return result
+
+    async def test_sizing_reads_current_limits_and_side_margin_without_placing_an_order(self):
+        url = "/accounts/demo-orders"
+        probe = dict(self.command, quantity="0", sizing_check="market")
+        market = await self.client.post(url, params={"check": True}, json=probe)
+        self.assertEqual(
+            market.raise_for_status().json(),
+            dict(
+                tick_size="0.01",
+                bid="101",
+                ask="102",
+                min_volume="0.05",
+                max_volume="1",
+                step_volume="0.05",
+            ),
+        )
+        for side, margin in (("BUY", "1.234"), ("SELL", "1.356")):
+            command = dict(self.command, side=side, sizing_check="margin")
+            check = await self.client.post(url, params={"check": True}, json=command)
+            self.assertEqual(check.raise_for_status().json()["margin"], margin)
+            self.assertEqual((await self.client.post(url, json=command)).status_code, 409)
+        self.assertEqual(self.sent, [])
 
     async def test_queued_orders_require_the_latest_quote_to_match_the_verified_tick(self):
         for close_id, side in ((None, "BUY"), ("6", "SELL")):
@@ -519,7 +547,9 @@ class DemoOrderTests(unittest.IsolatedAsyncioTestCase):
 
         directory = SimpleNamespace(broker_url="http://test", request=request)
         settings = dict(
-            sizing=dict(value="0.05"), stop_loss=dict(mode="none"), take_profit=dict(mode="none")
+            sizing=dict(mode="units", leverage="1", value="0.05"),
+            stop_loss=dict(mode="none"),
+            take_profit=dict(mode="none"),
         )
         bot = dict(instrument_id="7", configuration=dict(execution=settings))
         execution = demo.DemoExecution(directory, bot, "42", AsyncMock())
@@ -527,7 +557,11 @@ class DemoOrderTests(unittest.IsolatedAsyncioTestCase):
             clock.time_ns.return_value = self.now * 1_000_000
             await execution.verify()
         positions, deals = [], []
-        view = dict(mode="HEDGED", permission="Trading", positions=positions, deals=deals)
+        view: dict = dict(mode="HEDGED", permission="Trading", positions=positions, deals=deals)
+        view.update(equity="100", freeMargin="50", time=self.now, currency="USD")
+        self.enterContext(patch.object(demo, "time")).time_ns.side_effect = (
+            lambda: self.now * 1_000_000
+        )
         runtime = Mock(
             listeners=set(), manual_closes=set(), demo_tasks={}, generation=1, closing=False
         )
@@ -542,6 +576,7 @@ class DemoOrderTests(unittest.IsolatedAsyncioTestCase):
 
         decide(signals.LONG, 1)
         await wait_for_count(self.sent, 1)
+        self.assertEqual(self.sent[0].volume, 5)
         positions.append(dict(id="6", instrumentId="7", side="BUY", quantity="0.05"))
         deal = dict(
             id="12",

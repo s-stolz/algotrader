@@ -16,9 +16,18 @@ from command_recovery import (
 )
 from domain.enums import StrategySignal
 from entry_protection import EXITS, entry_distances, protection_warning
+from entry_sizing import require_margin, size_entry
 from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
+
+
+ENTRY_WINDOW_MS = 30_000
+
+
+def require_current_entry(boundary):
+    if not 0 <= time.time_ns() // 1_000_000 - boundary <= ENTRY_WINDOW_MS:
+        raise ValueError("Entry expired")
 
 
 class CloseDeferred(HTTPException):
@@ -38,14 +47,23 @@ def supported(bot):
         bot.get("environment") == "demo"
         and config["symbol"] == "BTCUSD"
         and config["timeframe"] == "M5"
-        and size.get("mode") == "units"
         and (
-            (
+            (config.get("execution_mode") == "targets" and size.get("mode") == "strategy")
+            or (
                 (config["strategy_id"], config["strategy_version"])
                 in (("sma_crossover", 2), ("rsi_momentum", 1))
+                and (
+                    size.get("mode") in ("units", "exposure", "equity_exposure")
+                    or (
+                        size.get("mode") in ("risk", "equity_risk")
+                        and settings["stop_loss"]["mode"] != "none"
+                    )
+                )
             )
             or (
                 config.get("execution_mode") == "orders"
+                and size.get("mode") == "units"
+                and Decimal(size["leverage"]) == 1
                 and config["strategy_id"] != "opening_range_breakout"
                 and all(
                     settings[k]["mode"] in ("strategy", "none")
@@ -53,7 +71,6 @@ def supported(bot):
                 )
             )
         )
-        and Decimal(size["leverage"]) == 1
         and all(
             settings[k]["mode"] in ("strategy", "none", "distance", "ticks")
             for k in ("stop_loss", "take_profit")
@@ -88,7 +105,6 @@ class DemoExecution:
         self.directory = directory
         self.account = account_id
         self.instrument = bot["instrument_id"]
-        self.quantity = format(Decimal(bot["configuration"]["execution"]["sizing"]["value"]), "f")
         self.settings = bot["configuration"]["execution"]
         self.protection = None
         self.entries = {}
@@ -113,7 +129,7 @@ class DemoExecution:
             command_id=str(uuid4()),
             boundary_ms=boundary,
             side=side,
-            quantity=row["quantity"] if row else self.quantity,
+            quantity=row["quantity"] if row else "0",
             close_id=row["id"] if row else None,
         )
 
@@ -127,9 +143,8 @@ class DemoExecution:
         )
 
     async def verify(self):
-        self.market = await self.broker(
-            self.command(time.time_ns() // 1_000_000, "BUY"), check=True
-        )
+        command = self.command(time.time_ns() // 1_000_000, "BUY")
+        self.market = await self.broker(dict(command, sizing_check="market"), check=True)
 
     def start(self, execution):
         self.execution = execution
@@ -180,6 +195,15 @@ class DemoExecution:
         exposure = (1 if rows[0]["side"] == "BUY" else -1) if rows else 0
         if not StrategySignal.applies(decision.signal, exposure):
             return
+        target = decision.target_quantity
+        try:
+            self.sizing_inputs = (
+                self.capture_valuation() if target and not self.positions() else None
+            )
+        except ValueError as exc:
+            self.execution.status(str(exc))
+            return
+        self.target = target
         self.protection = decision.protection
         self.signal = decision
         self.wake.set()
@@ -334,36 +358,79 @@ class DemoExecution:
         if not row and not side:
             self.signal = None
             return
-        if not row:
-            self.signal = None
         command = self.command(
             boundary, side or ("BUY" if row and row["side"] == "SELL" else "SELL"), row
         )
+        valuation = None
+        required = Decimal(0)
         if not row:
             try:
-                command.update(entry_distances(self.settings, self.protection, self.market))
+                valuation, required = await self.prepare_entry(command)
             except ArithmeticError:
-                self.execution.status("Protection outside broker precision")
+                self.execution.status("Check entry size and protection against broker precision")
                 return
-            except ValueError as exc:
-                self.execution.status(str(exc))
+            except (ValueError, HTTPException) as exc:
+                self.execution.status(
+                    str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+                )
                 return
+            finally:
+                self.signal = None
         self.execution.status("Checking broker outcome")
         try:
-            await self.submit(command, row, recovered)
+            await self.submit(command, row, recovered, valuation, required)
         except Exception:
             self.signal = None
             raise
 
-    def intent(self, command):
+    def capture_valuation(self):
+        view = self.runtime.current_view()
+        require_margin(view, Decimal(0))
+        conversion = Decimal(1)
+        if view["currency"] != "USD":
+            estimate = self.runtime.book.estimate
+            if not estimate:
+                raise ValueError("Entry expired. Currency conversion unavailable")
+            conversion = estimate.entry_conversion(self.instrument)
+        return self.runtime.generation, dict(view), conversion
+
+    async def prepare_entry(self, command):
+        require_current_entry(command["boundary_ms"])
+        generation, view, conversion = self.sizing_inputs or self.capture_valuation()
+        valuation = dict(
+            equity=view["equity"], currency=view["currency"], valuation_ms=view["time"]
+        )
+        self.market = await self.broker(dict(command, sizing_check="market"), check=True)
+        self.market["conversion"] = conversion
+        command.update(entry_distances(self.settings, self.protection, self.market))
+        quantity, required = size_entry(
+            self.settings,
+            self.target,
+            command["side"],
+            self.market,
+            view,
+            command.get("stop_distance"),
+        )
+        command["quantity"] = quantity
+        check = await self.broker(dict(command, sizing_check="margin"), check=True)
+        required = max(required, Decimal(check["margin"]))
+        if not self.signal or generation != self.runtime.generation or not self.eligible():
+            raise ValueError("Account or management changed")
+        require_margin(view, required)
+        require_margin(self.runtime.current_view(), required)
+        return valuation, required
+
+    def intent(self, command, valuation=None):
         intent = {k: v for k, v in command.items() if k not in ("account_id", "instrument_id")}
+        if valuation:
+            intent.update(valuation)
         intent["execution_id"] = self.execution.run["execution_id"]
         return intent
 
-    async def submit(self, command, row, recovered=False):
+    async def submit(self, command, row, recovered, valuation, required):
         epoch = self.epoch
         identity = command["command_id"]
-        intent = self.intent(command)
+        intent = self.intent(command, valuation)
         generation = self.runtime.generation
         while True:
             try:
@@ -398,15 +465,18 @@ class DemoExecution:
             self.reserved_close = command, row
             self.wake.set()
             return
-        await self.dispatch(command, current, recovered=False, row=row)
+        await self.dispatch(command, current, recovered=False, row=row, required=required)
 
-    async def dispatch(self, command, current, recovered, row):
+    async def dispatch(self, command, current, recovered, row, required=None):
         identity = command["command_id"]
         order = self.orders[identity] = dict(command, status="pending")
         if not current or not self.eligible():
             result = dict(status="rejected", reason="Account or management changed")
         else:
             try:
+                if not row:
+                    require_margin(self.runtime.current_view(), required)
+                    require_current_entry(command["boundary_ms"])
                 # Keep the recovered candle boundary on the intent. The broker
                 # checks the age of this new close against the current quote.
                 if recovered:
@@ -422,6 +492,8 @@ class DemoExecution:
                 self.reserved_close = command, row
                 self.execution.status(str(exc.detail))
                 return
+            except ValueError as exc:
+                result = dict(status="rejected", reason=str(exc))
             except HTTPException as exc:
                 result = dict(
                     status="rejected" if exc.status_code == 409 else "unknown",

@@ -272,6 +272,9 @@ it('dismisses Start and preserves collapsed history on Stop', async () => {
     trades: [
       {
         command_id: 'entry',
+        equity: '123.4567890123456789',
+        currency: 'EUR',
+        valuation_ms: 1499000,
         side: 'BUY',
         status: 'filled',
         quantity: '0.03',
@@ -302,6 +305,9 @@ it('dismisses Start and preserves collapsed history on Stop', async () => {
     false,
   );
   expect(document.body.textContent).toContain('Times in UTC');
+  expect(document.body.textContent).toContain(
+    'Equity 123.4567890123456789 EUR',
+  );
   expect(document.querySelector('.run-history')?.textContent).toContain(
     '0.03 @ 90001.23',
   );

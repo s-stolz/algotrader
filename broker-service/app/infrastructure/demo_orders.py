@@ -154,6 +154,7 @@ class DemoOrder(BaseModel):
     quantity: Units
     side: Literal["BUY", "SELL"]
     close_id: Identity | None = None
+    sizing_check: Literal["market", "margin"] | None = None
     resting: Resting | None = None
     stop_distance: Distance | None = None
     target_distance: Distance | None = None
@@ -179,6 +180,49 @@ class DemoOrder(BaseModel):
         return bool(self.close_id and self.close().references_row_in(event))
 
     async def verify(self, send, quotes, session):
+        symbol = await self.instrument(send, quotes, session)
+        return symbol.digits
+
+    async def sizing(self, send, quotes, session):
+        symbol = await self.instrument(send, quotes, session)
+        account = int(self.account_id)
+        if self.sizing_check == "market":
+
+            def price(side):
+                raw = quotes.sides[account, symbol.symbolId, side][2]
+                return format(Decimal(raw) / 100000, "f")
+
+            return dict(
+                tick_size=format(Decimal(1).scaleb(-symbol.digits), "f"),
+                bid=price("bid"),
+                ask=price("ask"),
+                min_volume=format(Decimal(symbol.minVolume) / 100, "f"),
+                max_volume=format(Decimal(symbol.maxVolume) / 100, "f"),
+                step_volume=format(Decimal(symbol.stepVolume) / 100, "f"),
+            )
+        volume = int(Decimal(self.quantity) * 100)
+        response = await send(
+            api.ProtoOAExpectedMarginReq(
+                ctidTraderAccountId=account, symbolId=symbol.symbolId, volume=[volume]
+            )
+        )
+        field = "buyMargin" if self.side == "BUY" else "sellMargin"
+        if (
+            not isinstance(response, api.ProtoOAExpectedMarginRes)
+            or response.ctidTraderAccountId != account
+            or len(response.margin) != 1
+            or response.margin[0].volume != volume
+            or not response.margin[0].HasField(field)
+            or not response.HasField("moneyDigits")
+            or not 0 <= response.moneyDigits <= 18
+        ):
+            raise ValueError("Broker margin unavailable")
+        amount = Decimal(getattr(response.margin[0], field)).scaleb(-response.moneyDigits)
+        if amount < 0:
+            raise ValueError("Invalid broker margin")
+        return dict(margin=format(amount, "f"))
+
+    async def instrument(self, send, quotes, session):
         account = int(self.account_id)
         instrument = int(self.instrument_id)
         try:
@@ -209,15 +253,22 @@ class DemoOrder(BaseModel):
         volume = int(Decimal(self.quantity) * 100)
         if (
             min(symbol.stepVolume, symbol.minVolume) <= 0
-            or not symbol.minVolume <= volume <= symbol.maxVolume
-            or volume % symbol.stepVolume
+            or symbol.maxVolume < symbol.minVolume
+            or (
+                self.sizing_check != "market"
+                and (
+                    not symbol.minVolume <= volume <= symbol.maxVolume or volume % symbol.stepVolume
+                )
+            )
         ):
             raise ValueError("Check the instrument volume limits and increment")
         if not quotes.ready(self, session, symbol.digits):
             raise ValueError("Waiting for a fresh tradable quote")
-        return symbol.digits
+        return symbol
 
     async def submit(self, send, quotes, session):
+        if self.sizing_check:
+            raise ValueError("Sizing checks cannot place orders")
         if self.resting and self.close_id:
             raise ValueError("Conflicting demo actions")
         if self.resting and self.resting.action == "cancel":

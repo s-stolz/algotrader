@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
+from bot_configuration import Draft
 from main import create_app
 from strategies.examples.sma_crossover import build_sma_crossover_strategy
 from strategies.registry import register_strategy
@@ -55,6 +56,8 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             environment="demo",
             continuity="session",
         )
+        self.clock = self.enterContext(patch("demo_execution.time"))
+        self.clock.time_ns.return_value = 150 * MINUTE * 1_000_000
         self.account = dict(
             accountId="42",
             environment="demo",
@@ -277,7 +280,15 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.headers["X-Account-Id"], "42")
         self.assertEqual(json.loads(request.content)["account_id"], "42")
         if request.url.params.get("check"):
-            result = dict(tick_size="0.01")
+            result = dict(
+                tick_size="0.01",
+                min_volume="0.01",
+                max_volume="10",
+                step_volume="0.01",
+                bid="99",
+                ask="100",
+                margin=getattr(self, "expected_margin", "2"),
+            )
         else:
             command = json.loads(request.content)
             self.assertEqual(self.intents[-1]["command_id"], command["command_id"])
@@ -486,6 +497,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         await self.replay_rsi(protective_exit=False, gap=True)
 
     async def cross_rsi_threshold(self, gap):
+        self.clock.time_ns.return_value = 215 * MINUTE * 1_000_000
         if gap:
             await self.candle_gap(215)
         else:
@@ -493,6 +505,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
                 await self.events.put([(str(i) + "-0", candle(i))])
 
     async def replay_rsi(self, protective_exit, gap=False):
+        self.clock.time_ns.return_value = 155 * MINUTE * 1_000_000
         self.config.update(
             strategy_id="rsi_momentum",
             strategy_version=1,
@@ -674,13 +687,23 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_demo_recovers_missed_manual_reduction(self):
         await self.replay_demo(full_close=False, missed_close=True)
 
-    async def replay_demo(self, full_close, entry_result=None, missed_close=False, refusal=None):
+    async def test_sizes_each_entry_from_its_own_valuation(self):
+        await self.replay_demo(full_close=False, mode="equity_exposure")
+        self.assertEqual(self.intents[0]["equity"], "42")
+        self.assertEqual(self.intents[0]["valuation_ms"], 149 * MINUTE)
+        self.assertEqual(self.intents[0]["currency"], "USD")
+        self.assertNotIn("equity", self.intents[1])
+        self.assertEqual(self.intents[2]["equity"], "50")
+
+    async def replay_demo(
+        self, full_close, entry_result=None, missed_close=False, refusal=None, mode="units"
+    ):
         self.refusal = refusal
         self.missed_close = missed_close
         self.entry_result = entry_result
         self.config["execution"].update(
             allowed_directions="long_and_short",
-            sizing=dict(mode="units", value="0.05", leverage="1"),
+            sizing=dict(mode=mode, value="0.05" if mode == "units" else "12", leverage="1"),
             stop_loss=dict(mode="none"),
             take_profit=dict(mode="none"),
         )
@@ -791,6 +814,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             )
         self.account.update(
             time=151 * MINUTE,
+            equity="50",
             positions=positions,
             positionUpdates={} if full_close else {"35": 151 * MINUTE},
             deals=[dict(fill, symbol="BTCUSD", time=150 * MINUTE)],
@@ -815,7 +839,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.wait_for_demo(lambda: len(self.sent) == 3)
         self.assertEqual(self.sent[2]["side"], "SELL")
-        self.assertEqual(self.sent[2]["quantity"], "0.05")
+        self.assertEqual(self.sent[2]["quantity"], "0.05" if mode == "units" else "0.06")
         self.assertEqual(
             [i["boundary_ms"] for i in self.intents], [150 * MINUTE, 220 * MINUTE, 220 * MINUTE]
         )
@@ -827,6 +851,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.01)
 
     async def next_crossover(self):
+        self.clock.time_ns.return_value = 220 * MINUTE * 1_000_000
         for i in range(151, 221):
             await self.events.put([(str(i) + "-0", candle(i))])
         await self.wait_for_demo(lambda: len(self.sent) == 2)
@@ -1010,6 +1035,41 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(dict(status="pending", order_id="10"), self.saved)
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(self.fills, [])
+
+    async def test_strategy_quantity_reaches_intent_and_demo_order(self):
+        file, reload = self.archive("sma_crossover")
+        file.write_text(
+            file.read_text()
+            .replace("provides=()", 'provides=("sizing",)')
+            .replace("BarStrategyModel(", "BarStrategyModel(target_quantity=0.17,")
+        )
+        self.assertEqual(reload(), [])
+        draft = Draft.model_validate(
+            dict(
+                name="Sized",
+                instrument_id="7",
+                timeframe="M5",
+                strategy_id="mine",
+                strategy_version=2,
+                parameters=self.config["parameters"],
+                execution=dict(
+                    allowed_directions="long_only",
+                    sizing=dict(mode="strategy", leverage="1"),
+                    stop_loss=dict(mode="none"),
+                    take_profit=dict(mode="none"),
+                ),
+            )
+        )
+        self.config = draft.resolve("BTCUSD")["configuration"]
+        self.intents, self.sent = [], []
+        self.entry_result = None
+        self.facts = asyncio.Queue()
+        request = dict(CONFIRMATION, demo_orders=True)
+        (await self.client.post(self.path + "/start", json=request)).raise_for_status()
+        await self.events.put([("150-0", candle(150))])
+        await self.wait_for_demo(lambda: self.sent)
+        self.assertEqual(self.intents[0]["quantity"], "0.17")
+        self.assertEqual(self.sent[0]["quantity"], "0.17")
 
     async def open_demo(self):
         self.config["execution"].update(
@@ -1613,10 +1673,13 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         await self.candle_gap(235)
         self.assertEqual(self.rejections, [])
         self.assertEqual(len(self.sent), 1)
-        self.blocked_close = None
+        self.release_close.clear()
         await self.facts.put(
             [dict(self.row, kind="position", quantity="0.03", time=str(236 * MINUTE))]
         )
+        await self.wait_for_demo(lambda: len(self.intents) == 3)
+        self.blocked_close = None
+        self.release_close.set()
         await self.wait_for_demo(lambda: len(self.sent) == 2)
         close = self.sent[1]
         self.assertEqual(close["command_id"], self.intents[1]["command_id"])
@@ -1826,6 +1889,38 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         await self.wait_for_demo(lambda: len(self.sent) == 2)
         self.assertEqual(self.sent[1]["close_id"], "35")
         (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def test_resting_entry_valuation_is_saved_with_the_rounded_volume(self):
+        await self.open_entries(units="0.059")
+        self.assertEqual(self.intents[0]["equity"], "42")
+        self.assertEqual(self.intents[0]["currency"], "USD")
+        self.assertEqual(self.intents[0]["valuation_ms"], 149 * MINUTE)
+        self.assertEqual(self.intents[0]["quantity"], "0.05")
+        self.assertEqual(self.sent[0]["quantity"], "0.05")
+
+    async def test_resting_margin_blocks_initial_submission(self):
+        self.account.update(freeMargin="0", usedMargin="42")
+        await self.open_entries(blocked=True)
+        await self.expect_margin_refusal()
+        self.assertFalse(self.sent or self.intents)
+
+    async def test_replacement_margin_does_not_block_cancellation(self):
+        await self.open_entries(replace=True)
+        self.expected_margin = "42.01"
+        await self.advance_orders(155, 2)
+        self.assertEqual(self.sent[1]["resting"]["action"], "cancel")
+        self.assertNotIn("equity", self.intents[1])
+        await self.cancelled()
+        await self.expect_margin_refusal()
+        self.assertEqual(len(self.sent), 2)
+
+    async def expect_margin_refusal(self):
+        async with asyncio.timeout(3):
+            while True:
+                bot = (await self.client.get("/bots/demo/42")).json()[0]
+                if bot.get("reason") == "Insufficient free margin for this entry":
+                    return
+                await asyncio.sleep(0.01)
 
     async def test_confirmed_resting_entries_follow_events_without_snapshot_polling(self):
         await self.open_entries()
@@ -2370,6 +2465,8 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         merge=False,
         cancel=False,
         revise=False,
+        units="0.05",
+        blocked=False,
     ):
         self.config.update(
             strategy_id="resting_test",
@@ -2380,7 +2477,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
         self.config["execution"].update(
-            sizing=dict(mode="units", value="0.05", leverage="1"),
+            sizing=dict(mode="units", value=units, leverage="1"),
             stop_loss=dict(mode="strategy"),
             take_profit=dict(mode="none"),
         )
@@ -2394,7 +2491,9 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         (
             await self.client.post(self.path + "/start", json=dict(CONFIRMATION, demo_orders=True))
         ).raise_for_status()
-        await self.advance_orders(150, 1)
+        await self.advance_orders(150, 0 if blocked else 1)
+        if blocked:
+            return
         if unknown:
             self.assertEqual(self.outcomes[self.sent[0]["command_id"]]["status"], "unknown")
         if missed:
@@ -2425,6 +2524,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def advance_orders(self, minute, count):
+        self.clock.time_ns.return_value = minute * MINUTE * 1_000_000
         for i in range(self.minute + 1, minute + 1):
             await self.events.put([(str(i) + "-0", candle(i))])
         self.minute = minute

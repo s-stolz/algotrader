@@ -79,6 +79,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 command_id="a01e6589-8411-41c5-b487-011b5e3fc68a",
                 boundary_ms=run["started_ms"] + 1,
                 side="BUY",
+                equity="123.4567890123456789",
+                valuation_ms=run["started_ms"],
+                currency="EUR",
                 stop_distance="1.47",
                 target_distance="2.94",
                 quantity="0.05",
@@ -117,6 +120,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((trade["stop_distance"], trade["target_distance"]), ("1.47", "2.94"))
             self.assertEqual(trade["fills"], [fill])
             self.assertEqual(history[0]["trades"][0]["status"], "filled")
+            trade = history[0]["trades"][0]
+            for field in ("currency", "valuation_ms", "equity", "quantity", "boundary_ms"):
+                self.assertEqual(trade[field], command[field])
 
     async def test_resize_preserves_the_close_slot_until_dispatch(self):
         session = InMemoryAsyncSession()
@@ -291,6 +297,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 entry="buy",
                 side="BUY",
                 quantity="0.05",
+                equity="42.000000000000000001",
+                currency="USD",
+                valuation_ms=run["started_ms"],
                 resting=dict(
                     action="submit",
                     kind="LIMIT",

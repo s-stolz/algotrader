@@ -88,6 +88,10 @@ const timestamp = new Intl.DateTimeFormat(undefined, {
                 {{ trade.quantity }} ·
                 {{ trade.status }}
               </template>
+              <small v-if="trade.valuation_ms !== undefined">
+                Equity {{ trade.equity }} {{ trade.currency }} ·
+                {{ timestamp.format(trade.valuation_ms) }}
+              </small>
               <small v-if="trade.reason">{{ trade.reason }}</small>
               <small
                 v-for="fill in trade.fills"

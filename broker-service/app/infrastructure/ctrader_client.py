@@ -293,10 +293,14 @@ class CtraderClient(BrokerPort, MarketDataPort):
         try:
             send = partial(self._send_request, eligible=eligible, review=review)
             if check:
-                digits = await command.verify(send, self.quotes, session)
+                if command.sizing_check:
+                    result = await command.sizing(send, self.quotes, session)
+                else:
+                    digits = await command.verify(send, self.quotes, session)
+                    result = dict(tick_size=format(10**-digits, f".{digits}f"))
                 if not self._review_current(review) or not eligible():
                     raise CommandNotSentError()
-                return dict(tick_size=format(10**-digits, f".{digits}f"))
+                return result
             return await command.submit(send, self.quotes, session)
         finally:
             self._reviewed_rows.pop(review, None)

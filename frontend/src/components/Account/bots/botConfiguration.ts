@@ -38,6 +38,9 @@ export interface BotExecution {
     reason?: string;
     quantity: string;
     close_id?: string;
+    equity?: string;
+    currency?: string;
+    valuation_ms?: number;
     order_id?: string;
     remaining?: string;
     resting?: {

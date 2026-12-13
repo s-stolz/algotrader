@@ -47,6 +47,9 @@ commands = Table(
     Column("boundary_ms", BigInteger),
     Column("side", String),
     Column("quantity", number),
+    Column("equity", number),
+    Column("currency", String),
+    Column("valued_at", DateTime(timezone=True)),
     Column("close_id", BigInteger),
     Column("stop_distance", number),
     Column("target_distance", number),
@@ -85,6 +88,9 @@ class Command(BaseModel):
     boundary_ms: int
     side: Literal["BUY", "SELL"]
     quantity: Units
+    equity: str | None = Field(default=None, pattern=r"^[0-9]+(\.[0-9]+)?$")
+    currency: str | None = Field(default=None, min_length=1)
+    valuation_ms: int | None = Field(default=None, ge=0, lt=253402300800000)
     close_id: Identity | None = None
     reserved_quantity: Units | None = None
     stop_distance: Decimal | None = Field(default=None, gt=0)
@@ -136,6 +142,21 @@ async def resize_close(db, command: Command, reserved: Decimal):
 async def reserve(db, command: Command):
     if not 0 < Decimal(command.quantity) * 100 < 2**63:
         raise HTTPException(422, "Invalid command volume")
+    valuation = {}
+    if any(v is not None for v in (command.valuation_ms, command.equity, command.currency)):
+        if (
+            command.close_id
+            or command.valuation_ms is None
+            or not command.currency
+            or not command.equity
+            or Decimal(command.equity) <= 0
+        ):
+            raise HTTPException(422, "Invalid entry valuation")
+        valuation = dict(
+            equity=Decimal(command.equity),
+            currency=command.currency,
+            valued_at=datetime.fromtimestamp(command.valuation_ms / 1000, timezone.utc),
+        )
     if command.reserved_quantity is not None:
         return await resize_close(db, command, Decimal(command.reserved_quantity))
     intent = dict(
@@ -144,6 +165,7 @@ async def reserve(db, command: Command):
         boundary_ms=command.boundary_ms,
         side=command.side,
         quantity=Decimal(command.quantity),
+        **valuation,
         stop_distance=command.stop_distance,
         target_distance=command.target_distance,
         status="pending",
@@ -271,6 +293,14 @@ async def attach_trades(db, saved):
     trades = {}
     for row in rows.mappings():
         trade: dict = {key: str(value) for key, value in row.items() if value is not None}
+        if instant := row["valued_at"]:
+            if instant.tzinfo is None:
+                instant = instant.replace(tzinfo=timezone.utc)
+            trade.pop("valued_at")
+            trade.update(
+                valuation_ms=round(instant.timestamp() * 1000),
+                equity=format(Decimal(row["equity"]), "f"),
+            )
         trade.update(boundary_ms=row["boundary_ms"], fills=[])
         runs[row["execution_id"]].setdefault("trades", []).append(trade)
         trades[row["command_id"]] = trade

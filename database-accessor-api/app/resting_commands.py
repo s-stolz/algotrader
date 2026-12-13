@@ -38,6 +38,9 @@ commands = Table(
     Column("action", String),
     Column("side", String),
     Column("quantity", number),
+    Column("equity", number),
+    Column("currency", String),
+    Column("valued_at", DateTime(timezone=True)),
     Column("target", BigInteger),
     Column("target_remaining", number),
     Column("kind", String),
@@ -77,6 +80,9 @@ class Intent(BaseModel):
     side: Literal["BUY", "SELL"]
     quantity: Units
     resting: Instruction
+    equity: Price | None = None
+    currency: str | None = Field(default=None, min_length=1)
+    valuation_ms: int | None = Field(default=None, ge=0, lt=253402300800000)
 
 
 class Outcome(BaseModel):
@@ -119,6 +125,15 @@ def decimal(value):
 
 async def reserve(db, command: Intent):
     instruction = command.resting
+    if any(v is not None for v in (command.valuation_ms, command.equity, command.currency)):
+        if (
+            instruction.action not in ("submit", "update")
+            or command.valuation_ms is None
+            or not command.currency
+            or not command.equity
+            or Decimal(command.equity) <= 0
+        ):
+            raise HTTPException(422, "Invalid entry valuation")
     if not 0 < Decimal(command.quantity) * 100 < 2**63:
         raise HTTPException(422, "Invalid command volume")
     try:
@@ -131,6 +146,9 @@ async def reserve(db, command: Intent):
                 entry=command.entry,
                 side=command.side,
                 quantity=Decimal(command.quantity),
+                equity=decimal(command.equity),
+                currency=command.currency,
+                valued_at=instant(command.valuation_ms),
                 action=instruction.action,
                 kind=instruction.kind,
                 target=broker_id(instruction.target),
@@ -243,6 +261,12 @@ def trade_snapshot(row):
         "status": row["status"],
         "fills": [],
     }
+    if row["valued_at"] is not None:
+        trade.update(
+            equity=wire(row["equity"]),
+            currency=row["currency"],
+            valuation_ms=timestamp(row["valued_at"]),
+        )
     for key in ("order_id", "reason", "remaining", "consumed"):
         if row[key] is not None:
             trade[key] = wire(row[key])
