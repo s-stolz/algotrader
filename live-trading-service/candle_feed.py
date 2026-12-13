@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from indicator_engine import get_registry
 from indicator_engine.core.history import InputHistoryPlan
 from redis.exceptions import RedisError
-from strategy_engine.evaluation import evaluate_completed_bars
+from strategy_engine.evaluation import TargetDecision, evaluate_completed_bars
 from strategy_engine.warmup import compute_required_warmup_bars, timeframe_to_minutes
 from workspace import Batch, ContinuityError
 
@@ -405,6 +405,52 @@ class CandleFeed:
                 elif source.cursor and stream_position(cursor) > stream_position(source.cursor):
                     # Recovery may already have captured the rest of this page.
                     source.pending.append((cursor, fields))
+
+    async def rebuild_target(self, consumed):
+        # HOLD carries the last explicit target. Include the whole gap and the
+        # warmup before its first open, even when the last close is a HOLD.
+        await self.capture_tail()
+        source = self.traded
+        tail = self.tails[source.key]
+        if not tail.get("current"):
+            raise ContinuityError
+        opened = consumed - consumed % source.duration
+        self.start = self.history_start(self.history_plan(opened))
+        await source.restore(self.directory, tail, self.start)
+        boundary = source.current - source.current % source.duration
+        if boundary < opened:
+            raise ContinuityError
+        decisions = []
+        if boundary > consumed:
+            await source.confirm_history(self.directory, self.start, boundary)
+            if not await self.prepare_history(opened + source.duration):
+                raise ContinuityError
+            decisions = await asyncio.to_thread(self.missed_decisions, consumed, boundary)
+        latest = await self.redis.hgetall("chart-tail:" + source.key)
+        if (
+            latest.get("continuity") != tail["continuity"]
+            or int(json.loads(latest["current"])["t"]) >= boundary + source.duration
+            or not await self.redis.xrange(source.key, min=source.cursor, max=source.cursor)
+        ):
+            raise ContinuityError
+        return max(consumed, boundary), decisions
+
+    def missed_decisions(self, consumed, boundary):
+        source = self.traded
+        bars = source.aligned(source.buckets(self.start, boundary), source.duration)
+        if bars.empty or bars.timestamp_ms.iloc[-1] != boundary - source.duration:
+            raise ContinuityError
+        decisions = []
+        for decision in evaluate_completed_bars(
+            self.strategy, bars, self.timeframe, self.direction
+        ):
+            if (
+                isinstance(decision, TargetDecision)
+                and decision.boundary_ms > consumed
+                and decision.target_quantity is not None
+            ):
+                decisions.append(decision)
+        return decisions
 
     async def follow(self):
         if not self.tails:

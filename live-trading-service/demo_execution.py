@@ -6,10 +6,28 @@ import time
 from decimal import Decimal
 from uuid import uuid4
 
-from entry_protection import entry_distances, protection_warning
+from command_recovery import (
+    ReadbackTimer,
+    conflicts_with_outcome,
+    position_agrees,
+    reconcile_command,
+    reconcile_fill_history,
+    unresolved,
+)
+from domain.enums import StrategySignal
+from entry_protection import EXITS, entry_distances, protection_warning
 from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
+
+
+class CloseDeferred(HTTPException):
+    """The broker refused a close before dispatch. The original intent is still safe."""
+
+
+def target_side(decision):
+    target = decision.target_quantity
+    return "BUY" if target > 0 else "SELL" if target < 0 else None
 
 
 def supported(bot):
@@ -57,11 +75,17 @@ class DemoExecution:
         self.entries = {}
         self.awaiting_positions = {}
         self.orders = {}
+        self.unsaved = {}
         self.owned = set()
         self.seen = set()
+        self.awaiting_fill_history = set()
         self.wake = asyncio.Event()
         self.signal = None
         self.task = None
+        self.rebuilding = False
+        self.reductions = {}
+        self.reserved_close = None
+        self.epoch = 0
 
     def command(self, boundary, side, row=None):
         return dict(
@@ -94,68 +118,184 @@ class DemoExecution:
         self.url = execution.url + "/commands"
         self.runtime.listeners.add(self.account_changed)
         self.task = asyncio.create_task(self.run())
+        self.runtime.demo_tasks[self.task] = self.wake
+        self.task.add_done_callback(self.runtime.demo_tasks.pop)
+
+    def interrupt(self):
+        self.epoch += 1
+        if self.signal:
+            self.recover_targets(self.signal.boundary_ms, [self.signal])
+            self.signal = None
+
+    def recover_targets(self, boundary, decisions):
+        # Exposure may still be unknown. Keep the latest applicable target for each side.
+        for decision in decisions:
+            self.signal = None
+            for side, exposure in (("BUY", 1), ("SELL", -1)):
+                if StrategySignal.applies(decision.signal, exposure):
+                    self.reductions[side] = (boundary, target_side(decision))
+        self.wake.set()
 
     def account_changed(self):
+        if not self.runtime.current_view():
+            self.interrupt()
         if self.owned.intersection(self.runtime.manual_closes):
             self.signal = None
         self.wake.set()
 
-    def decide(self, boundary, target, decision=None):
+    def decide(self, decision):
+        boundary = decision.boundary_ms
         if self.awaiting_positions:
+            self.recover_targets(boundary, [decision])
             return
         if self.owned.intersection(self.runtime.manual_closes):
             return
-        if self.pending() or self.signal:
+        if self.management_issue():
+            self.recover_targets(boundary, [decision])
+            return
+        if self.pending() or self.signal or self.rebuilding or self.reductions:
+            self.recover_targets(boundary, [decision])
             self.execution.status("Waiting for broker confirmation")
             return
-        if decision:
-            from domain.enums import StrategySignal
-
-            rows = self.positions()
-            exposure = (1 if rows[0]["side"] == "BUY" else -1) if rows else 0
-            if not StrategySignal.applies(decision.signal, exposure):
-                return
-            self.protection = decision.protection
-        self.signal = (boundary, "BUY" if target > 0 else "SELL" if target < 0 else None)
+        rows = self.positions()
+        exposure = (1 if rows[0]["side"] == "BUY" else -1) if rows else 0
+        if not StrategySignal.applies(decision.signal, exposure):
+            return
+        self.protection = decision.protection
+        self.signal = decision
         self.wake.set()
 
     def pending(self):
-        return any(order["status"] not in ("filled", "rejected") for order in self.orders.values())
+        return bool(self.unsaved) or any(unresolved(order) for order in self.orders.values())
 
     def positions(self):
         view = self.runtime.current_view()
         return [r for r in view["positions"] if r["id"] in self.owned] if view else []
 
+    def management_issue(self):
+        view = self.runtime.current_view()
+        if view and self.seen:
+            reconcile_fill_history(self.orders.values(), view, self.awaiting_fill_history)
+        if self.awaiting_fill_history or (
+            view and any(conflicts_with_outcome(order, view) for order in self.orders.values())
+        ):
+            return "Waiting for consistent broker fills"
+        rows = self.positions()
+        for row in rows:
+            command = self.entries[row["id"]]
+            filled = sum(Decimal(fill["quantity"]) for fill in command["fills"])
+            if not position_agrees(command, self.instrument, rows, row["id"], filled):
+                return "Waiting for a matching broker position"
+            if warning := protection_warning(row, command):
+                return warning
+            for _, field, price, _, _ in EXITS:
+                if field not in command and row.get(price) is not None:
+                    return "Check broker protection on the managed position"
+        return ""
+
     def eligible(self):
         view = self.runtime.current_view()
         return (
-            not self.execution.stopped
+            not self.rebuilding
+            and not self.execution.stopped
+            and not self.runtime.closing
             and view
             and view["permission"] == "Trading"
             and view["mode"] == "HEDGED"
+            and not self.awaiting_positions
+            and not self.management_issue()
             and not self.owned.intersection(self.runtime.manual_closes)
         )
 
     async def run(self):
+        timer = ReadbackTimer()
         try:
-            while not self.execution.stopped or self.pending():
-                await self.wake.wait()
-                self.wake.clear()
+            while not self.execution.stopped or self.pending() or self.reserved_close:
                 try:
+                    refresh = self.pending() or self.awaiting_positions or self.management_issue()
+                    due = await timer.due(self.wake, bool(refresh or self.reserved_close))
+                    await self.save_outcomes()
+                    if self.reserved_close and (self.execution.stopped or self.runtime.closing):
+                        command, row = self.reserved_close
+                        self.reserved_close = None
+                        await self.dispatch(command, False, recovered=True, row=row)
+                    if self.runtime.closing:
+                        return
+                    if due and refresh:
+                        await self.recover("demo", self.account, refresh=True)
                     if not self.runtime.current_view():
                         await self.recover("demo", self.account)
                     await self.reconcile()
-                    if self.signal and self.eligible() and not self.pending():
-                        await self.advance(*self.signal)
+                    await self.process_ready()
                 except Exception:
                     logger.warning("Checking Bot command outcome", exc_info=True)
                     self.execution.status("Checking broker outcome")
                     await asyncio.sleep(2)
                     self.wake.set()
+            for command in self.orders.values():
+                self.runtime.stopped_commands.observe(
+                    self.directory, self.url, self.execution.bot_id, self.instrument, command
+                )
         finally:
             self.runtime.listeners.discard(self.account_changed)
 
-    async def advance(self, boundary, side):
+    async def process_ready(self):
+        if self.reserved_close:
+            await self.check_reserved_close(*self.reserved_close)
+        elif self.eligible() and not self.pending():
+            if self.reductions:
+                positions = self.positions()
+                side = positions[0]["side"] if positions else None
+                reduction = self.reductions.get(side)
+                if reduction and reduction[1] != side:
+                    await self.advance(reduction[0], None, recovered=True)
+                else:
+                    self.reductions.clear()
+            elif self.signal:
+                await self.advance(self.signal.boundary_ms, target_side(self.signal))
+
+    def remaining_position(self, row):
+        for position in self.positions():
+            if (
+                position["id"] == row["id"]
+                and position["side"] == row["side"]
+                and position["instrumentId"] == row["instrumentId"]
+            ):
+                return position
+        return None
+
+    async def check_reserved_close(self, command, row):
+        eligible = self.eligible()
+        if not eligible and not (self.execution.stopped or row["id"] in self.runtime.manual_closes):
+            return
+        reduction = self.reductions.get(row["side"])
+        current = self.remaining_position(row)
+        required = eligible and reduction is not None and reduction[1] != row["side"]
+        ready = False
+        if required and current:
+            remaining = Decimal(current["quantity"])
+            reserved = Decimal(command["quantity"])
+            retry_resize = Decimal(row["quantity"]) < reserved
+            if retry_resize or 0 < remaining < reserved:
+                await self.resize_close(command, row if retry_resize else current)
+                return
+            ready = remaining == reserved
+        self.reserved_close = None
+        self.reductions.clear()
+        await self.dispatch(command, ready, recovered=True, row=row)
+
+    async def resize_close(self, command, position):
+        # Only the single writer holding this never-dispatched reservation can
+        # resize it. Replay the same write on a lost response before rechecking.
+        self.reserved_close = command, position
+        resized = dict(command, quantity=position["quantity"])
+        intent = self.intent(resized)
+        intent["reserved_quantity"] = command["quantity"]
+        await self.directory.request("POST", self.url, json=intent)
+        self.reserved_close = resized, position
+        self.wake.set()
+
+    async def advance(self, boundary, side, recovered=False):
         positions = self.positions()
         if any(
             order["close_id"] == row["id"] and order["status"] == "filled"
@@ -186,27 +326,78 @@ class DemoExecution:
                 return
         self.execution.status("Checking broker outcome")
         try:
-            await self.submit(command, row)
+            await self.submit(command, row, recovered)
         except Exception:
             self.signal = None
             raise
 
-    async def submit(self, command, row):
-        identity = command["command_id"]
+    def intent(self, command):
         intent = {k: v for k, v in command.items() if k not in ("account_id", "instrument_id")}
         intent["execution_id"] = self.execution.run["execution_id"]
+        return intent
+
+    async def submit(self, command, row, recovered=False):
+        epoch = self.epoch
+        identity = command["command_id"]
+        intent = self.intent(command)
         generation = self.runtime.generation
-        await self.directory.request("POST", self.url, json=intent)
+        while True:
+            try:
+                await self.directory.request("POST", self.url, json=intent)
+                break
+            except HTTPException as exc:
+                if exc.status_code == 409:
+                    self.reductions.clear()
+                if exc.status_code == 503 and row and not self.execution.stopped:
+                    # Only this writer knows the broker call has not started.
+                    # Expire the reversal and replay the identical reservation.
+                    self.interrupt()
+                    recovered = True
+                    self.execution.status("Waiting to save close")
+                    await asyncio.sleep(2)
+                    if not self.execution.stopped:
+                        continue
+                if exc.status_code != 503 and not self.execution.stopped:
+                    raise
+                self.unsaved[identity] = dict(status="rejected", reason="Intent not acknowledged")
+                self.wake.set()
+                return
+        current = (
+            epoch == self.epoch
+            and generation == self.runtime.generation
+            and (not row or row in self.positions())
+        )
+        if row and (recovered or self.reductions or not current):
+            # A refresh can replace the snapshot without a feed interruption.
+            # Expire the reversal entry and recheck the unsent close against the latest target.
+            self.interrupt()
+            self.reserved_close = command, row
+            self.wake.set()
+            return
+        await self.dispatch(command, current, recovered=False, row=row)
+
+    async def dispatch(self, command, current, recovered, row):
+        identity = command["command_id"]
         order = self.orders[identity] = dict(command, status="pending")
-        if (
-            not self.eligible()
-            or generation != self.runtime.generation
-            or (row and row not in self.positions())
-        ):
+        if not current or not self.eligible():
             result = dict(status="rejected", reason="Account or management changed")
         else:
             try:
-                result = await self.broker(command)
+                # Keep the recovered candle boundary on the intent. The broker
+                # checks the age of this new close against the current quote.
+                if recovered:
+                    request = dict(command, boundary_ms=time.time_ns() // 1_000_000)
+                else:
+                    request = command
+                result = await self.broker(request)
+            except CloseDeferred as exc:
+                del self.orders[identity]
+                self.signal = None
+                # A decision received during the request supersedes this reduction.
+                self.reductions.setdefault(row["side"], (command["boundary_ms"], None))
+                self.reserved_close = command, row
+                self.execution.status(str(exc.detail))
+                return
             except HTTPException as exc:
                 result = dict(
                     status="rejected" if exc.status_code == 409 else "unknown",
@@ -216,55 +407,55 @@ class DemoExecution:
         if result["status"] == "rejected":
             self.signal = None
             self.execution.status(result.get("reason", "Broker rejected order"))
-        await self.directory.request("PATCH", self.url + "/" + identity, json=result)
-        self.execution.notify()
+        self.unsaved[identity] = result
+        await self.save_outcomes()
         self.wake.set()
 
-    def match(self, deal):
-        if (
-            deal["instrumentId"] != self.instrument
-            or not deal.get("orderId")
-            or not deal.get("positionId")
-            or not deal.get("price")
-        ):
-            return None
-        for command in self.orders.values():
-            if command["side"] != deal["side"]:
-                continue
-            if command.get("order_id") == deal["orderId"] or (
-                not command.get("order_id") and deal.get("clientOrderId") == command["command_id"]
-            ):
-                return command
-        return None
+    async def save_outcomes(self):
+        for identity, result in list(self.unsaved.items()):
+            try:
+                await self.directory.request("PATCH", self.url + "/" + identity, json=result)
+            except HTTPException as exc:
+                if exc.status_code != 404 or identity in self.orders:
+                    raise
+            del self.unsaved[identity]
+            self.execution.notify()
 
     async def reconcile(self):
         view = self.runtime.current_view()
-        for deal in reversed(view["deals"]):
-            if deal["id"] in self.seen:
+        if not view:
+            return
+        for command in self.orders.values():
+            if command["status"] == "filled":
                 continue
-            command = self.match(deal)
-            if not command:
-                continue
-            fill = dict(
-                deal_id=deal["id"],
-                order_id=deal["orderId"],
-                position_id=deal["positionId"],
-                quantity=deal["quantity"],
-                price=deal["price"],
-                time=deal["time"],
-            )
-            result = await self.directory.request(
-                "PATCH", self.url + "/" + command["command_id"], json=dict(fill=fill)
-            )
-            self.seen.add(deal["id"])
-            command.update(status=result["status"], order_id=deal["orderId"])
-            if not command["close_id"]:
-                self.owned.add(deal["positionId"])
-                self.entries[deal["positionId"]] = command
-                if "stop_distance" in command or "target_distance" in command:
-                    self.awaiting_positions[deal["positionId"]] = deal["time"]
-            self.execution.notify()
+            if "pending_deal" in command:
+                self.awaiting_fill_history.add(command["pending_deal"]["id"])
+            if await reconcile_command(
+                self.directory,
+                self.url,
+                self.instrument,
+                command,
+                view,
+                self.seen,
+                self.record_entry,
+            ):
+                if command["status"] == "rejected":
+                    self.signal = None
+                    self.execution.status("Order ended without a fill")
+                elif command["status"] == "partially filled":
+                    self.signal = None
+                self.execution.notify()
+        if self.rebuilding:
+            return
         self.check_readback()
+
+    def record_entry(self, command, deal):
+        if self.execution.stopped:
+            return
+        identity = deal["positionId"]
+        self.owned.add(identity)
+        self.entries[identity] = command
+        self.awaiting_positions[identity] = deal["time"]
 
     def check_readback(self):
         rows = self.positions()
@@ -276,12 +467,17 @@ class DemoExecution:
             ):
                 del self.awaiting_positions[identity]
         if self.awaiting_positions:
-            self.execution.status("Protection unconfirmed. Waiting for broker position")
+            protected = any(
+                "stop_distance" in self.entries[key] or "target_distance" in self.entries[key]
+                for key in self.awaiting_positions
+            )
+            prefix = "Protection unconfirmed. " if protected else ""
+            self.execution.status(prefix + "Waiting for broker position")
             return
-        for row in rows:
-            if warning := protection_warning(row, self.entries[row["id"]]):
-                self.execution.status(warning)
-                return
+        if warning := self.management_issue():
+            self.interrupt()
+            self.execution.status(warning)
+            return
         if not self.pending() and not self.signal and self.orders:
-            if list(self.orders.values())[-1]["status"] == "filled":
+            if list(self.orders.values())[-1]["status"] in ("filled", "partially filled"):
                 self.execution.status("")

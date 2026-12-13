@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 import httpx
 from bot_configuration import BotName, Draft
 from candle_feed import validate_inputs
+from demo_execution import CloseDeferred
 from executions import Confirmation, Executions
 from fastapi import APIRouter, Depends, HTTPException, Path
 from strategies.registry import StrategyVersionUnavailableError
@@ -16,7 +17,9 @@ Environment = Literal["demo", "live"]
 
 
 def demo_order_not_sent(response: httpx.Response) -> bool:
-    return response.status_code in {403, 422} or (
+    # Access and preflight checks fail before submission. Broker rejections
+    # are order outcomes in successful HTTP responses.
+    return response.status_code in {403, 409, 422} or (
         response.status_code == 503 and response.headers.get("X-Broker-Dispatch") == "not-sent"
     )
 
@@ -35,13 +38,15 @@ class BotDirectory:
                 response = await client.request(method, url, **kwargs)
                 if response.status_code == 404:
                     raise HTTPException(404, "Bot or broker instrument unavailable")
-                if response.status_code == 409:
-                    raise HTTPException(409, response.json()["detail"])
                 if url == f"{self.broker_url}/accounts/demo-orders" and demo_order_not_sent(
                     response
                 ):
                     detail = response.json()["detail"]
+                    if kwargs["json"].get("close_id") and response.status_code != 422:
+                        raise CloseDeferred(409, detail)
                     raise HTTPException(409, detail if isinstance(detail, str) else "Invalid order")
+                if response.status_code == 409:
+                    raise HTTPException(409, response.json()["detail"])
                 response.raise_for_status()
                 return response.json()
         except (httpx.HTTPError, ValueError) as exc:

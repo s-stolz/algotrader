@@ -1,5 +1,6 @@
 """Account and Bot workspace served independently of backtests and charts."""
 
+import asyncio
 import os
 from contextlib import asynccontextmanager
 from functools import partial
@@ -7,6 +8,7 @@ from typing import Literal
 
 import httpx
 from bots import BotDirectory, bot_router
+from command_recovery import recover_account
 from executions import Executions
 from fastapi import FastAPI, HTTPException, Response
 from manual_actions import ManualActions
@@ -55,14 +57,20 @@ class Snapshot(BaseModel):
     cursor: str | None = None
 
 
-class BrokerDeal(Activity):
+class BrokerOrder(Activity):
     client_order_id: str | None = None
+
+
+class BrokerDeal(BrokerOrder):
     order_id: str | None = None
     position_id: str | None = None
 
 
 class BrokerSnapshot(Snapshot):
+    orders: list[BrokerOrder]
     deals: list[BrokerDeal]
+    order_history: list[dict] = []
+    protections: dict[str, dict] = {}
     valuation: dict | None = None
     history_from: int
     session: str
@@ -149,6 +157,51 @@ async def workspace_snapshot(
     return Snapshot.model_validate(joined)
 
 
+async def recovery_snapshot(directory, supervisor, environment, account_id, boundary):
+    assert supervisor
+    data = await directory.request(
+        "GET",
+        directory.broker_url + snapshot_path(environment, account_id),
+        params={"history_from": boundary},
+    )
+    snapshot = BrokerSnapshot.model_validate(data)
+    if (
+        (snapshot.environment, snapshot.account_id) != (environment, account_id)
+        or not snapshot.cursor
+        or snapshot.history_from > boundary
+    ):
+        raise ContinuityError
+    return await supervisor.join(snapshot.model_dump(by_alias=True), refresh=True)
+
+
+@asynccontextmanager
+async def lifespan(directory, supervisor, executions, app):
+    recovery = []
+    if supervisor:
+        accounts = await directory.request("POST", directory.database_url + "/bot-recovery")
+        recovery = [
+            asyncio.create_task(
+                recover_account(
+                    directory,
+                    supervisor,
+                    partial(recovery_snapshot, directory, supervisor),
+                    local_runs=executions.local_runs,
+                    **account,
+                )
+            )
+            for account in accounts
+        ]
+    try:
+        yield
+    finally:
+        for task in recovery:
+            task.cancel()
+        await asyncio.gather(*recovery, return_exceptions=True)
+        await executions.close(directory)
+        if supervisor:
+            await supervisor.close()
+
+
 def create_app(
     broker_url: str,
     transport: httpx.AsyncBaseTransport | None = None,
@@ -156,15 +209,11 @@ def create_app(
     database_url: str | None = None,
 ) -> FastAPI:
     @asynccontextmanager
-    async def lifespan(app):
-        try:
+    async def lifecycle(app):
+        async with lifespan(directory, supervisor, executions, app):
             yield
-        finally:
-            await executions.close(directory)
-            if supervisor:
-                await supervisor.close()
 
-    app = FastAPI(title="Live Trading Service", lifespan=lifespan)
+    app = FastAPI(title="Live Trading Service", lifespan=lifecycle)
 
     configure_baseline(broker_url, transport, supervisor)
 
@@ -205,8 +254,10 @@ def create_app(
         except (httpx.HTTPError, ValidationError, ContinuityError, TimeoutError) as exc:
             raise HTTPException(503, "Broker disconnected") from exc
 
-    async def trading_account(environment, account_id):
-        snapshot = await account(Response(), environment=environment, account_id=account_id)
+    async def trading_account(environment, account_id, refresh=False):
+        snapshot = await account(
+            Response(), refresh=refresh, environment=environment, account_id=account_id
+        )
         return snapshot.model_dump(by_alias=True)
 
     executions = Executions(supervisor, trading_account)

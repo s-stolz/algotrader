@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import cast
 
+from command_recovery import StoppedCommands
 from redis.asyncio import Redis
 from valuation import Valuation
 
@@ -24,6 +25,8 @@ class ContinuityError(RuntimeError):
 
 @dataclass
 class Evidence:
+    disputed_deals: dict[str, set[tuple[str | None, str | None]]] = field(default_factory=dict)
+    streamed_deals: set[str] = field(default_factory=set)
     terminal: set[tuple[str, str]] = field(default_factory=set)
     observed: dict[tuple[str, str], dict] = field(default_factory=dict)
     updated: dict[tuple[str, str], int] = field(default_factory=dict)
@@ -47,6 +50,15 @@ class Book:
             "orders": self.view.pop("orderUpdates", {}),
             "positions": self.view.pop("positionUpdates", {}),
         }
+        # A later full position event replaces the snapshot protections with the row.
+        protections = self.view.pop("protections", {})
+        for row in self.view["positions"]:
+            for price_key in ("stopLoss", "takeProfit"):
+                value = protections.get(row["id"], {}).get(price_key)
+                if value is not None:
+                    if row.get(price_key) not in (None, value):
+                        raise ContinuityError("Conflicting broker protection in snapshot")
+                    row[price_key] = value
         self.snapshot_rows = {
             (collection, row["id"]): row
             for collection in self.versions
@@ -55,7 +67,18 @@ class Book:
         # Broker history can lag execution events. Keep confirmed fills within the drawer window.
         cutoff = self.view["time"] - 7 * 86400000
         self.deals = {key: row for key, row in confirmed.items() if (row["time"] or 0) >= cutoff}
-        self.deals.update({d["id"]: d for d in self.view["deals"]})
+        self.disputes = deepcopy(evidence.disputed_deals)
+        self.view["disputedDeals"] = self.disputes
+        self.streamed = evidence.streamed_deals.intersection(self.deals)
+        # Only an explicit history row can settle an earlier dispute. Compare
+        # any overlapping stream evidence before accepting that history.
+        for identity in {deal["id"] for deal in self.view["deals"]}:
+            self.disputes.pop(identity, None)
+            if identity not in self.streamed:
+                self.deals.pop(identity, None)
+            self.streamed.discard(identity)
+        for deal in self.view["deals"]:
+            self.merge_deal(deal)
         self.view["deals"] = sorted(
             self.deals.values(), key=lambda row: row["time"] or 0, reverse=True
         )
@@ -129,18 +152,57 @@ class Book:
             raise ContinuityError
         return self.change(fact)
 
+    @staticmethod
+    def same_deal(previous: dict, row: dict) -> bool:
+        for key in ("orderId", "positionId", "instrumentId", "side", "time"):
+            if previous.get(key) != row.get(key):
+                return False
+        for key in ("quantity", "price"):
+            if previous.get(key) != row.get(key) and (
+                not previous.get(key)
+                or not row.get(key)
+                or Decimal(previous[key]) != Decimal(row[key])
+            ):
+                return False
+        return not (
+            previous.get("clientOrderId")
+            and row.get("clientOrderId")
+            and previous["clientOrderId"] != row["clientOrderId"]
+        )
+
+    def merge_deal(self, row: dict) -> bool:
+        identity = row["id"]
+        prior = self.deals.get(identity)
+        if identity in self.disputes or (prior and not self.same_deal(prior, row)):
+            disputed = self.disputes.setdefault(identity, set())
+            for version in (prior, row):
+                if version:
+                    disputed.add((version.get("orderId"), version.get("clientOrderId")))
+            self.deals.pop(identity, None)
+            return False
+        if prior:
+            if row.get("clientOrderId") and not prior.get("clientOrderId"):
+                prior["clientOrderId"] = row["clientOrderId"]
+            return False
+        self.deals[identity] = row
+        return True
+
     def fill(self, fact: dict[str, str]) -> dict | None:
-        if fact["id"] in self.deals:
+        row = self.activity(fact)
+        change = {"kind": "deal", **row}
+        row.update({k: fact[k] for k in ("orderId", "positionId", "clientOrderId") if k in fact})
+        identity = row["id"]
+        self.streamed.add(identity)
+        if not self.merge_deal(row):
+            if identity in self.disputes:
+                self.view["deals"] = [d for d in self.view["deals"] if d["id"] != identity]
+                return {"kind": "reset"}
             return None
         for collection, identity in (("orders", "orderId"), ("positions", "positionId")):
             key = collection, fact[identity]
             if int(fact["time"]) >= self.updated.get(key, 0):
                 self.observed.pop(key, None)
                 self.updated[key] = int(fact["time"])
-        row = self.activity(fact)
-        change = {"kind": "deal", **row}
-        row.update({k: fact[k] for k in ("orderId", "positionId", "clientOrderId") if k in fact})
-        self.deals[row["id"]] = row
         self.view["deals"].insert(0, row)
         return change
 
@@ -164,6 +226,9 @@ class Book:
         if kind.startswith("remove"):
             self.updated.pop(key, None)
             self.observed.pop(key, None)
+            if kind == "removeOrder" and len(rows) < len(self.view[collection]):
+                # Removal cannot confirm the outcome in history read before the active book.
+                self.view.setdefault("removedActiveOrders", set()).add(fact["id"])
             self.view[collection] = rows
             return {"kind": kind, "id": fact["id"]}
         row = self.activity(fact)
@@ -179,7 +244,9 @@ class Book:
         self.observed[key] = row
         rows.insert(0, row)
         self.view[collection] = rows
-        return {"kind": kind, **row}
+        change = {"kind": kind, **row}
+        row.update({k: fact[k] for k in ("clientOrderId",) if k in fact})
+        return change
 
     def activity(self, fact: dict[str, str]) -> dict:
         return dict(
@@ -261,6 +328,9 @@ class Runtime:
         self.confirmed: dict[str, dict] = {}
         self.evidence = Evidence()
         self.listeners: set[Callable[[], None]] = set()
+        self.stopped_commands = StoppedCommands(self)
+        self.demo_tasks: dict[asyncio.Task, asyncio.Event] = {}
+        self.closing = False
         self.manual_closes: dict[str, tuple[str, Decimal]] = {}
 
     def current_view(self):
@@ -438,13 +508,13 @@ class Runtime:
         self.enqueue(Publication(self.generation, [{"kind": "reset"}], invalidate=True))
         self.reject_waiters()
 
-    def recover(self):
+    def recover(self, refresh=False):
         if self.baseline and (not self.recovery or self.recovery.done()):
-            self.recovery = asyncio.create_task(self.reconcile(self.baseline))
+            self.recovery = asyncio.create_task(self.reconcile(self.baseline, refresh))
 
-    async def reconcile(self, baseline: Baseline):
+    async def reconcile(self, baseline: Baseline, refresh=False):
         delay = 1
-        while not self.book or (self.book.estimate and self.book.estimate.dirty):
+        while refresh or not self.book or (self.book.estimate and self.book.estimate.dirty):
             generation = self.generation
             try:
                 snapshot = await baseline(self.route)
@@ -453,6 +523,7 @@ class Runtime:
                 reply = asyncio.get_running_loop().create_future()
                 await self.inbox.put(Join(snapshot, reply, True))
                 await reply
+                refresh = False
             except Exception:
                 logger.warning("Account valuation recovery failed for %s", self.route)
                 await asyncio.sleep(delay)
@@ -487,6 +558,8 @@ class Runtime:
         if isinstance(batch, Exception):
             raise batch
         # A disputed row invalidates readiness, but cannot invalidate confirmed deals.
+        self.evidence.disputed_deals = book.disputes
+        self.evidence.streamed_deals = book.streamed
         self.confirmed = book.deals
         changes = self.apply_batch(book, batch)
         if self.loading:
@@ -523,6 +596,10 @@ class Runtime:
                 continue
             change = book.apply(fact)
             if change:
+                if change["kind"] == "reset":
+                    changes = [
+                        c for c in changes if c.get("id") != fact["id"] or c["kind"] != "deal"
+                    ]
                 changes.append(change)
                 financial |= change["kind"] == "balance"
             exposure_changed = change and change["kind"] in {"deal", "position", "removePosition"}
@@ -579,12 +656,23 @@ class Runtime:
             self.publisher = asyncio.create_task(self.publish(self.pending[0]))
 
     async def close(self):
+        self.closing = True
+        if self.demo_tasks:
+            for wake in self.demo_tasks.values():
+                wake.set()
+            # Bound in-flight requests. Restart reconciles ambiguous broker outcomes.
+            _, unfinished = await asyncio.wait(list(self.demo_tasks), timeout=10)
+            if unfinished:
+                logger.warning("Timed out saving Bot commands during shutdown")
         self.stop_reader()
         tasks = [
             task
             for task in (self.writer, self.reader, self.publisher, self.quotes, self.recovery)
             if task
         ]
+        tasks.extend(self.demo_tasks)
+        if self.stopped_commands.task:
+            tasks.append(self.stopped_commands.task)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

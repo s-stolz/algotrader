@@ -19,11 +19,13 @@ from sqlalchemy import (
     Table,
     insert,
     select,
+    text,
     update,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+recovery_router = APIRouter()
 router = APIRouter(prefix="/bots/{environment}/{account_id}")
 bots = Table(
     "bots",
@@ -160,6 +162,61 @@ async def read_execution(db: Database, scope: dict):
     return result.mappings().one_or_none()
 
 
+def command_accounts(*, include_corrections=False):
+    commands = bot_trades.commands
+    status = commands.c.status
+    eligible = status.not_in(("filled", "partially filled", "rejected"))
+    if include_corrections:
+        eligible |= status.in_(("partially filled", "rejected")) & commands.c.order_id.is_not(None)
+    return (
+        select(executions.c.environment, executions.c.account_id)
+        .join(commands, executions.c.execution_id == commands.c.execution_id)
+        .where(eligible)
+        .distinct()
+    )
+
+
+async def hold_position(db: AsyncSession, environment, account_id, position_id, command_id=None):
+    # Both admission paths must see the previous writer's commit, even for the first
+    # close of an external position where there is no existing row to lock.
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:position, 0))"),
+        dict(position=f"close:{environment}:{account_id}:{position_id}"),
+    )
+    pending = command_accounts().where(
+        executions.c.environment == environment,
+        executions.c.account_id == account_id,
+        bot_trades.commands.c.close_id == position_id,
+    )
+    if command_id is not None:
+        pending = pending.where(bot_trades.commands.c.command_id != command_id)
+        manual = await db.execute(
+            text("""
+            SELECT 1 FROM manual_actions WHERE environment = :environment
+            AND account_id = :account AND action = 'close' AND target_id = :position
+            AND status IN ('pending', 'unknown')
+            """),
+            dict(environment=environment, account=account_id, position=position_id),
+        )
+        if manual.first():
+            raise HTTPException(409, "Waiting for a manual close on this position.")
+    if (await db.execute(pending)).first():
+        raise HTTPException(409, "Waiting for a Bot close on this position.")
+
+
+@recovery_router.post("/bot-recovery")
+async def recover_executions(db: Database):
+    # The single live trading process calls this before accepting Starts.
+    await db.execute(
+        update(executions)
+        .where(running)
+        .values(ended_ms=time_ns() // 1_000_000, end_reason="Service restart")
+    )
+    accounts = await db.execute(command_accounts(include_corrections=True))
+    await db.commit()
+    return [dict(environment=env, account_id=str(identity)) for env, identity in accounts]
+
+
 @router.post("/{bot_id}/start")
 async def start_bot(
     environment: Environment,
@@ -186,6 +243,16 @@ async def start_bot(
             .returning(*history_columns)
         )
         saved = result.mappings().one()
+        pending = await db.execute(
+            command_accounts().where(
+                executions.c.environment == environment,
+                executions.c.account_id == account_id,
+                executions.c.instrument_id == instrument_id,
+            )
+        )
+        if pending.first():
+            await db.rollback()
+            raise HTTPException(409, "Waiting for broker confirmation on this instrument.")
         await db.commit()
         return saved
     except IntegrityError as exc:
@@ -240,6 +307,8 @@ async def reserve_command(
     )
     if not run.first():
         raise HTTPException(409, "Execution no longer eligible")
+    if command.close_id:
+        await hold_position(db, environment, account_id, int(command.close_id), command.command_id)
     await bot_trades.reserve(db, command)
     return {"status": "pending"}
 

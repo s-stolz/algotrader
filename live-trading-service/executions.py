@@ -97,16 +97,26 @@ class Execution:
             self.notify()
 
     def dispatch(self, boundary, target, view, *, decision=None):
-        if not self.stopped and not restriction(view, self.feed.instrument):
+        if self.stopped:
+            return
+        if restriction(view, self.feed.instrument):
+            if self.demo and not isinstance(target, OrderDecision):
+                self.demo.recover_targets(boundary, [decision])
+        else:
             self.adapter.dispatch(boundary, target)
             if self.demo:
-                self.demo.decide(boundary, target, decision)
+                self.demo.decide(decision)
             self.notify()
 
     async def follow(self):
         consumed = self.run["started_ms"]
         while not self.stopped:
             try:
+                if self.demo and self.demo.rebuilding:
+                    consumed, decisions = await self.feed.rebuild_target(consumed)
+                    self.demo.rebuilding = False
+                    self.demo.recover_targets(consumed, decisions)
+                    self.status("Checking broker outcome" if self.demo.pending() else "")
                 async for decision in self.feed.follow():
                     boundary = decision.boundary_ms
                     target = (
@@ -132,8 +142,11 @@ class Execution:
                     )
             except Exception:
                 logger.warning("Missing candle continuity for Bot %s", self.bot_id, exc_info=True)
+                if self.demo:
+                    self.demo.rebuilding = True
+                    self.demo.interrupt()
                 self.status("Waiting for candle history and a continuous feed")
-                await asyncio.sleep(3)
+                await asyncio.sleep(1 if self.demo else 3)
 
 
 class Executions:
@@ -141,6 +154,7 @@ class Executions:
         self.supervisor = supervisor
         self.account = account
         self.active: dict[str, Execution] = {}
+        self.local_runs: set[str] = set()
         self.stopped: set[tuple[str, str]] = set()
 
     def describe(self, rows):
@@ -206,6 +220,7 @@ class Executions:
             and (path, identity) not in self.stopped
         ):
             execution = Execution(path, bot_id, run, runtime, feed)
+            self.local_runs.add(identity)
             execution.begin(demo)
             self.active[identity] = execution
             execution.task = asyncio.create_task(execution.follow())

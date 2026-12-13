@@ -12,6 +12,7 @@ from app import (
     recovery,
 )
 from app.backtest_execution_log import get_execution_log
+from app.bots import recovery_router
 from app.bots import router as bots_router
 from app.candle_pages import forward_candles
 from app.database import get_db
@@ -80,6 +81,7 @@ app.add_middleware(RequestLoggingMiddleware)
 app.include_router(history_download_router)
 app.include_router(manual_actions_router)
 app.include_router(bots_router)
+app.include_router(recovery_router)
 
 
 @app.get("/")

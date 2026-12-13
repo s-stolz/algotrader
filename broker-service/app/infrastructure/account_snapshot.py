@@ -66,9 +66,21 @@ def activity(symbols: SymbolCache, identity: int, trade, volume: int, price, tim
     }
 
 
+def deal_evidence(deal):
+    return (
+        deal.orderId,
+        deal.positionId,
+        deal.symbolId,
+        deal.tradeSide,
+        deal.filledVolume,
+        deal.executionPrice,
+        deal.executionTimestamp,
+    )
+
+
 async def read_history(
     account: int, now: int, history_from: int | None, read, *, demo: bool
-) -> tuple[int, dict, dict[int, str]]:
+) -> tuple[int, dict, dict[int, Any]]:
     week = 7 * 86400000
     start = now - week
     if history_from is not None:
@@ -76,20 +88,47 @@ async def read_history(
             raise RuntimeError("Invalid history boundary")
         start = min(start, history_from)
     deals = {}
-    clients = {}
+    orders = {}
     async for page in history_pages(
         account, start, now, read, api.ProtoOADealListReq, api.ProtoOADealListRes
     ):
         for deal in page.deal:
-            if deal.filledVolume > 0:
-                deals[deal.dealId] = deal
+            prior = deals.get(deal.dealId)
+            if prior and deal_evidence(prior) != deal_evidence(deal):
+                raise RuntimeError("Conflicting broker deal history")
+            deals[deal.dealId] = deal
     # An order and its fills may fall on opposite sides of a page boundary.
-    if demo and any(d.orderId for d in deals.values()):
+    if demo:
         async for page in history_pages(
             account, start, now, read, api.ProtoOAOrderListReq, api.ProtoOAOrderListRes
         ):
-            clients.update({o.orderId: o.clientOrderId for o in page.order if o.clientOrderId})
-    return start, deals, clients
+            for order in page.order:
+                remember_order(orders, order)
+    return start, {key: deal for key, deal in deals.items() if deal.filledVolume > 0}, orders
+
+
+def remember_order(orders, order):
+    prior = orders.get(order.orderId)
+    if prior is None or order.utcLastUpdateTimestamp > prior.utcLastUpdateTimestamp:
+        orders[order.orderId] = order
+    elif order.utcLastUpdateTimestamp == prior.utcLastUpdateTimestamp and order_evidence(
+        order
+    ) != order_evidence(prior):
+        raise RuntimeError("Conflicting broker order history")
+
+
+def order_evidence(order):
+    return dict(
+        id=str(order.orderId),
+        clientOrderId=order.clientOrderId or None,
+        status=model.ProtoOAOrderStatus.Name(order.orderStatus),
+        instrumentId=str(order.tradeData.symbolId),
+        side=model.ProtoOATradeSide.Name(order.tradeData.tradeSide),
+        positionId=str(order.positionId) if order.positionId else None,
+        quantity=str(amount(order.tradeData.volume - order.executedVolume, 2)),
+        executedQuantity=str(amount(order.executedVolume, 2)),
+        time=order.utcLastUpdateTimestamp,
+    )
 
 
 async def history_pages(account, start, now, read, request, response):
@@ -150,9 +189,10 @@ async def read_snapshot(
         api.ProtoOAAssetListReq(ctidTraderAccountId=account), api.ProtoOAAssetListRes
     )
     now = time.time_ns() // 1_000_000
-    start, deals, clients = await read_history(
+    start, deals, history = await read_history(
         account, now, history_from, read, demo=environment == "demo"
     )
+    clients = {key: order.clientOrderId for key, order in history.items() if order.clientOrderId}
     trader = (
         await read(api.ProtoOATraderReq(ctidTraderAccountId=account), api.ProtoOATraderRes)
     ).trader
@@ -211,6 +251,14 @@ async def read_snapshot(
         "time": now,
         "positionUpdates": {str(p.positionId): p.utcLastUpdateTimestamp for p in book.position},
         "orderUpdates": {str(o.orderId): o.utcLastUpdateTimestamp for o in book.order},
+        "orderHistory": [order_evidence(order) for order in history.values()],
+        "protections": {
+            str(p.positionId): {
+                key: format(Decimal(str(getattr(p, key))), "f") if p.HasField(key) else None
+                for key in ("stopLoss", "takeProfit")
+            }
+            for p in book.position
+        },
         "positions": [
             activity(
                 symbols,
@@ -232,6 +280,7 @@ async def read_snapshot(
                 o.limitPrice or o.stopPrice,
                 o.tradeData.openTimestamp,
             )
+            | {"clientOrderId": o.clientOrderId or None}
             for o in book.order
         ],
         "deals": [

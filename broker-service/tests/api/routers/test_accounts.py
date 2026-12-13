@@ -121,7 +121,9 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
         position.tradeData.symbolId = 2
         position.tradeData.volume = 1234
         position.tradeData.tradeSide = 1
-        order = book.order.add(orderId=7, limitPrice=100, executedVolume=123)
+        order = book.order.add(
+            orderId=7, limitPrice=100, executedVolume=123, clientOrderId="active"
+        )
         position.utcLastUpdateTimestamp = 125
         order.utcLastUpdateTimestamp = 126
         order.tradeData.CopyFrom(position.tradeData)
@@ -245,6 +247,38 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(data["historyFrom"], start)
                 self.assertEqual(min(low for low, _ in windows), start)
                 self.assertTrue(all(high - low <= 7 * 86400000 for low, high in windows))
+                self.assertEqual(data["orders"][0]["clientOrderId"], "active")
+                duplicate = deals.deal.add()
+                duplicate.CopyFrom(deals.deal[0])
+                duplicate.commission = -15
+                repeated = (await client.get("/accounts/configured")).raise_for_status().json()
+                self.assertEqual(len(repeated["deals"]), 1)
+                duplicate.filledVolume = 0
+                self.assertEqual((await client.get("/accounts/configured")).status_code, 503)
+                duplicate.filledVolume = 123
+                duplicate.orderId = 102
+                self.assertEqual((await client.get("/accounts/configured")).status_code, 503)
+                deals.ClearField("deal")
+                position.stopLoss = 98.25
+                rejected = orders.order.add(
+                    orderId=102,
+                    clientOrderId="lost",
+                    orderStatus="ORDER_STATUS_REJECTED",
+                    utcLastUpdateTimestamp=1750000000200,
+                )
+                rejected.tradeData.CopyFrom(position.tradeData)
+                snapshot = (await client.get("/accounts/configured")).raise_for_status().json()
+                self.assertEqual(snapshot["deals"], [])
+                self.assertEqual(snapshot["protections"][str(account + 2)]["stopLoss"], "98.25")
+                last = snapshot["orderHistory"][-1]
+                self.assertEqual(last["status"], "ORDER_STATUS_REJECTED")
+                self.assertEqual(last["quantity"], "12.34")
+                self.assertEqual(last["clientOrderId"], "lost")
+                conflict = orders.order.add()
+                conflict.CopyFrom(rejected)
+                conflict.executedVolume = 123
+                self.assertEqual((await client.get("/accounts/configured")).status_code, 503)
+                del orders.order[-1]
                 truncated = True
                 self.assertEqual((await client.get("/accounts/configured")).status_code, 503)
                 token.ClearField("ctidTraderAccount")
@@ -460,8 +494,17 @@ class DemoOrderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_delayed_close_acknowledgement_links_the_deal_and_allows_a_fresh_signal(self):
         live = Path(__file__).resolve().parents[4] / "live-trading-service"
-        with patch.object(sys, "path", [str(live), *sys.path]):
+        strategy = live.parent / "libs/strategy_engine/src"
+        with patch.object(sys, "path", [str(live), str(strategy), *sys.path]):
             demo = import_module("demo_execution")
+            signals = import_module("domain.enums").StrategySignal
+
+        def decide(signal, target):
+            execution.decide(
+                SimpleNamespace(
+                    boundary_ms=self.now, signal=signal, target_quantity=target, protection=None
+                )
+            )
 
         fills = []
 
@@ -485,7 +528,9 @@ class DemoOrderTests(unittest.IsolatedAsyncioTestCase):
             await execution.verify()
         positions, deals = [], []
         view = dict(mode="HEDGED", permission="Trading", positions=positions, deals=deals)
-        runtime = Mock(listeners=set(), manual_closes=set(), generation=1)
+        runtime = Mock(
+            listeners=set(), manual_closes=set(), demo_tasks={}, generation=1, closing=False
+        )
         runtime.current_view.return_value = view
         execution.start(Mock(runtime=runtime, run={"execution_id": "1"}, url="/run", stopped=False))
         self.addCleanup(execution.task.cancel)
@@ -495,9 +540,9 @@ class DemoOrderTests(unittest.IsolatedAsyncioTestCase):
                 while len(items) < count:
                     await asyncio.sleep(0.001)
 
-        execution.decide(self.now, 1)
+        decide(signals.LONG, 1)
         await wait_for_count(self.sent, 1)
-        positions.append(dict(id="6", side="BUY", quantity="0.05"))
+        positions.append(dict(id="6", instrumentId="7", side="BUY", quantity="0.05"))
         deal = dict(
             id="12",
             instrumentId="7",
@@ -515,7 +560,7 @@ class DemoOrderTests(unittest.IsolatedAsyncioTestCase):
         self.now += 300000
         self.quote(9900)
         self.response_delay = 200
-        execution.decide(self.now, 0)
+        decide(signals.FLAT, 0)
         await wait_for_count(self.sent, 2)
         self.assertIsInstance(self.sent[1], api.ProtoOAClosePositionReq)
         positions.clear()
@@ -526,7 +571,7 @@ class DemoOrderTests(unittest.IsolatedAsyncioTestCase):
 
         self.now += 299800
         self.quote()
-        execution.decide(self.now, -1)
+        decide(signals.SHORT, -1)
         await wait_for_count(self.sent, 3)
         self.assertIsInstance(self.sent[2], api.ProtoOANewOrderReq)
         self.assertEqual(self.sent[2].tradeSide, 2)

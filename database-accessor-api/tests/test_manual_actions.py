@@ -15,7 +15,7 @@ PORT = os.getenv("MANUAL_ACTIONS_TEST_PORT")
 
 @unittest.skipUnless(PORT, "Set MANUAL_ACTIONS_TEST_PORT for disposable localhost PostgreSQL")
 class ManualActionsTests(unittest.IsolatedAsyncioTestCase):
-    async def test_only_one_caller_can_dispatch_until_broker_resolution(self):
+    async def asyncSetUp(self):
         os.environ.setdefault("TIMESCALEDB_PORT", "5432")
         from main import app, get_db
 
@@ -38,12 +38,13 @@ class ManualActionsTests(unittest.IsolatedAsyncioTestCase):
 
         app.dependency_overrides[get_db] = session
         self.addCleanup(app.dependency_overrides.pop, get_db)
+        self.app = app
+        migrations = Path(__file__).resolve().parents[2] / "timescaledb-init/migrations"
+        for version in (25, 26, 27, 29, 30):
+            await db.execute(next(migrations.glob(f"V{version:03}__*.sql")).read_text())
+
+    async def test_only_one_caller_can_dispatch_until_broker_resolution(self):
         path = "/manual-actions"
-        migration = (
-            Path(__file__).resolve().parents[2]
-            / "timescaledb-init/migrations/V027__manual_actions.sql"
-        )
-        await db.execute(migration.read_text())
         data = dict(
             environment="demo",
             accountId="42",
@@ -56,7 +57,7 @@ class ManualActionsTests(unittest.IsolatedAsyncioTestCase):
             commandId=str(uuid4()),
         )
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://db"
+            transport=httpx.ASGITransport(app=self.app), base_url="http://db"
         ) as client:
             results = await asyncio.gather(*(client.post(path, json=data) for _ in range(2)))
             self.assertEqual(sorted(r.status_code for r in results), [200, 201])
@@ -74,3 +75,59 @@ class ManualActionsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await client.post(path, json=other)).status_code, 201)
             rows = await client.get(path, params={"environment": "demo", "accountId": "42"})
             self.assertEqual(rows.json(), [dict(other, status="pending")])
+
+    async def test_bot_and_manual_close_share_one_position_until_settlement(self):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="http://db"
+        ) as client:
+            path = "/bots/demo/42"
+            draft = dict(name="BTC", instrument_id="7", configuration={})
+            (await client.post(path, json=draft)).raise_for_status()
+            start = dict(execution_id=str(uuid4()))
+            run = (await client.post(path + "/1/start", json=start)).raise_for_status().json()
+            url = path + "/1/commands"
+            command = dict(
+                **start,
+                command_id=str(uuid4()),
+                boundary_ms=run["started_ms"] + 1,
+                close_id="35",
+                side="SELL",
+                quantity="0.05",
+            )
+            manual = dict(
+                environment="demo",
+                accountId="42",
+                instrumentId="7",
+                targetId="35",
+                action="close",
+                side="BUY",
+                remaining="0.05",
+                quantity="0.03",
+            )
+
+            async def close(**changes):
+                return await client.post(
+                    "/manual-actions", json=dict(manual, commandId=str(uuid4()), **changes)
+                )
+
+            (await client.post(url, json=command)).raise_for_status()
+            self.assertEqual((await close()).status_code, 409)
+            result = url + "/" + command["command_id"]
+            (await client.patch(result, json=dict(status="unknown"))).raise_for_status()
+            self.assertEqual((await close()).status_code, 409)
+            self.assertEqual((await close(accountId="43")).status_code, 201)
+            self.assertEqual((await close(environment="live")).status_code, 201)
+            self.assertEqual((await close(targetId="36")).status_code, 201)
+            self.assertEqual((await close(action="cancel", quantity=None)).status_code, 201)
+            other = dict(command, command_id=str(uuid4()), close_id="36")
+            self.assertEqual((await client.post(url, json=other)).status_code, 409)
+            race = dict(command, command_id=str(uuid4()), close_id="37")
+            responses = await asyncio.gather(client.post(url, json=race), close(targetId="37"))
+            self.assertEqual(sum(r.is_success for r in responses), 1)
+            self.assertIn(409, [r.status_code for r in responses])
+            (await client.post(path + "/1/stop", json=start)).raise_for_status()
+            self.assertEqual((await close()).status_code, 409)
+            (await client.post("/bot-recovery")).raise_for_status()
+            self.assertEqual((await close()).status_code, 409)
+            (await client.patch(result, json=dict(status="rejected"))).raise_for_status()
+            self.assertEqual((await close()).status_code, 201)

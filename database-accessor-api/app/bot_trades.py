@@ -35,7 +35,7 @@ class ExactNumber(TypeDecorator):
         return String() if dialect.name == "sqlite" else Numeric()
 
     def process_bind_param(self, value, dialect):
-        return str(value) if dialect.name == "sqlite" else value
+        return str(value) if dialect.name == "sqlite" and value is not None else value
 
 
 number = ExactNumber()
@@ -85,6 +85,7 @@ class Command(BaseModel):
     side: Literal["BUY", "SELL"]
     quantity: Units
     close_id: Identity | None = None
+    reserved_quantity: Units | None = None
     stop_distance: Decimal | None = Field(default=None, gt=0)
     target_distance: Decimal | None = Field(default=None, gt=0)
 
@@ -103,29 +104,77 @@ class Outcome(BaseModel):
     order_id: Identity | None = None
     reason: str | None = None
     fill: Fill | None = None
+    executed_quantity: Units | None = None
+
+
+async def resize_close(db, command: Command, reserved: Decimal):
+    quantity = Decimal(command.quantity)
+    if not command.close_id or quantity >= reserved:
+        raise HTTPException(409, "Expected a smaller close")
+    # Retrying after a lost storage acknowledgement must keep the original signal slot.
+    resized = await db.execute(
+        update(commands)
+        .filter_by(
+            command_id=command.command_id,
+            execution_id=str(command.execution_id),
+            boundary_ms=command.boundary_ms,
+            side=command.side,
+            close_id=int(command.close_id),
+            status="pending",
+            order_id=None,
+        )
+        .where(commands.c.quantity.in_((reserved, quantity)))
+        .values(quantity=quantity)
+        .returning(commands.c.command_id)
+    )
+    if resized.scalar_one_or_none() is None:
+        raise HTTPException(409, "Close reservation changed")
+    await db.commit()
 
 
 async def reserve(db, command: Command):
     if not 0 < Decimal(command.quantity) * 100 < 2**63:
         raise HTTPException(422, "Invalid command volume")
-    try:
-        await db.execute(
-            insert(commands).values(
-                command_id=command.command_id,
-                execution_id=str(command.execution_id),
-                boundary_ms=command.boundary_ms,
-                side=command.side,
-                quantity=Decimal(command.quantity),
-                stop_distance=command.stop_distance,
-                target_distance=command.target_distance,
-                status="pending",
-                close_id=int(command.close_id) if command.close_id else None,
-            )
+    if command.reserved_quantity is not None:
+        return await resize_close(db, command, Decimal(command.reserved_quantity))
+    intent = dict(
+        command_id=command.command_id,
+        execution_id=str(command.execution_id),
+        boundary_ms=command.boundary_ms,
+        side=command.side,
+        quantity=Decimal(command.quantity),
+        stop_distance=command.stop_distance,
+        target_distance=command.target_distance,
+        status="pending",
+        close_id=int(command.close_id) if command.close_id else None,
+    )
+    if command.close_id:
+        # The running execution is locked. Only its original writer can know
+        # that dispatch has never started, even when this reservation exists.
+        previous = await db.execute(
+            select(commands).filter_by(**intent, order_id=None).with_for_update()
         )
+        if previous.first():
+            await db.commit()
+            return
+    try:
+        await db.execute(insert(commands).values(**intent))
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
         raise HTTPException(409, "Signal already consumed") from exc
+
+
+def matches_saved_fill(existing, fill: Fill):
+    instant = existing["executed_at"]
+    if instant.tzinfo is None:
+        instant = instant.replace(tzinfo=timezone.utc)
+    return (
+        existing["position_id"] == int(fill.position_id)
+        and Decimal(existing["quantity"]) == Decimal(fill.quantity)
+        and Decimal(existing["price"]) == Decimal(fill.price)
+        and round(instant.timestamp() * 1000) == fill.time
+    )
 
 
 async def save_fill(db, account, command, fill: Fill):
@@ -134,11 +183,19 @@ async def save_fill(db, account, command, fill: Fill):
     if existing is not None:
         if existing["command_id"] != command["command_id"]:
             raise HTTPException(409, "Deal already attributed")
+        if not matches_saved_fill(existing, fill):
+            raise HTTPException(409, "Disputed deal")
         return command["status"]
     if command["close_id"] and command["close_id"] != int(fill.position_id):
         raise HTTPException(409, "Position mismatch")
-    prior = await db.execute(select(fills.c.quantity).filter_by(command_id=command["command_id"]))
-    total = sum((Decimal(v) for v in prior.scalars()), Decimal(fill.quantity))
+    prior = await db.execute(
+        select(fills.c.position_id, fills.c.quantity).filter_by(command_id=command["command_id"])
+    )
+    total = Decimal(fill.quantity)
+    for position, quantity in prior:
+        if position != int(fill.position_id):
+            raise HTTPException(409, "Position mismatch")
+        total += Decimal(quantity)
     if (
         total > Decimal(command["quantity"])
         or min(Decimal(fill.price), Decimal(fill.quantity)) <= 0
@@ -170,9 +227,21 @@ async def record(db, account, eligible, command_id, outcome: Outcome):
     order = outcome.fill.order_id if outcome.fill else outcome.order_id
     if order and command["order_id"] not in (None, int(order)):
         raise HTTPException(409, "Order mismatch")
-    if outcome.fill:
+    if outcome.executed_quantity is not None:
+        executed = Decimal(outcome.executed_quantity)
+        saved = await db.execute(select(fills.c.quantity).filter_by(command_id=command_id))
+        if (
+            outcome.fill
+            or not order
+            or command["status"] not in ("partial", "partially filled")
+            or not 0 < executed < Decimal(command["quantity"])
+            or executed != sum(Decimal(value) for value in saved.scalars())
+        ):
+            raise HTTPException(409, "Disputed terminal volume")
+        status = "partially filled"
+    elif outcome.fill:
         status = await save_fill(db, account, command, outcome.fill)
-    elif command["status"] in ("partial", "filled", "rejected"):
+    elif command["status"] in ("partial", "partially filled", "filled", "rejected"):
         return {"status": command["status"]}
     else:
         status = outcome.status
