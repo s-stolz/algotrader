@@ -32,6 +32,7 @@ it.each(routes)(
     });
     const other = routes.find((row) => row !== route)!;
     const delayed = deferred<Response>();
+    let stale = false;
     let pending = false;
     let available = false;
     let trading = false;
@@ -59,9 +60,10 @@ it.each(routes)(
         currency: 'USD',
         equity: '120',
         cursor: '1-0',
-        time: Date.now(),
+        stale,
+        time: Date.now() - (stale ? 61000 : 0),
         positions: [{ id: '7', symbol: 'BTCUSD', quantity: '1' }],
-        orders: [],
+        orders: [{ id: '5', symbol: 'BTCUSD', quantity: '1' }],
         deals: [],
       });
     });
@@ -86,6 +88,24 @@ it.each(routes)(
       await wrapper.get('[aria-label="Refresh account"]').trigger('click');
       await flushPromises();
     }
+    stale = true;
+    await refresh();
+    expect(status()).toBe('Stale');
+    expect(close().element.disabled).toBe(false);
+    await wrapper
+      .get('[data-section="Pending orders"] .n-menu-item-content')
+      .trigger('click');
+    const cancel = () =>
+      wrapper.get<HTMLButtonElement>('[aria-label="Cancel 5"]');
+    expect(cancel().element.disabled).toBe(false);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(status()).toBe('Disconnected');
+    expect(cancel().element.disabled).toBe(true);
+    await wrapper
+      .get('[data-section="Positions"] .n-menu-item-content')
+      .trigger('click');
+    expect(close().element.disabled).toBe(true);
+    stale = false;
     trading = false;
     await refresh();
     expect(status()).toBe('Monitoring only');

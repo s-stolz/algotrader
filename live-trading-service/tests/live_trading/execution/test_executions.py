@@ -1111,22 +1111,20 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             (
                 await self.client.get("/account?refresh=true&environment=demo&account_id=42")
             ).raise_for_status()
-            with patch("live_trading.accounts.workspace.time") as clock:
-                clock.time_ns.return_value = (150 * MINUTE + 200) * 1_000_000
-                response = await self.client.post(
-                    "/actions",
-                    json=dict(
-                        accountId="42",
-                        environment="demo",
-                        commandId=str(uuid4()),
-                        action="close",
-                        targetId="35",
-                        instrumentId="7",
-                        side="BUY",
-                        remaining="0.05",
-                        quantity="0.05" if full_close else "0.02",
-                    ),
-                )
+            response = await self.client.post(
+                "/actions",
+                json=dict(
+                    accountId="42",
+                    environment="demo",
+                    commandId=str(uuid4()),
+                    action="close",
+                    targetId="35",
+                    instrumentId="7",
+                    side="BUY",
+                    remaining="0.05",
+                    quantity="0.05" if full_close else "0.02",
+                ),
+            )
             self.assertEqual(response.raise_for_status().json()["status"], "confirmed")
         if full_close and not missed_close:
             await self.wait_for_demo(
@@ -3315,22 +3313,20 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def manual_cancel_entry(self):
         self.missed_close = True
-        with patch("live_trading.accounts.workspace.time") as clock:
-            clock.time_ns.return_value = (149 * MINUTE + 200) * 1_000_000
-            result = await self.client.post(
-                "/actions",
-                json=dict(
-                    accountId="42",
-                    environment="demo",
-                    commandId=str(uuid4()),
-                    action="cancel",
-                    targetId="10",
-                    instrumentId="7",
-                    side="BUY",
-                    remaining="0.05",
-                    quantity=None,
-                ),
-            )
+        result = await self.client.post(
+            "/actions",
+            json=dict(
+                accountId="42",
+                environment="demo",
+                commandId=str(uuid4()),
+                action="cancel",
+                targetId="10",
+                instrumentId="7",
+                side="BUY",
+                remaining="0.05",
+                quantity=None,
+            ),
+        )
         self.assertEqual(result.raise_for_status().json()["status"], "confirmed")
 
     async def test_manual_cancel_during_resting_acknowledgement_prevents_sibling(self):

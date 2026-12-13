@@ -1,12 +1,85 @@
 import asyncio
+import time
 import unittest
 from decimal import Decimal
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from live_trading.accounts.workspace import Book, Evidence, Supervisor
 
 
 class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_manual_actions_depend_on_account_continuity_when_valuation_is_old(self):
+        redis = AsyncMock()
+        redis.get.return_value = "broker"
+        redis.xadd.return_value = "20-0"
+        redis.xrange.return_value = [("10-0", {"kind": "checkpoint"})]
+        lost = asyncio.Event()
+        disconnected = asyncio.Event()
+        redis.delete.side_effect = lambda key: disconnected.set()
+
+        async def read(streams, **kwargs):
+            if "account-events:v1:demo:42" in streams:
+                await lost.wait()
+                return []
+            await asyncio.Future()
+
+        redis.xread.side_effect = read
+        now = time.time_ns() // 1_000_000
+        redis.xrevrange.side_effect = lambda key, count: (
+            [("11-0", dict(b="100", a="101", t=str(now)))] if key.endswith(":7") else []
+        )
+        supervisor = Supervisor(redis, redis)
+        self.addAsyncCleanup(supervisor.close)
+        row = dict(id="5", instrumentId="7", side="BUY", quantity="1", price="100")
+        snapshot = dict(
+            cursor="10-0",
+            session="broker",
+            environment="demo",
+            accountId="42",
+            symbols={"7": "BTCUSD"},
+            permission="Trading",
+            time=now - 61000,
+            positions=[],
+            orders=[row],
+            deals=[],
+            balance="100",
+            equity="100",
+            usedMargin="0",
+            freeMargin="100",
+            unrealized="0",
+            currency="EUR",
+            valuation=dict(routes={"7": ["-8"]}, digits=2, costs="0"),
+        )
+        await supervisor.join(dict(snapshot, valuation=dict(routes={}, digits=2, costs="0")))
+        cancel = dict(
+            environment="demo",
+            accountId="42",
+            commandId="cancel",
+            action="cancel",
+            targetId="5",
+            instrumentId="7",
+            side="BUY",
+            remaining="1",
+        )
+        self.assertIsNone(await supervisor.admit_action(cancel))
+
+        await supervisor.join(dict(snapshot, positions=[dict(row, id="6")]), refresh=True)
+        self.assertTrue(supervisor.valuation("demo", "42")["stale"])
+        close = dict(cancel, commandId="close", action="close", targetId="6", quantity="0.5")
+        reason = await supervisor.admit_action(dict(close, remaining="2"))
+        self.assertIn("row changed", reason or "")
+        self.assertIsNone(await supervisor.admit_action(close))
+
+        with patch("live_trading.accounts.workspace.time") as clock:
+            clock.monotonic.return_value = time.monotonic() + 10
+            self.assertEqual(
+                await supervisor.admit_action(cancel), "Refresh the account before trading."
+            )
+        redis.get.return_value = None
+        lost.set()
+        await asyncio.wait_for(disconnected.wait(), 1)
+        self.assertEqual(await supervisor.admit_action(cancel), "Account is reconnecting.")
+
     async def test_release_idle_readers_after_view_and_pending_action_end(self):
         redis = AsyncMock()
         viewed = {"workspace:v1:live:23:viewed", "workspace:v1:demo:42:viewed"}

@@ -276,10 +276,9 @@ export function useAccount(
       tone: 'success',
     } as const;
   });
-  const canTrade = computed(
+  const canActOnRows = computed(
     () =>
       connection.value === 'Connected' &&
-      !stale.value &&
       account.value?.permission === 'Trading' &&
       (!viewed || !!viewed.value?.can_trade),
   );
@@ -289,7 +288,7 @@ export function useAccount(
     stale,
     refresh,
     status,
-    canTrade,
+    canActOnRows,
     botRevision,
     ...actions,
   };

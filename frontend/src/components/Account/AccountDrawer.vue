@@ -37,7 +37,7 @@ const {
   stale,
   status,
   refresh,
-  canTrade,
+  canActOnRows,
   results,
   submit,
   check,
@@ -351,7 +351,7 @@ if (log.consumesSpace) open('Trades');
                       :account="account"
                       :action="action"
                       :disabled="
-                        !canTrade ||
+                        !canActOnRows ||
                         outcomes.some(
                           (item) =>
                             item.targetId === row.id && unresolved(item),

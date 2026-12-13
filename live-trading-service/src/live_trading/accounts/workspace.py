@@ -19,6 +19,7 @@ from live_trading.recovery.command_recovery import StoppedCommands
 Baseline = Callable[[str], Awaitable[dict]]
 Batch = list[tuple[str, dict[str, str]]]
 logger = logging.getLogger(__name__)
+ACCOUNT_READY_SECONDS = 8
 
 
 class ContinuityError(RuntimeError):
@@ -335,6 +336,7 @@ class Join:
 class Delivery:
     generation: int
     batch: Batch | Exception
+    checked_at: float
 
 
 @dataclass
@@ -382,6 +384,7 @@ class Runtime:
         self.generation = 0
         self.loading = False
         self.book: Book | None = None
+        self.last_account_check = 0.0
         self.reconciled_at: int | None = None
         self.confirmed: dict[str, dict] = {}
         self.evidence = Evidence()
@@ -424,6 +427,7 @@ class Runtime:
                     self.published(message)
                 elif message.generation == self.generation and self.book:
                     self.deliver(self.book, message.batch)
+                    self.last_account_check = message.checked_at
                 self.reply_if_ready()
             except Exception:
                 logger.warning("Lost continuity for %s", self.source, exc_info=True)
@@ -485,7 +489,8 @@ class Runtime:
         view = self.book.view
         if view["permission"] != "Trading":
             return "Trading permission required."
-        if time.time_ns() // 1_000_000 - view["time"] >= 60000:
+        # Empty polls verify the broker session even when no valuation changes.
+        if time.monotonic() - self.last_account_check >= ACCOUNT_READY_SECONDS:
             return "Refresh the account before trading."
         rows = view["positions" if record["action"] == "close" else "orders"]
         if not any(
@@ -608,15 +613,17 @@ class Runtime:
                 delay = min(delay * 2, 30)
 
     async def read(self, generation: int, cursor: str, session: str) -> None:
+        checked_at = time.monotonic()
         try:
             buffered = cast(Batch, await self.broker.xrange(self.source, min=cursor, count=1026))
             if not buffered or buffered[0][0] != cursor or len(buffered) > 1025:
                 raise ContinuityError
             if await self.broker.get(self.source + ":session") != session:
                 raise ContinuityError
-            await self.inbox.put(Delivery(generation, buffered[1:]))
+            await self.inbox.put(Delivery(generation, buffered[1:], checked_at))
             cursor = buffered[-1][0]
             while True:
+                checked_at = time.monotonic()
                 result = cast(
                     list[tuple[str, Batch]],
                     await self.broker.xread({self.source: cursor}, count=128, block=1500),
@@ -628,9 +635,9 @@ class Runtime:
                 batch = result[0][1] if result else []
                 if batch:
                     cursor = batch[-1][0]
-                await self.inbox.put(Delivery(generation, batch))
+                await self.inbox.put(Delivery(generation, batch, checked_at))
         except Exception as exc:
-            await self.inbox.put(Delivery(generation, exc))
+            await self.inbox.put(Delivery(generation, exc, checked_at))
 
     def deliver(self, book: Book, batch: Batch | Exception) -> None:
         if isinstance(batch, Exception):
@@ -734,7 +741,7 @@ class Runtime:
                 if change["kind"] == "valuation":
                     self.last_display = asyncio.get_running_loop().time()
             if not publication.invalidate and publication.generation == self.generation:
-                await self.workspace.set(self.target + ":ready", "1", ex=8)
+                await self.workspace.set(self.target + ":ready", "1", ex=ACCOUNT_READY_SECONDS)
         except Exception as exc:
             cursor = exc
         await self.inbox.put(Published(publication, cursor))
