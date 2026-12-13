@@ -158,10 +158,18 @@ it('blocks review until the exact leverage reaches 1', async () => {
   expect(document.querySelector('.flow-facts')?.textContent).toContain('0.1e1');
 });
 
-const scenarios = ['cancel', 'retain', 'netted', 'live'];
+const scenarios = [
+  'cancel',
+  'retain',
+  'netted',
+  'live',
+  'demo mixed orders',
+  'live mixed orders',
+];
 it.each(scenarios)('Start and Stop with %s', async (scenario) => {
   const retain = scenario === 'retain';
-  const environment = scenario === 'live' ? 'live' : 'demo';
+  const environment = scenario.startsWith('live') ? 'live' : 'demo';
+  const mixed = scenario.endsWith('mixed orders');
   const send = vi.spyOn(wsService, 'send').mockResolvedValue(undefined);
   const on = vi.spyOn(wsService, 'on');
   let finishList!: () => void;
@@ -175,6 +183,7 @@ it.each(scenarios)('Start and Stop with %s', async (scenario) => {
     pendingList,
     undefined,
     environment,
+    mixed ? 'orders' : 'targets',
   );
   if (scenario === 'netted') Object.assign(account, { netted_verified: true });
   await edit('Bot name', 'Morning');
@@ -239,13 +248,16 @@ it.each(scenarios)('Start and Stop with %s', async (scenario) => {
   await flushPromises();
   expect(records[0]).toMatchObject({ history: [] });
   await start();
-  expect(document.body.textContent).toContain(
-    `Places ${environment} market orders`,
+  const notice = mixed
+    ? `May place ${environment} market, limit or stop orders on this hedged account.`
+    : `Places ${environment} market orders on this hedged account.`;
+  expect(document.querySelector('.base-step-modal')?.textContent).toContain(
+    notice,
   );
   finishList();
   await flushPromises();
-  expect(document.body.textContent).toContain(
-    `Places ${environment} market orders`,
+  expect(document.querySelector('.base-step-modal')?.textContent).toContain(
+    notice,
   );
   await workspace('gap');
   account.mode = 'netted';

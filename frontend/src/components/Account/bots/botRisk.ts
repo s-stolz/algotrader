@@ -40,7 +40,7 @@ export function orderNotice(bot: Bot, mode?: string) {
   const environment = bot.live_orders ? 'live' : 'demo';
   const account = mode === 'netted' ? 'netted' : 'hedged';
   if (configuration.execution_mode === 'orders')
-    return `Places ${environment} limit and stop orders on this ${account} account.`;
+    return `May place ${environment} market, limit or stop orders on this ${account} account.`;
   const risk = configuration.execution;
   const notes = [
     `Places ${environment} market orders on this ${account} account.`,

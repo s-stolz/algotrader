@@ -35,6 +35,7 @@ export async function setup(
   pendingList?: Promise<void>,
   startRestriction?: string,
   environment: 'demo' | 'live' = 'demo',
+  executionMode: 'targets' | 'orders' = 'targets',
 ) {
   const account = { ...defaultAccount, environment };
   const orders: { instrumentId: string }[] = [];
@@ -102,6 +103,7 @@ export async function setup(
         ...account,
         configuration: {
           ...settings,
+          execution_mode: executionMode,
           display_name: 'SMA crossover',
           symbol: 'BTCUSD',
         },
