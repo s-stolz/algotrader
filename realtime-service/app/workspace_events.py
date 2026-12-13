@@ -52,7 +52,12 @@ class WorkspaceBridge:
                 await socket.send(payload)
 
         try:
+            renew_at = 0.0
+            loop = asyncio.get_running_loop()
             while True:
+                if loop.time() >= renew_at:
+                    await self.redis.set(key + ":viewed", "1", ex=15)
+                    renew_at = loop.time() + 4
                 result = cast(
                     list[tuple[str, Batch]],
                     await self.redis.xread({key: cursor}, block=1500, count=129),

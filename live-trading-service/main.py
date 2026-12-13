@@ -181,19 +181,20 @@ async def lifespan(directory, supervisor, executions, app):
     recovery = []
     if supervisor:
         accounts = await directory.request("POST", directory.database_url + "/bot-recovery")
-        recovery = [
-            asyncio.create_task(
-                recover_account(
+
+        async def reconcile(environment, account_id):
+            with supervisor.hold(environment, account_id):
+                await recover_account(
                     directory,
                     supervisor,
                     partial(recovery_snapshot, directory, supervisor),
-                    local_runs=executions.local_runs,
+                    environment,
+                    account_id,
+                    executions.local_runs,
                     observe_resting=resume_observation,
-                    **account,
                 )
-            )
-            for account in accounts
-        ]
+
+        recovery = [asyncio.create_task(reconcile(**account)) for account in accounts]
     try:
         yield
     finally:

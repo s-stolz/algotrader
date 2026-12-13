@@ -57,6 +57,7 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
 
         broker = connect(1)
         publisher = AccountPublisher(broker, "demo", 42, 17)
+        live = AccountPublisher(broker, "live", 23, 17)
         supervisor = Supervisor(connect(1), connect(0), limit=17)
         bridge = WorkspaceBridge(connect(0), "demo", "42")
         deal = api.ProtoOAExecutionEvent(ctidTraderAccountId=42)
@@ -467,9 +468,11 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 await publisher.checkpoint()
                 self.assertLess(await broker.xlen(publisher.key), 250)
                 await exercise_quotes(row)
+                await self.check_independent_accounts(live, publisher, supervisor, Tick)
         finally:
             await bridge.close()
             await supervisor.close()
+            await live.close()
             await publisher.close()
             await broker.aclose()
 
@@ -591,3 +594,61 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
             await supervisor.report_action(dict(intervention, targetId=str(100 + i)))
             await receive("action")
         self.assertLess(await supervisor.workspace.xlen(key), 130)
+
+    async def check_independent_accounts(self, live, demo, supervisor, tick):
+        now = time.time_ns() // 1_000_000
+        position = dict(
+            id="20",
+            instrumentId="7",
+            symbol="BTCUSD",
+            side="BUY",
+            price="100",
+            quantity="2",
+            time=now,
+        )
+        snapshot = dict(
+            cursor=await live.checkpoint(),
+            session=live.session,
+            environment="live",
+            accountId="23",
+            symbols={"7": "BTCUSD", "8": "ETHUSD"},
+            time=now,
+            positions=[
+                position,
+                dict(position, id="21", instrumentId="8", symbol="ETHUSD", side="SELL"),
+            ],
+            orders=[],
+            deals=[],
+            balance="1000",
+            currency="USD",
+            equity="1000",
+            unrealized="0",
+            usedMargin="10",
+            freeMargin="990",
+            valuation=dict(
+                routes={"7": [], "8": []},
+                digits=2,
+                costs="-1",
+                marginMode="SUM",
+                margins={"20": "4", "21": "6"},
+            ),
+        )
+        await supervisor.join(snapshot)
+        await live.quote(7, tick(110, 111, now))
+        await live.quote(8, tick(94, 95, now))
+        live.enqueue(dict(kind="margin", id="20", usedMargin="5"))
+        await live.checkpoint()
+        async with asyncio.timeout(2):
+            while supervisor.valuation("live", "23")["freeMargin"] != "1018.00":
+                await asyncio.sleep(0.005)
+        await demo.quote(7, tick(98, 97, now + 1))
+        await self.expect_stale(supervisor, "47.20")
+        live.enqueue(dict(kind="balance", balance="1100", version="8"))
+        await live.checkpoint()
+        async with asyncio.timeout(2):
+            while supervisor.valuation("live", "23")["equity"] != "1129.00":
+                await asyncio.sleep(0.005)
+        self.assertFalse(supervisor.valuation("live", "23")["stale"])
+        await demo.quote(7, tick(89, 90, now + 2))
+        await self.expect_value(supervisor, "equity", "47.20")
+        self.assertEqual(supervisor.valuation("live", "23")["freeMargin"], "1118.00")

@@ -268,6 +268,7 @@ class Executions:
             and (path, identity) not in self.stopped
         ):
             execution = Execution(path, bot_id, run, runtime, feed)
+            runtime.executions.add(identity)
             self.local_runs.add(identity)
             execution.begin(demo)
             self.active[identity] = execution
@@ -349,6 +350,7 @@ class Executions:
         execution.retain_entries = run["retain_entries"]
         execution.stop_pending = False
         self.active.pop(run["execution_id"], None)
+        execution.runtime.executions.discard(run["execution_id"])
         if execution.demo:
             execution.demo.wake.set()
         execution.notify()

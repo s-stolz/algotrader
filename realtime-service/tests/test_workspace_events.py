@@ -20,6 +20,7 @@ class WorkspaceEventsTests(unittest.IsolatedAsyncioTestCase):
                 socket, dict(route, subscription="b", environment="live", accountId="23")
             )
             await asyncio.sleep(0)
+            redis.set.assert_awaited_once_with("workspace:v1:live:23:viewed", "1", ex=15)
             self.assertEqual(redis.xread.await_args.args[0], {"workspace:v1:live:23": "1-0"})
             self.assertEqual(json.loads(socket.send.await_args.args[0])["subscription"], "b")
 

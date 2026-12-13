@@ -203,6 +203,12 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
     def upstream(self, request):
         path = request.url.path
         snapshots = {
+            "/connection": dict(
+                environment={"42": "demo", "23": "live"}.get(
+                    request.url.params.get("account_id", "")
+                ),
+                account_id=request.url.params.get("account_id"),
+            ),
             "/symbols/": [dict(symbolId=7, symbolName="BTCUSD")],
             "/accounts/demo/42": self.account,
             "/manual-actions": [],
@@ -318,10 +324,10 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             self.fail(str(request.url))
         return httpx.Response(200, json=result)
 
-    def demo_result(self, request):
+    def demo_result(self, request, account="42", order_id=None):
         self.assertEqual(request.method, "POST")
-        self.assertEqual(request.headers["X-Account-Id"], "42")
-        self.assertEqual(json.loads(request.content)["account_id"], "42")
+        self.assertEqual(request.headers["X-Account-Id"], account)
+        self.assertEqual(json.loads(request.content)["account_id"], account)
         if request.url.params.get("check"):
             result = dict(
                 tick_size="0.01",
@@ -339,7 +345,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
                 self.blocked_attempts.append(command)
                 return self.blocked_close
             self.sent.append(command)
-            result = dict(status="pending", order_id=str(9 + len(self.sent)))
+            result = dict(status="pending", order_id=order_id or str(9 + len(self.sent)))
             if command.get("resting", {}).get("action") == "update" and not getattr(
                 self, "accept_update", False
             ):
@@ -2143,6 +2149,285 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sent[1]["close_id"], "35")
         (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
 
+    def pair_client(self, markets=None, response=None):
+        self.markets = markets or [
+            ("demo", "42", "BTCUSD", "7"),
+            ("demo", "42", "ETHUSD", "8"),
+            ("live", "23", "BTCUSD", "7"),
+        ]
+        tails = {}
+        self.queues = {}
+        self.bots = {}
+        self.paths = []
+        self.instruments = []
+        for number, (env, account, symbol, instrument) in enumerate(self.markets, 1):
+            key = f"candles:{account}:{symbol}:M1"
+            self.queues[key] = asyncio.Queue()
+            tails["chart-tail:" + key] = dict(
+                self.redis.hgetall.return_value, environment=env, instrument=instrument
+            )
+            root = f"/bots/{env}/{account}"
+            self.paths.append(f"{root}/{number}")
+            self.bots.setdefault(root, []).append(
+                dict(
+                    id=number,
+                    instrument_id=instrument,
+                    environment=env,
+                    account_id=account,
+                    configuration=dict(self.config, symbol=symbol),
+                    history=[],
+                )
+            )
+            self.instruments.append(
+                dict(
+                    symbol_id=number,
+                    source_type="broker",
+                    broker_provider="ctrader",
+                    broker_account_id=account,
+                    broker_environment=env,
+                    broker_symbol_id=int(instrument),
+                    symbol=symbol,
+                )
+            )
+
+        self.consumed = asyncio.Event()
+
+        async def read(streams, **kwargs):
+            key = next(iter(streams))
+            if key.startswith("account-events") and key not in self.queues:
+                await asyncio.Future()
+            if streams.get("candles:23:BTCUSD:M1") == "220-0":
+                self.consumed.set()
+            return [(key, await self.queues[key].get())]
+
+        self.redis.hgetall.side_effect = tails.__getitem__
+        self.redis.xread.side_effect = read
+        self.redis.get.side_effect = lambda key: "broker" if key.endswith(":session") else None
+        self.permission = "Trading"
+        self.slow = asyncio.Event()
+        self.resume = asyncio.Event()
+
+        supervisor = Supervisor(self.redis, self.redis, idle_seconds=0.03)
+        self.addAsyncCleanup(supervisor.close)
+        app = create_app(
+            "http://broker",
+            httpx.MockTransport(response or self.pair_response),
+            supervisor,
+            "http://db",
+        )
+        client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://live")
+        self.addAsyncCleanup(client.aclose)
+        return client
+
+    async def pair_response(self, request):
+        path = request.url.path
+        if path == "/connections":
+            result = [
+                dict(
+                    environment=env,
+                    account_id=account,
+                    broker_name="Example",
+                    ready=True,
+                    mode="hedged",
+                    secret="mock-secret",
+                )
+                for env, account in dict.fromkeys((env, a) for env, a, _, _ in self.markets)
+            ]
+        elif path == "/symbols/":
+            result = [
+                dict(symbolId=i, symbolName=s)
+                for _, a, s, i in self.markets
+                if a == request.headers["X-Account-Id"]
+            ]
+        elif path == "/markets":
+            result = self.instruments
+        elif path.startswith("/candles/"):
+            market = self.instruments[int(request.url.params["market_id"]) - 1]
+            self.assertEqual(path, "/candles/" + market["symbol"])
+            result = [
+                dict(timestamp_ms=i * MINUTE, open=p, high=p, low=p, close=p, volume=1)
+                for i in range(149)
+                for p in (PRICES[i // 5],)
+            ]
+        elif path == "/accounts/live/23":
+            result = dict(
+                self.account, environment="live", accountId="23", permission=self.permission
+            )
+        elif path in self.bots:
+            result = self.bots[path]
+        elif path.endswith(("/start", "/stop")):
+            root, number, action = path.rsplit("/", 2)
+            bot = next(row for row in self.bots[root] if row["id"] == int(number))
+            if action == "start":
+                bot["history"].append(
+                    dict(**json.loads(request.content), started_ms=self.started_ms, ended_ms=None)
+                )
+                if number == "3":
+                    self.slow.set()
+                    await self.resume.wait()
+            else:
+                bot["history"][0].update(
+                    ended_ms=151 * MINUTE,
+                    retain_entries=json.loads(request.content).get("retain_entries", False),
+                )
+            result = bot["history"][0]
+        else:
+            return await self.transport(request)
+        return httpx.Response(200, json=result)
+
+    async def demo_pair_response(self, request):
+        path = request.url.path
+        if path == "/connection":
+            result = dict(environment="demo", account_id=request.url.params["account_id"])
+        elif path == "/accounts/demo/23":
+            result = dict(self.account, accountId="23", equity="84", freeMargin="84", balance="84")
+        elif path == "/accounts/demo-orders":
+            account = request.headers["X-Account-Id"]
+            self.assertIn(account, ("42", "23"))
+            return self.demo_result(request, account, "10")
+        elif path == "/bots/demo/23/2/commands":
+            self.market_intent = json.loads(request.content)
+            self.intents.append(self.market_intent)
+            result = dict(status="pending")
+        elif path.startswith("/bots/demo/23/2/commands/"):
+            result = self.save_outcome(request)
+        else:
+            return await self.pair_response(request)
+        return httpx.Response(200, json=result)
+
+    async def test_concurrent_equity_entry_and_retained_order_keep_their_accounts(self):
+        client = self.pair_client(
+            [("demo", a, "BTCUSD", "7") for a in ("42", "23")], self.demo_pair_response
+        )
+        resting, market = self.paths
+        self.bots["/bots/demo/42"][0]["configuration"].update(
+            strategy_id="resting_test",
+            strategy_version=1,
+            execution_mode="orders",
+            parameters={},
+            execution=dict(
+                allowed_directions="long_only",
+                sizing=dict(mode="units", value="0.05", leverage="1"),
+                stop_loss=dict(mode="strategy"),
+                take_profit=dict(mode="none"),
+            ),
+        )
+        self.bots["/bots/demo/23"][0]["configuration"]["execution"].update(
+            sizing=dict(mode="equity_exposure", value="12", leverage="1"),
+            stop_loss=dict(mode="none"),
+            take_profit=dict(mode="none"),
+        )
+        self.intents, self.sent, self.fills = [], [], []
+        self.outcomes, self.attribution = {}, {}
+        self.entry_result = None
+        resting_events, market_events = asyncio.Queue(), asyncio.Queue()
+        self.queues["account-events:v1:demo:42"] = resting_events
+        self.queues["account-events:v1:demo:23"] = market_events
+        runs = {path: dict(execution_id=str(uuid4())) for path in self.paths}
+        for path in self.paths:
+            response = await client.post(path + "/start", json=dict(runs[path], demo_orders=True))
+            response.raise_for_status()
+        for account in ("42", "23"):
+            self.queues[f"candles:{account}:BTCUSD:M1"].put_nowait([("150-0", candle(150))])
+        await self.wait_for_demo(lambda: len(self.sent) == 2)
+        commands = {order["account_id"]: order for order in self.sent}
+        intents = {intent["command_id"]: intent for intent in self.intents}
+        entry = self.market_intent
+        self.assertEqual(entry["command_id"], commands["23"]["command_id"])
+        self.assertEqual(entry["execution_id"], runs[market]["execution_id"])
+        self.assertEqual(entry["equity"], "84")
+        self.assertEqual(entry["valuation_ms"], 149 * MINUTE)
+        self.assertEqual(entry["quantity"], "0.10")
+        self.assertEqual(commands["23"]["quantity"], "0.10")
+        identity = commands["42"]["command_id"]
+        self.assertEqual(intents[identity]["execution_id"], runs[resting]["execution_id"])
+        self.assertEqual(intents[identity]["equity"], "42")
+        self.assertEqual(intents[identity]["quantity"], "0.05")
+        self.assertEqual(commands["42"]["quantity"], "0.05")
+        row = dict(instrumentId="7", side="BUY", price="101.75", time=str(150 * MINUTE))
+        order = dict(row, kind="order", id="10", clientOrderId=identity, quantity="0.05")
+        resting_events.put_nowait([("151-0", order)])
+        await self.wait_for_demo(
+            lambda: self.outcomes.get(identity, {}).get("status") == "accepted"
+        )
+        stop = await client.post(resting + "/stop", json=dict(runs[resting], retain_entries=True))
+        self.assertTrue(stop.raise_for_status().json()["retain_entries"])
+        deal = dict(
+            row, kind="deal", id="55", orderId="10", positionId="35", time=str(152 * MINUTE)
+        )
+        resting_events.put_nowait(
+            [
+                ("152-0", dict(deal, quantity="0.02")),
+                ("152-1", dict(order, quantity="0.03", time=deal["time"])),
+            ]
+        )
+        await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "partial")
+        self.assertEqual(self.outcomes[identity]["remaining"], "0.03")
+        self.assertEqual(self.outcomes[identity]["fills"][0]["deal_id"], "55")
+        self.assertFalse(self.fills)
+        market_events.put_nowait([("152-0", dict(deal, price="100", quantity="0.10"))])
+        await self.wait_for_demo(lambda: self.fills)
+        self.assertEqual(self.attribution, {"55": market + "/commands/" + entry["command_id"]})
+        self.assertEqual([fill["price"] for fill in self.fills], ["100"])
+        self.assertEqual(self.outcomes[identity]["remaining"], "0.03")
+        [partial] = self.outcomes[identity]["fills"]
+        self.assertEqual((partial["price"], partial["quantity"]), ("101.75", "0.02"))
+        self.assertEqual(len(self.sent), 2)
+
+    async def test_unattended_pairs_survive_another_stop_and_permission_change(self):
+        client = self.pair_client()
+        confirmations = [dict(execution_id=str(uuid4())) for _ in self.paths]
+
+        async def start(index):
+            (
+                await client.post(self.paths[index] + "/start", json=confirmations[index])
+            ).raise_for_status()
+
+        async def targets(root, index, count):
+            async with asyncio.timeout(4):
+                while True:
+                    await asyncio.sleep(0.01)
+                    rows = (await client.get(root)).raise_for_status().json()
+                    if len(rows[index]["targets"]) >= count:
+                        return rows[index]["targets"]
+
+        demo, live = self.bots
+        delayed = asyncio.create_task(start(2))
+        await asyncio.wait_for(self.slow.wait(), 2)
+        await asyncio.gather(start(0), start(1))
+        await asyncio.sleep(0.1)
+        self.resume.set()
+        await delayed
+        self.assertNotIn("mock-secret", (await client.get("/bots/catalog")).text)
+        for queue in self.queues.values():
+            queue.put_nowait([("150-0", candle(150))])
+        for root, index in [(demo, 0), (demo, 1), (live, 0)]:
+            self.assertEqual(
+                await targets(root, index, 1), [dict(boundary_ms=150 * MINUTE, target=1)]
+            )
+        (await client.post(self.paths[0] + "/stop", json=confirmations[0])).raise_for_status()
+        self.permission = "Monitoring only"
+        (await client.get("/account?environment=live&account_id=23")).raise_for_status()
+        await asyncio.sleep(0.1)
+        for queue in self.queues.values():
+            queue.put_nowait([(f"{i}-0", candle(i)) for i in range(151, 221)])
+        self.assertEqual((await targets(demo, 1, 2))[-1], dict(boundary_ms=220 * MINUTE, target=0))
+        self.assertNotIn("targets", (await client.get(demo)).json()[0])
+        await asyncio.wait_for(self.consumed.wait(), 2)
+        live_bot = (await client.get(live)).json()[0]
+        self.assertEqual(live_bot["reason"], "Monitoring only")
+        self.assertEqual(len(live_bot["targets"]), 1)
+        self.permission = "Trading"
+        (await client.get("/account?environment=live&account_id=23")).raise_for_status()
+        self.queues["candles:23:BTCUSD:M1"].put_nowait(
+            [(f"{i}-0", candle(i)) for i in range(221, 336)]
+        )
+        self.assertEqual((await targets(live, 0, 2))[-1]["target"], 1)
+        for index in (1, 2):
+            (
+                await client.post(self.paths[index] + "/stop", json=confirmations[index])
+            ).raise_for_status()
+
     async def test_resting_partial_during_cancel_reservation_uses_latest_remainder(self):
         await self.open_entries()
         self.release_reservation = asyncio.Event()
@@ -2387,8 +2672,17 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
                 dict(self.active_entry, status="ORDER_STATUS_CANCELLED", executedQuantity="0")
             ],
         )
+        ready = asyncio.Event()
+
+        async def publish_ready(key, *args, **kwargs):
+            if key == "workspace:v1:demo:42:ready":
+                ready.set()
+
+        self.redis.set.side_effect = publish_ready
         async with self.app.router.lifespan_context(self.app):
-            await self.wait_for_demo(lambda: self.snapshots)
+            async with asyncio.timeout(4):
+                await ready.wait()
+            self.assertTrue(self.snapshots)
             refresh = "/account?refresh=true&environment=demo&account_id=42"
             for change in (dict(instrumentId="8"), dict(side="SELL"), dict(quantity="0.08")):
                 self.account.update(orderHistory=[], orders=[dict(self.active_entry, **change)])

@@ -405,6 +405,15 @@ class DemoExecution:
     def needs_readback(self):
         return self.pending()
 
+    async def ensure_account_view(self, refresh: bool) -> bool:
+        if refresh:
+            await self.recover("demo", self.account, refresh=True)
+        if not self.runtime.book:
+            await self.recover("demo", self.account)
+        # A loading book wakes us on delivery or invalidation. Another immediate
+        # readback would supersede the account refresh that installed it.
+        return self.runtime.current_view() is not None
+
     async def run(self):
         timer = ReadbackTimer()
         try:
@@ -423,10 +432,8 @@ class DemoExecution:
                         if self.execution.stopped:
                             await self.reconcile()
                         return
-                    if due and refresh:
-                        await self.recover("demo", self.account, refresh=True)
-                    if not self.runtime.current_view():
-                        await self.recover("demo", self.account)
+                    if not await self.ensure_account_view(bool(due and refresh)):
+                        continue
                     await self.reconcile()
                     self.observe_netting()
                     await self.process_ready()

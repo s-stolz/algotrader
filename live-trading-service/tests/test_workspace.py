@@ -7,6 +7,57 @@ from workspace import Book, Evidence, Supervisor
 
 
 class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_release_idle_readers_after_view_and_pending_action_end(self):
+        redis = AsyncMock()
+        viewed = {"workspace:v1:live:23:viewed", "workspace:v1:demo:42:viewed"}
+        redis.get.side_effect = lambda key: (
+            "broker" if key.endswith(":session") else ("1" if key in viewed else None)
+        )
+        redis.xadd.return_value = "20-0"
+        redis.xrange.return_value = [("10-0", {"kind": "checkpoint"})]
+        released = asyncio.Queue()
+
+        async def read(streams, **kwargs):
+            try:
+                await asyncio.Future()
+            finally:
+                released.put_nowait(next(iter(streams)))
+
+        redis.xread.side_effect = read
+        supervisor = Supervisor(redis, redis, idle_seconds=0.03)
+        self.addAsyncCleanup(supervisor.close)
+        snapshot = dict(
+            cursor="10-0",
+            session="broker",
+            environment="demo",
+            accountId="42",
+            symbols={"7": "BTCUSD"},
+            time=100,
+            positions=[],
+            orders=[],
+            deals=[],
+        )
+        await supervisor.join(snapshot)
+        await supervisor.join(dict(snapshot, environment="live", accountId="23"))
+        action = dict(
+            environment="demo",
+            accountId="42",
+            commandId="intent",
+            action="cancel",
+            targetId="5",
+            status="unknown",
+        )
+        await supervisor.report_action(action)
+        viewed.remove("workspace:v1:demo:42:viewed")
+        await asyncio.sleep(0.1)
+        self.assertTrue(released.empty())
+        await supervisor.report_action(dict(action, status="confirmed"))
+        self.assertEqual(await asyncio.wait_for(released.get(), 1), "account-events:v1:demo:42")
+        self.assertEqual(supervisor.history_boundary("live", "23"), 100)
+        viewed.clear()
+        self.assertEqual(await asyncio.wait_for(released.get(), 1), "account-events:v1:live:23")
+        self.assertIsNone(supervisor.history_boundary("live", "23"))
+
     def test_corrected_history_keeps_only_streamed_partial_cancellation(self):
         evidence = Evidence()
         snapshot = dict(

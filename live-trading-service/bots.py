@@ -1,6 +1,7 @@
 """Account-scoped setup and persistence. Creation has no broker command path."""
 
 import asyncio
+from contextlib import nullcontext
 from typing import Annotated, Literal
 
 import httpx
@@ -61,10 +62,10 @@ class BotDirectory:
         ]
 
     async def authorize(self, environment: Environment, account_id: AccountId):
-        if not any(
-            row["environment"] == environment and row["account_id"] == account_id
-            for row in await self.accounts()
-        ):
+        account = await self.request(
+            "GET", f"{self.broker_url}/connection", params={"account_id": account_id}
+        )
+        if (account.get("environment"), account.get("account_id")) != (environment, account_id):
             raise HTTPException(403, "Trading Account unavailable")
         return f"{self.database_url}/bots/{environment}/{account_id}"
 
@@ -145,9 +146,11 @@ def bot_router(directory: BotDirectory, executions: Executions):
         request: Confirmation,
         url: str = Depends(directory.authorize),
     ):
-        return await executions.start(
-            directory, url, bot_id, request.model_dump(mode="json"), environment, account_id
-        )
+        supervisor = executions.supervisor
+        with supervisor.hold(environment, account_id) if supervisor else nullcontext():
+            return await executions.start(
+                directory, url, bot_id, request.model_dump(mode="json"), environment, account_id
+            )
 
     @router.post(scope + "/{bot_id}/stop")
     async def stop(

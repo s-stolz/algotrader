@@ -1,4 +1,6 @@
+import asyncio
 import unittest
+from uuid import uuid4
 
 import httpx
 from test_backtests_api import InMemoryAsyncSession, main
@@ -455,3 +457,38 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     history["trades"][1]["reason"], "Service restarted before dispatch"
                 )
+
+    async def test_competing_pairs_have_one_winner_and_recover_under_original_accounts(self):
+        session = InMemoryAsyncSession()
+        self.addCleanup(session.close)
+        main.app.dependency_overrides[main.get_db] = lambda: session
+        self.addCleanup(main.app.dependency_overrides.pop, main.get_db)
+        demo, live = "/bots/demo/42", "/bots/live/23"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=main.app), base_url="http://db"
+        ) as client:
+            paths = []
+            for root, instrument in [(demo, "7"), (demo, "7"), (demo, "8"), (live, "7")]:
+                body = dict(instrument_id=instrument, name="Bot", configuration={})
+                bot = (await client.post(root, json=body)).raise_for_status().json()
+                paths.append(f"{root}/{bot['id']}")
+            requests = [dict(execution_id=str(uuid4())) for _ in paths]
+            results = await asyncio.gather(
+                *(
+                    client.post(path + "/start", json=request)
+                    for path, request in zip(paths, requests, strict=True)
+                )
+            )
+            self.assertEqual(sorted(r.status_code for r in results[:2]), [200, 409])
+            self.assertEqual([r.status_code for r in results[2:]], [200, 200])
+            (await client.post("/bot-recovery")).raise_for_status()
+            for root, indices in [(demo, [0, 1, 2]), (live, [3])]:
+                rows = (await client.get(root)).raise_for_status().json()
+                history = [run for row in rows for run in row.get("history", [])]
+                expected = {requests[i]["execution_id"] for i in indices if results[i].is_success}
+                self.assertEqual({run["execution_id"] for run in history}, expected)
+                self.assertTrue(all(run["ended_ms"] is not None for run in history))
+            replay = await client.post(paths[3] + "/start", json=requests[3])
+            self.assertIsNotNone(replay.raise_for_status().json()["ended_ms"])
+            fresh = await client.post(paths[3] + "/start", json=dict(execution_id=str(uuid4())))
+            self.assertIsNone(fresh.raise_for_status().json()["ended_ms"])

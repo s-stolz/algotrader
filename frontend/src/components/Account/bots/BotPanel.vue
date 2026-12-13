@@ -49,7 +49,8 @@ const error = ref('');
 const loading = ref(false);
 const renaming = ref(false);
 const action = ref<'configuration' | 'start' | 'stop'>('configuration');
-const pending = ref(false);
+const busy = ref(new Set<number>());
+const pending = computed(() => busy.value.has(inspected.value?.id ?? 0));
 const cancelEntries = ref(true);
 const notice = ref('');
 const confirmation = ref('');
@@ -99,7 +100,7 @@ async function confirm() {
   const execution_id = stopping
     ? bot.history![0].execution_id
     : confirmation.value;
-  pending.value = true;
+  busy.value.add(bot.id);
   try {
     const result = await botRequest<BotExecution>(
       key + '/' + bot.id + (stopping ? '/stop' : '/start'),
@@ -122,8 +123,8 @@ async function confirm() {
   } catch (e) {
     if (inspected.value === bot) notice.value = (e as Error).message;
   } finally {
-    pending.value = false;
-    reload.value++;
+    busy.value.delete(bot.id);
+    if (key === selected.value) reload.value++;
   }
 }
 watch(selected, () => {
@@ -354,7 +355,9 @@ async function rename() {
                 >
                 <n-button
                   size="small"
-                  :disabled="!!editing || !!restriction(bot) || pending"
+                  :disabled="
+                    !!editing || !!restriction(bot) || busy.has(bot.id)
+                  "
                   @click="inspect(bot, running(bot) ? 'stop' : 'start')"
                   >{{ running(bot) ? 'Stop Bot' : 'Start Bot' }}</n-button
                 >

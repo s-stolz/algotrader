@@ -52,8 +52,8 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         def upstream(request):
             if request.url.host == "broker":
                 self.assertEqual(request.method, "GET")
-                if request.url.path == "/connections":
-                    return httpx.Response(200, json=[account])
+                if request.url.path == "/connection":
+                    return httpx.Response(200, json=account)
                 self.assertEqual(request.headers["X-Account-Id"], account["account_id"])
                 self.assertEqual(request.url.path, "/symbols/")
                 return httpx.Response(200, json=[{"symbolId": 42, "symbolName": "BTCUSD"}])
@@ -173,19 +173,8 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         ]
 
         def upstream(request):
-            if request.url.path == "/connections":
-                return httpx.Response(
-                    200,
-                    json=[
-                        dict(
-                            ready=True,
-                            environment="demo",
-                            account_id="42",
-                            broker_name="FX",
-                            mode="hedged",
-                        )
-                    ],
-                )
+            if request.url.path == "/connection":
+                return httpx.Response(200, json=dict(environment="demo", account_id="42"))
             if request.url.path == "/markets":
                 return httpx.Response(200, json=markets)
             if request.url.path == "/symbols/":
@@ -248,3 +237,20 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     markets[0] = dict(original, **change)
                     self.assertEqual((await client.post(path, json=draft)).status_code, 409)
                     markets[0] = original
+
+    async def test_history_does_not_wait_for_an_unrelated_account_renewal(self):
+        async def upstream(request):
+            if request.url.path == "/connections":
+                return httpx.Response(503)
+            if request.url.path == "/connection":
+                self.assertEqual(request.url.params["account_id"], "42")
+                return httpx.Response(200, json=dict(environment="demo", account_id="42"))
+            self.assertEqual(request.url.path, "/bots/demo/42")
+            return httpx.Response(200, json=[])
+
+        app = create_app("http://broker", httpx.MockTransport(upstream), database_url="http://db")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://live"
+        ) as client:
+            self.assertEqual((await client.get("/bots/demo/42")).status_code, 200)
+            self.assertEqual((await client.get("/bots/live/42")).status_code, 403)

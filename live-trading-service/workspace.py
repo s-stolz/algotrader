@@ -3,8 +3,9 @@
 import asyncio
 import logging
 import time
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Awaitable, Callable
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -388,6 +389,9 @@ class Runtime:
         self.stopped_commands = StoppedCommands(self)
         self.demo_tasks: dict[asyncio.Task, asyncio.Event] = {}
         self.closing = False
+        self.executions: set[str] = set()
+        self.pending_actions: set[str] = set()
+        self.last_join = asyncio.get_running_loop().time()
         self.manual_closes: dict[str, tuple[str, Decimal]] = {}
 
     def current_view(self):
@@ -442,6 +446,7 @@ class Runtime:
                 self.manual_cancels.add(record["targetId"])
                 for listener in self.listeners:
                     listener()
+        self.track_action(record, message.admission is not None)
         self.track_close(message)
         if self.book and not self.loading:
             fields = ("commandId", "action", "targetId", "status", "reason")
@@ -465,6 +470,12 @@ class Runtime:
                 and self.manual_closes[target][0] == record["commandId"]
             ):
                 del self.manual_closes[target]
+
+    def track_action(self, record, admitted):
+        if admitted or record.get("status") in {"pending", "unknown"}:
+            self.pending_actions.add(record["commandId"])
+        else:
+            self.pending_actions.discard(record["commandId"])
 
     def blocked_reason(self, record: dict) -> str | None:
         if not self.book or self.loading:
@@ -763,12 +774,59 @@ class Runtime:
 
 
 class Supervisor:
-    def __init__(self, broker: Redis, workspace: Redis, limit: int = 1000):
+    def __init__(
+        self, broker: Redis, workspace: Redis, limit: int = 1000, *, idle_seconds: float = 30
+    ):
+        self.idle_seconds = idle_seconds
+        self.holds: Counter[str] = Counter()
+        self.monitors: set[asyncio.Task] = set()
         self.baseline: Baseline | None = None
         self.runtimes: dict[str, Runtime] = {}
         self.broker = broker
         self.workspace = workspace
         self.limit = limit
+
+    @contextmanager
+    def hold(self, environment: str, account_id: str):
+        route = f"{environment}:{account_id}"
+        self.holds[route] += 1
+        try:
+            yield
+        finally:
+            self.holds[route] -= 1
+            if not self.holds[route]:
+                del self.holds[route]
+
+    def idle(self, runtime: Runtime) -> bool:
+        return (
+            asyncio.get_running_loop().time() - runtime.last_join >= self.idle_seconds
+            and not self.holds[runtime.route]
+            and not runtime.executions
+            and not runtime.listeners
+            and not runtime.demo_tasks
+            and not runtime.stopped_commands.commands
+            and not runtime.pending_actions
+            and not runtime.manual_closes
+            and not runtime.pending
+            and not runtime.waiting
+            and runtime.inbox.empty()
+        )
+
+    async def retire_when_idle(self, runtime: Runtime):
+        while True:
+            await asyncio.sleep(self.idle_seconds)
+            if not self.idle(runtime):
+                continue
+            try:
+                viewed = await self.workspace.get(runtime.target + ":viewed")
+            except Exception:
+                logger.warning("Cannot check workspace viewers for %s", runtime.route)
+                continue
+            # A Start or join can arrive while Redis is answering.
+            if not viewed and self.idle(runtime):
+                del self.runtimes[runtime.route]
+                await runtime.close()
+                return
 
     def valuation(self, environment: str, account_id: str) -> dict:
         runtime = self.runtimes.get(f"{environment}:{account_id}")
@@ -802,13 +860,20 @@ class Supervisor:
             self.runtimes[route] = Runtime(
                 self.broker, self.workspace, route, self.limit, self.baseline
             )
+            monitor = asyncio.create_task(self.retire_when_idle(self.runtimes[route]))
+            self.monitors.add(monitor)
+            monitor.add_done_callback(self.monitors.discard)
         runtime = self.runtimes[route]
+        runtime.last_join = asyncio.get_running_loop().time()
         request = Join(snapshot, asyncio.get_running_loop().create_future(), refresh)
         async with asyncio.timeout(12):
             await runtime.inbox.put(request)
             return await request.reply
 
     async def close(self):
+        for monitor in self.monitors:
+            monitor.cancel()
+        await asyncio.gather(*self.monitors, return_exceptions=True)
         await asyncio.gather(*(runtime.close() for runtime in self.runtimes.values()))
         await self.broker.aclose()
         await self.workspace.aclose()

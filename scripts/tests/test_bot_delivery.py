@@ -201,15 +201,7 @@ class BotDeliveryTests(unittest.IsolatedAsyncioTestCase):
             symbol="BTCUSD",
         )
         responses = {
-            "/connections": [
-                dict(
-                    account_id="42",
-                    environment="demo",
-                    ready=True,
-                    broker_name="Example",
-                    mode="HEDGED",
-                )
-            ],
+            "/connection": dict(account_id="42", environment="demo"),
             "/symbols/": [dict(symbolId=7, symbolName="BTCUSD")],
             "/markets": [market],
             "/accounts/demo/42": account,
