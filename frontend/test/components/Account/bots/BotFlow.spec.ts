@@ -275,6 +275,7 @@ it.each([false, true])('Stop retention %s', async (retain) => {
     trades: [
       {
         command_id: 'pending',
+        oco_group: 'range',
         order_id: '117',
         resting: { action: 'submit', kind: 'LIMIT' },
         side: 'BUY',
@@ -323,6 +324,9 @@ it.each([false, true])('Stop retention %s', async (retain) => {
     await flushPromises();
     expect(document.body.textContent).toContain(
       'Retained entries can fill after Stop',
+    );
+    expect(document.body.textContent).toContain(
+      'A fill still triggers a request to cancel linked orders',
     );
   }
   await press('Confirm Stop');

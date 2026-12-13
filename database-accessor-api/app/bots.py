@@ -18,6 +18,7 @@ from sqlalchemy import (
     Integer,
     String,
     Table,
+    case,
     insert,
     select,
     text,
@@ -253,7 +254,13 @@ async def recover_executions(db: Database):
     await db.execute(
         update(resting)
         .where(resting.c.status == "reserved", resting.c.action != "cancel")
-        .values(status="rejected", reason="Service restarted before dispatch")
+        .values(
+            status=case(
+                ((resting.c.action == "submit") & resting.c.oco_group.is_not(None), "cancelled"),
+                else_="rejected",
+            ),
+            reason="Service restarted before dispatch",
+        )
     )
     resting_accounts = (
         select(executions.c.environment, executions.c.account_id)
@@ -401,7 +408,7 @@ async def reserve_resting(
         raise HTTPException(409, "Execution no longer eligible")
     if command.resting.action == "cancel":
         target = resting_commands.broker_id(command.resting.target)
-        if not target or run["retain_entries"]:
+        if not target:
             raise HTTPException(409, "Entry cancellation unavailable")
         original = await db.execute(
             select(resting_commands.commands).filter_by(
@@ -412,8 +419,11 @@ async def reserve_resting(
                 side=command.side,
             )
         )
-        if not original.first():
+        entry = original.mappings().first()
+        if not entry:
             raise HTTPException(409, "Order does not belong to this execution")
+        if run["retain_entries"] and not await resting_commands.sibling_triggered(db, entry):
+            raise HTTPException(409, "Entry retained after Stop")
         await hold_order(db, environment, account_id, target)
     return dict(status=await resting_commands.reserve(db, command))
 

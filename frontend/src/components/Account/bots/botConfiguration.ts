@@ -43,6 +43,7 @@ export interface BotExecution {
     currency?: string;
     valuation_ms?: number;
     order_id?: string;
+    oco_group?: string;
     remaining?: string;
     resting?: {
       action: 'submit' | 'update' | 'cancel' | 'protect';

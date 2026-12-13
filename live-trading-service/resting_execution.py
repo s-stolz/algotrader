@@ -83,6 +83,7 @@ class Entry:
     quantity: str = ""
     executed: Decimal = Decimal(0)
     group: str | None = None
+    oco_group: str | None = None
     flat_only: bool = False
     cancel_at: int | None = None
     last_cancel: int | None = None
@@ -120,10 +121,36 @@ class Entry:
             book.executed_orders.get(order_id, Decimal(0)),
             quantity - book.order_remaining.get(order_id, quantity),
         )
+        confirmed = book.executed_orders.get(order_id, Decimal(0))
+        if self.oco_group and 0 < confirmed <= quantity:
+            self.outcome["executed_quantity"] = price(confirmed)
         if book.order_outcomes.get(order_id) == "filled":
             self.executed = quantity
 
-    def consistent(self, book, instrument):
+    def observation_view(self, book, instrument, order):
+        view = book.view
+        if not self.oco_group or not order:
+            return view
+        rows = [r for r in view["orders"] if r["id"] == order]
+        if len(rows) != 1:
+            return view
+        row = rows[0]
+        if (
+            row["instrumentId"] != instrument
+            or row["side"] != self.side
+            or row.get("clientOrderId") not in (None, self.identity)
+            or not row["time"]
+        ):
+            return view
+        # A newer deal confirms execution before the order stream catches up.
+        # Keep the original row for dispatch checks and readback.
+        if any(
+            d.get("orderId") == order and (d.get("time") or 0) > row["time"] for d in view["deals"]
+        ):
+            return dict(view, orders=[r for r in view["orders"] if r is not row])
+        return view
+
+    def consistent(self, book, instrument, *, observing=False):
         order = self.broker_id or book.order_clients.get(self.identity)
         if not order and not any(
             d.get("clientOrderId") == self.identity for d in book.view["deals"]
@@ -139,11 +166,12 @@ class Entry:
             quantity=self.quantity,
             status="pending",
         )
-        evidence = command_evidence(command, instrument, book.view)
+        view = self.observation_view(book, instrument, order) if observing else book.view
+        evidence = command_evidence(command, instrument, view)
         if not evidence:
             return False
         identity, _, _, total, _ = evidence
-        active = [r for r in book.view["orders"] if r["id"] == identity]
+        active = [r for r in view["orders"] if r["id"] == identity]
         return not active or (
             len(active) == 1
             and 0 < Decimal(active[0]["quantity"]) <= Decimal(self.quantity) - total
@@ -176,9 +204,12 @@ class Entry:
             status = "filled"
         if status:
             self.outcome.update(status=status, remaining="0")
-        elif row and self.active:
+        elif self.active and (row or (self.oco_group and fills)):
+            remaining = Decimal(self.quantity) - self.filled
+            if row:
+                remaining = min(Decimal(row["quantity"]), remaining)
             self.outcome.update(
-                status="partial" if fills else "accepted", remaining=row["quantity"]
+                status="partial" if fills else "accepted", remaining=price(remaining)
             )
         return row
 
@@ -337,15 +368,26 @@ class RestingExecution(DemoExecution):
         for entry in list(self.resting_entries):
             await self.cleanup(entry)
         while self.queue and self.eligible():
+            if self.awaiting_sibling(self.queue[0]):
+                return
             command = self.queue.popleft()
             try:
                 await self.apply(command)
             except ValueError as exc:
                 self.execution.status(str(exc))
 
+    def awaiting_sibling(self, command):
+        if command.action != OrderAction.SUBMIT or command.effective_at_ms != self.boundary:
+            return False
+        group = command.order.oco_group
+        return group is not None and any(
+            member.oco_group == group and member.outcome["status"] == "unknown"
+            for member in self.resting_entries
+        )
+
     async def observe(self, entry):
         book = self.runtime.book
-        if not book or not entry.consistent(book, self.instrument):
+        if not book or not entry.consistent(book, self.instrument, observing=True):
             return
         await self.read_entry(entry)
         if prior := self.cancellations.pop(entry.broker_id, None):
@@ -355,7 +397,7 @@ class RestingExecution(DemoExecution):
                 entry.cancellation = prior["command_id"]
             else:
                 entry.last_cancel = self.boundary
-        if entry.reserved_cancel and (not entry.active or self.execution.retain_entries):
+        if entry.reserved_cancel and (not entry.active or self.retained(entry)):
             identity = entry.reserved_cancel["command_id"]
             entry.reserved_cancel = None
             await self.record(
@@ -398,12 +440,32 @@ class RestingExecution(DemoExecution):
             await self.record(entry.identity, saved)
             entry.saved = saved
 
+    def triggered(self, group, exclude=None):
+        return group is not None and any(
+            member is not exclude
+            and member.oco_group == group
+            and (
+                member.outcome["fills"]
+                or member.outcome.get("executed_quantity")
+                or member.outcome["status"] in {"filled", "rejected"}
+            )
+            for member in self.resting_entries
+        )
+
+    def retained(self, entry):
+        return self.execution.retain_entries and not self.triggered(entry.oco_group, entry)
+
     async def cleanup(self, entry):
-        if self.execution.stop_pending or self.execution.retain_entries:
+        if self.execution.stop_pending or self.retained(entry):
             entry.replacement = None
             return
         manual = entry.signal in self.consumed
-        if manual or self.execution.stopped or self.lost_eligibility(entry):
+        if (
+            manual
+            or self.execution.stopped
+            or self.lost_eligibility(entry)
+            or self.triggered(entry.oco_group, entry)
+        ):
             entry.replacement = None
             if entry.active and entry.broker_id not in self.runtime.manual_cancels:
                 await self.cancel(entry, self.boundary)
@@ -509,8 +571,8 @@ class RestingExecution(DemoExecution):
 
     def specification(self, command):
         order = command.order.resolve_ticks(self.tick)
-        if order.market or order.reduce_only or order.oco_group or order.strategy_exit_at_ms:
-            raise ValueError("This demo requires independent limit or stop entries")
+        if order.market or order.reduce_only or order.strategy_exit_at_ms:
+            raise ValueError("This demo requires limit or stop entries")
         side = order.side.value.upper()
         direction = self.settings["allowed_directions"]
         if direction == ("long_only" if side == "SELL" else "short_only"):
@@ -543,6 +605,7 @@ class RestingExecution(DemoExecution):
             command.order.side.value.upper(),
             spec,
             group=command.order.replace_group,
+            oco_group=command.order.oco_group,
             flat_only=command.order.only_when_flat,
         )
         prepared = await self.prepare_resting(entry, command.effective_at_ms, spec)
@@ -563,6 +626,7 @@ class RestingExecution(DemoExecution):
     def can_place(self, command, signal):
         return (
             self.eligible()
+            and not self.triggered(command.order.oco_group)
             and signal not in self.consumed
             and command.effective_at_ms == self.boundary
             and not any(e.outcome["status"] == "unknown" for e in self.resting_entries)
@@ -598,7 +662,7 @@ class RestingExecution(DemoExecution):
             and view["mode"] == "HEDGED"
             and view["permission"] == "Trading"
             and not self.execution.stop_pending
-            and not self.execution.retain_entries
+            and not self.retained(entry)
             and entry.consistent(self.runtime.book, self.instrument)
         )
 
@@ -691,10 +755,18 @@ class RestingExecution(DemoExecution):
             await self.record(identity, dict(status=status, order_id=request.order_id))
             del self.protections[identity]
 
-    async def await_response(self, command, generation, eligible):
+    def withheld(self, entry, instruction):
+        if instruction["action"] == "submit" and entry.oco_group:
+            if self.triggered(entry.oco_group, entry):
+                return dict(status="cancelled", reason="OCO sibling triggered before dispatch")
+            if self.execution.retain_entries:
+                return dict(status="cancelled", reason="Stopped before dispatch")
+        return dict(status="rejected", reason="Account or management changed")
+
+    async def await_response(self, entry, command, generation, eligible):
         async def submit():
             if generation != self.runtime.generation or not eligible():
-                return dict(status="rejected", reason="Account or management changed")
+                return self.withheld(entry, command["resting"])
             return await self.broker(command)
 
         return await self.while_observing(submit())
@@ -708,12 +780,18 @@ class RestingExecution(DemoExecution):
                 self.wake.clear()
                 if not self.runtime.current_view():
                     continue
+                observed = []
                 for entry in self.resting_entries:
-                    if not entry.consistent(self.runtime.book, self.instrument):
+                    if not entry.consistent(self.runtime.book, self.instrument, observing=True):
                         continue
                     try:
                         await self.read_entry(entry)
-                        if self.execution.stopped:
+                        observed.append(entry)
+                    except HTTPException:
+                        self.execution.status("Checking broker outcome")
+                for entry in observed:
+                    try:
+                        if self.execution.stopped or self.triggered(entry.oco_group, entry):
                             await self.cleanup(entry)
                     except HTTPException:
                         self.execution.status("Checking broker outcome")
@@ -827,6 +905,7 @@ class RestingExecution(DemoExecution):
         intent.update(
             execution_id=self.execution.run["execution_id"], entry=entry.key, signal_ms=entry.signal
         )
+        intent.update(oco_group=entry.oco_group)
         if prepared:
             view, required = prepared
             intent.update(
@@ -845,13 +924,13 @@ class RestingExecution(DemoExecution):
             entry.saved = deepcopy(entry.outcome)
             self.resting_entries.append(entry)
         if generation != self.runtime.generation or not eligible():
-            result = dict(status="rejected", reason="Account or management changed")
+            result = self.withheld(entry, instruction)
         else:
             try:
                 if prepared:
                     require_current_entry(boundary)
                     require_margin(self.runtime.current_view(), prepared[1])
-                result = await self.await_response(command, generation, eligible)
+                result = await self.await_response(entry, command, generation, eligible)
             except ValueError as exc:
                 result = dict(status="rejected", reason=str(exc))
             except HTTPException as exc:

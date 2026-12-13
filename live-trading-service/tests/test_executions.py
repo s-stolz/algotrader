@@ -130,6 +130,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         if request.url.path.startswith("/recoveries/"):
             return httpx.Response(200, json=dict(guard=None, pending=None))
         result = await self.upstream_response(request)
+        result = await self.paired_order_response(request, result)
         if request.url.path == self.path + "/commands" and hasattr(self, "release_close"):
             result = await self.acknowledge_close(request, result)
         if self.lose_fill_response and request.method == "PATCH" and self.fills:
@@ -143,6 +144,21 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
                     self.saved.append(None)
                     return httpx.Response(503)
                 self.saved.append(json.loads(request.content))
+        return result
+
+    async def paired_order_response(self, request, result):
+        if request.url.path == self.path + "/resting" and hasattr(self, "sell_admission"):
+            if json.loads(request.content)["side"] == "SELL":
+                await self.sell_admission.wait()
+        if request.url.path == "/accounts/demo-orders" and not request.url.params:
+            order = json.loads(request.content)
+            if order["side"] == "SELL" and order.get("resting", {}).get("action") == "submit":
+                if hasattr(self, "sell_response"):
+                    await self.sell_response.wait()
+                if getattr(self, "reject_sell", False):
+                    return httpx.Response(200, json=dict(status="rejected", reason="Rejected stop"))
+                if getattr(self, "lose_sell", False):
+                    return httpx.Response(503)
         return result
 
     async def upstream_response(self, request):
@@ -317,7 +333,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             )
         else:
             command = json.loads(request.content)
-            self.assertEqual(self.intents[-1]["command_id"], command["command_id"])
+            self.assertIn(command["command_id"], {i["command_id"] for i in self.intents})
             if command["close_id"] and self.blocked_close is not None:
                 self.blocked_attempts.append(command)
                 return self.blocked_close
@@ -2285,6 +2301,16 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_resting_restart_does_not_repeat_unknown_cancellation_or_cancel_retained(self):
         await self.check_restart_choice(True)
 
+    async def test_retention_releases_untriggered_reserved_cancellation(self):
+        await self.restart_entries(retained=True, cancelling=True)
+        cancel = self.history[0]["trades"][1]
+        cancel["status"] = "reserved"
+        async with self.app.router.lifespan_context(self.app):
+            identity = cancel["command_id"]
+            await self.wait_for_demo(lambda: identity in self.outcomes)
+            self.assertEqual(self.outcomes[identity]["status"], "rejected")
+            self.assertFalse(self.sent)
+
     async def test_resting_restart_dispatches_reserved_cancellation_once(self):
         await self.restart_entries(cancelling=True)
         cancel = self.history[0]["trades"][1]
@@ -2786,7 +2812,10 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def confirm_resting_protection(self, row, status):
         identity = self.sent[-1]["command_id"]
-        await self.wait_for_demo(lambda: identity in self.outcomes)
+        await self.wait_for_demo(
+            lambda: self.outcomes.get(identity, {}).get("status") == status
+            and (status != "pending" or "order_id" in self.outcomes[identity])
+        )
         initial = self.outcomes[identity]
         self.assertEqual(initial["status"], status)
         await self.facts.put(
@@ -3008,6 +3037,376 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
         (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
 
+    async def test_oco_restart_retains_partial_with_unsent_sibling(self):
+        buy = await self.restart_entries(retained=True)
+        trades = self.history[0]["trades"]
+        trades[0]["oco_group"] = "pair"
+        trades.append(
+            dict(
+                trades[0],
+                command_id=str(uuid4()),
+                entry="sell",
+                side="SELL",
+                status="cancelled",
+                reason="Service restarted before dispatch",
+                resting=dict(action="submit", kind="LIMIT", price="105"),
+            )
+        )
+        deal = dict(self.active_entry, id="55", orderId="10", positionId="35", quantity="0.02")
+        self.account.update(orders=[dict(self.active_entry, quantity="0.03")], deals=[deal])
+        async with self.app.router.lifespan_context(self.app):
+            await self.wait_for_demo(lambda: buy in self.outcomes)
+            self.assertEqual(self.outcomes[buy]["remaining"], "0.03")
+            self.assertFalse(self.intents)
+            self.assertFalse(self.sent)
+
+    async def test_oco_retain_restart_recovers_deal_and_cancels_unknown_sibling_once(self):
+        await self.check_retained_fill(0, "11", "0.05")
+
+    async def test_oco_restart_buy_partial_keeps_buy_remainder(self):
+        await self.check_retained_fill(0, "11", "0.02")
+
+    async def test_oco_restart_sell_partial_keeps_sell_remainder(self):
+        await self.check_retained_fill(1, "10", "0.02")
+
+    async def check_retained_fill(self, leg, target, quantity):
+        await self.restart_entries(retained=True)
+        trades = self.history[0]["trades"]
+        trades[0]["oco_group"] = "pair"
+        sibling = dict(
+            trades[0],
+            entry="sell",
+            side="SELL",
+            command_id=str(uuid4()),
+            resting=dict(action="submit", kind="STOP", price="95"),
+        )
+        trades.append(sibling)
+        sell = dict(
+            self.active_entry, id="11", side="SELL", price="95", clientOrderId=sibling["command_id"]
+        )
+        orders = [self.active_entry, sell]
+        filled = orders[leg]
+        identity = filled["clientOrderId"]
+        deal = dict(filled, id="55", orderId=filled["id"], positionId="35", quantity=quantity)
+        if quantity == "0.05":
+            orders.pop(leg)
+        else:
+            orders[leg] = dict(filled, quantity="0.03")
+        self.account.update(orders=orders, deals=[deal])
+        async with self.app.router.lifespan_context(self.app):
+            await self.wait_for_demo(lambda: self.sent)
+            self.assertEqual(self.outcomes[identity]["fills"][0]["deal_id"], "55")
+            self.assertEqual(
+                self.sent[0]["resting"], dict(action="cancel", target=target, remaining="0.05")
+            )
+            if quantity == "0.02":
+                self.assertEqual(self.outcomes[identity]["remaining"], "0.03")
+            self.assertEqual(self.intents[0]["execution_id"], CONFIRMATION["execution_id"])
+            self.assertEqual(len(self.sent), 1)
+            self.assertTrue(self.events.empty())
+
+    async def test_oco_retention_still_enforces_sibling_after_stop(self):
+        await self.open_pair()
+        response = await self.client.post(
+            self.path + "/stop", json=dict(CONFIRMATION, retain_entries=True)
+        )
+        response.raise_for_status()
+        self.assertEqual(len(self.sent), 2)
+        await self.facts.put(self.partial_leg(1, 152))
+        await self.wait_for_demo(lambda: len(self.sent) >= 3)
+        self.assertEqual(self.sent[2]["resting"]["target"], "10")
+        self.assertEqual(len(self.sent), 3)
+
+    async def test_oco_default_stop_cancels_both(self):
+        await self.open_pair()
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+        await self.wait_for_demo(lambda: len(self.sent) >= 4)
+        self.assertEqual({c["resting"]["target"] for c in self.sent[2:]}, {"10", "11"})
+
+    async def test_oco_rejection_cancels_the_accepted_leg(self):
+        self.reject_sell = True
+        await self.open_pair(rejected=True)
+        await self.wait_for_demo(lambda: len(self.sent) >= 3)
+        self.assertEqual(self.sent[2]["resting"]["target"], "10")
+        self.assertEqual(self.outcomes[self.sent[1]["command_id"]]["status"], "rejected")
+
+    async def test_oco_lost_first_ack_waits_for_matching_order_then_places_other_leg(self):
+        self.account.update(equity="25000", balance="25000", freeMargin="25000")
+        self.config["execution"]["allowed_directions"] = "long_and_short"
+        await self.open_entries(oco=True, unknown=True, missed=True)
+        self.assertEqual(len(self.sent), 1)
+        order = dict(
+            kind="order",
+            id="10",
+            side="BUY",
+            quantity="0.05",
+            instrumentId="7",
+            price="90250.01",
+            time=str(150 * MINUTE + 100),
+            clientOrderId=self.sent[0]["command_id"],
+        )
+        await self.facts.put([order])
+        await self.wait_for_demo(lambda: len(self.sent) == 2)
+        self.assertEqual([c["side"] for c in self.sent], ["BUY", "SELL"])
+
+    async def test_oco_partial_during_sell_admission_keeps_buy_remainder(self):
+        self.sell_admission = asyncio.Event()
+        try:
+            self.account.update(equity="25000", balance="25000", freeMargin="25000")
+            self.config["execution"]["allowed_directions"] = "long_and_short"
+            await self.open_entries(oco=True, missed=True)
+            await self.wait_for_demo(lambda: len(self.intents) == 2)
+            buy, sell = [intent["command_id"] for intent in self.intents]
+            self.orders = [
+                dict(
+                    kind="order",
+                    id="10",
+                    instrumentId="7",
+                    side="BUY",
+                    price="90250.01",
+                    clientOrderId=buy,
+                )
+            ]
+            await self.facts.put(self.partial_leg(0, 152))
+            await self.wait_for_demo(lambda: self.outcomes[buy]["status"] == "partial")
+        finally:
+            self.sell_admission.set()
+        await self.wait_for_demo(
+            lambda: self.outcomes.get(sell, {}).get("status") in {"cancelled", "rejected"}
+        )
+        self.assertEqual(self.outcomes[sell]["status"], "cancelled")
+        self.assertNotIn("order_id", self.outcomes[sell])
+        self.assertEqual(self.outcomes[buy]["remaining"], "0.03")
+        self.assertEqual([command["command_id"] for command in self.sent], [buy])
+
+    async def test_oco_partial_before_sell_rejection_cancels_buy_remainder(self):
+        self.reject_sell = True
+        await self.partial_before_sell_failure("rejected")
+        await self.wait_for_demo(lambda: len(self.sent) >= 3)
+        self.assertEqual(
+            [command["resting"] for command in self.sent[2:]],
+            [dict(action="cancel", target="10", remaining="0.03")],
+        )
+
+    async def test_oco_partial_before_lost_sell_reply_waits_for_sell_readback(self):
+        self.lose_sell = True
+        await self.partial_before_sell_failure("unknown")
+        self.assertEqual(len(self.sent), 2)
+        await self.facts.put(self.orders[1:])
+        await self.wait_for_demo(lambda: len(self.sent) >= 3)
+        self.assertEqual(
+            [command["resting"] for command in self.sent[2:]],
+            [dict(action="cancel", target="11", remaining="0.05")],
+        )
+
+    async def partial_before_sell_failure(self, expected):
+        self.sell_response = asyncio.Event()
+        try:
+            await self.open_pair(rejected=True)
+            buy, sell = [command["command_id"] for command in self.sent]
+            await self.facts.put(self.partial_leg(0, 152))
+            await self.wait_for_demo(lambda: self.outcomes[buy]["status"] == "partial")
+        finally:
+            self.sell_response.set()
+        await self.wait_for_demo(lambda: self.outcomes[sell]["status"] == expected)
+
+    async def test_oco_buy_partial_cancels_sell_before_sell_ack(self):
+        await self.check_partial_before_sell_ack(0, "11")
+
+    async def test_oco_sell_partial_cancels_buy_before_sell_ack(self):
+        await self.check_partial_before_sell_ack(1, "10")
+
+    async def check_partial_before_sell_ack(self, leg, target):
+        self.sell_response = asyncio.Event()
+        try:
+            await self.open_pair()
+            await self.facts.put(self.partial_leg(leg, 152))
+            await self.wait_for_demo(lambda: len(self.sent) >= 3)
+            self.assertEqual(
+                [c["resting"] for c in self.sent[2:]],
+                [dict(action="cancel", target=target, remaining="0.05")],
+            )
+            self.assertEqual(self.outcomes[self.sent[leg]["command_id"]]["remaining"], "0.03")
+        finally:
+            self.sell_response.set()
+
+    async def test_oco_both_fills_recovered_together_cancel_remaining_quantities(self):
+        await self.open_pair()
+        await self.facts.put([*self.partial_leg(0, 152), *self.partial_leg(1, 159)])
+        await self.wait_for_demo(lambda: len(self.sent) >= 4)
+        self.assertEqual(
+            {(c["resting"]["target"], c["resting"]["remaining"]) for c in self.sent[2:]},
+            {("10", "0.03"), ("11", "0.03")},
+        )
+        view = (
+            (await self.client.get("/account?environment=demo&account_id=42"))
+            .raise_for_status()
+            .json()
+        )
+        self.assertEqual(
+            {(p["side"], p["quantity"]) for p in view["positions"]},
+            {("BUY", "0.02"), ("SELL", "0.02")},
+        )
+
+    async def test_oco_recovered_netted_reversal_is_flat_with_two_deals(self):
+        await self.restart_entries(retained=True)
+        trades = self.history[0]["trades"]
+        trades[0].update(
+            oco_group="pair", resting=dict(action="submit", kind="STOP", price="90250.01")
+        )
+        sibling = dict(
+            trades[0],
+            entry="sell",
+            side="SELL",
+            command_id=str(uuid4()),
+            resting=dict(action="submit", kind="STOP", price="89749.99"),
+        )
+        trades.append(sibling)
+        buy = dict(
+            self.active_entry,
+            id="55",
+            orderId="10",
+            positionId="35",
+            price="90251",
+            time=152 * MINUTE,
+        )
+        sell = dict(
+            buy,
+            id="56",
+            orderId="11",
+            side="SELL",
+            price="89749",
+            time=159 * MINUTE,
+            clientOrderId=sibling["command_id"],
+        )
+        self.account.update(mode="NETTED", time=160 * MINUTE, orders=[], deals=[sell, buy])
+        async with self.app.router.lifespan_context(self.app):
+            await self.wait_for_demo(lambda: len(self.outcomes) == 2)
+            self.assertEqual(
+                [self.outcomes[t["command_id"]]["fills"][0]["deal_id"] for t in trades],
+                ["55", "56"],
+            )
+            view = (
+                (await self.client.get("/account?environment=demo&account_id=42"))
+                .raise_for_status()
+                .json()
+            )
+            self.assertEqual(view["mode"], "NETTED")
+            self.assertEqual(view["positions"], [])
+            self.assertEqual({deal["id"] for deal in view["deals"]}, {"55", "56"})
+            self.assertFalse(self.sent)
+
+    async def test_oco_deal_precedes_the_updated_broker_order(self):
+        await self.open_pair()
+        deal, position, order = self.partial_leg(1, 152)
+        await self.facts.put([deal])
+        await self.wait_for_demo(lambda: len(self.sent) >= 3)
+        self.assertEqual(self.sent[2]["resting"]["target"], "10")
+        self.assertEqual(self.outcomes[self.sent[1]["command_id"]]["remaining"], "0.03")
+        await self.facts.put([position, order])
+        await self.wait_for_demo(self.facts.empty)
+        self.assertEqual(len(self.sent), 3)
+
+    async def test_oco_terminal_executed_quantity_precedes_late_deal(self):
+        await self.open_pair()
+        response = await self.client.post(
+            self.path + "/stop", json=dict(CONFIRMATION, retain_entries=True)
+        )
+        response.raise_for_status()
+        await self.facts.put(
+            [
+                dict(
+                    kind="removeOrder",
+                    id="10",
+                    status="cancelled",
+                    executedQuantity="0.02",
+                    time=str(153 * MINUTE),
+                ),
+            ]
+        )
+        await self.wait_for_demo(lambda: len(self.sent) >= 3)
+        self.assertEqual(self.sent[2]["resting"]["target"], "11")
+        identity = self.sent[0]["command_id"]
+        self.assertEqual(self.outcomes[identity]["fills"], [])
+        await self.facts.put(self.partial_leg(0, 152)[:2])
+        await self.wait_for_demo(lambda: self.outcomes[identity]["fills"])
+        self.assertEqual(self.outcomes[identity]["fills"][0]["deal_id"], "55")
+        self.assertEqual(len(self.sent), 3)
+
+    async def open_pair(self, rejected=False):
+        self.account.update(equity="25000", balance="25000", freeMargin="25000")
+        self.config["execution"]["allowed_directions"] = "long_and_short"
+        await self.open_entries(oco=True, missed=True)
+        await self.wait_for_demo(lambda: len(self.sent) >= 2)
+        self.assertEqual([i["oco_group"] for i in self.intents[:2]], ["range", "range"])
+        self.assertEqual(
+            [c["resting"] for c in self.sent[:2]],
+            [
+                dict(action="submit", kind="STOP", price="90250.01"),
+                dict(action="submit", kind="STOP", price="89749.99"),
+            ],
+        )
+        self.orders = [
+            dict(
+                kind="order",
+                id=str(10 + i),
+                instrumentId="7",
+                quantity="0.05",
+                clientOrderId=c["command_id"],
+                side=c["side"],
+                price=c["resting"]["price"],
+                time=str(150 * MINUTE + 100),
+            )
+            for i, c in enumerate(self.sent[:2])
+        ]
+        if rejected:
+            await self.facts.put(self.orders[:1])
+            return
+        await self.facts.put(self.orders)
+        await self.wait_for_demo(
+            lambda: all(
+                self.outcomes.get(row["clientOrderId"], {}).get("status") == "accepted"
+                for row in self.orders
+            )
+        )
+
+    def partial_leg(self, leg, minute):
+        order = self.orders[leg]
+        row = dict(
+            instrumentId="7",
+            side=order["side"],
+            quantity="0.02",
+            time=str(minute * MINUTE),
+            price="90251" if not leg else "89749",
+        )
+        return [
+            dict(row, kind="deal", id=str(55 + leg), orderId=order["id"], positionId=str(35 + leg)),
+            dict(row, kind="position", id=str(35 + leg)),
+            dict(order, quantity="0.03", time=row["time"]),
+        ]
+
+    async def test_oco_partial_cancels_only_sibling_then_late_reversal_cancels_both(self):
+        await self.open_pair()
+        touch = dict(candle(151), o=90238, h=90250.01, l=90222, c=90243)
+        await self.events.put([("151-0", touch)])
+        await self.wait_for_demo(self.events.empty)
+        self.assertEqual(len(self.sent), 2)
+        await self.facts.put(self.partial_leg(0, 152))
+        await self.wait_for_demo(lambda: len(self.sent) >= 3)
+        self.assertEqual(
+            self.sent[2]["resting"], dict(action="cancel", target="11", remaining="0.05")
+        )
+        await self.facts.put(self.partial_leg(1, 159))
+        await self.wait_for_demo(lambda: len(self.sent) >= 4)
+        self.assertEqual(
+            self.sent[3]["resting"], dict(action="cancel", target="10", remaining="0.03")
+        )
+        self.assertEqual(
+            [self.outcomes[c["command_id"]]["fills"][0]["deal_id"] for c in self.sent[:2]],
+            ["55", "56"],
+        )
+        self.assertEqual(len(self.sent), 4)
+
     def tier_setup(self, declared):
         self.config.update(
             strategy_id="tier_test",
@@ -3068,6 +3467,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def open_entries(
         self,
         group=False,
+        oco=False,
         unknown=False,
         replace=False,
         amend=False,
@@ -3083,7 +3483,13 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             strategy_version=1,
             execution_mode="orders",
             parameters=dict(
-                group=group, replace=replace, amend=amend, merge=merge, cancel=cancel, revise=revise
+                oco=oco,
+                group=group,
+                replace=replace,
+                amend=amend,
+                merge=merge,
+                cancel=cancel,
+                revise=revise,
             ),
         )
         self.config["execution"].update(
@@ -3105,7 +3511,9 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         if blocked:
             return
         if unknown:
-            self.assertEqual(self.outcomes[self.sent[0]["command_id"]]["status"], "unknown")
+            await self.wait_for_demo(
+                lambda: self.outcomes.get(self.sent[0]["command_id"], {}).get("status") == "unknown"
+            )
         if missed:
             return
         await self.facts.put(
@@ -3171,10 +3579,31 @@ def replacement_strategy(replace, revise):
     return instructions
 
 
+def paired_stops(boundary, *_):
+    from domain.enums import OrderSide
+    from domain.orders import OrderAction, OrderCommand, StopMarketOrder
+
+    if boundary != 150 * MINUTE:
+        return []
+    return [
+        OrderCommand(
+            boundary,
+            OrderAction.SUBMIT,
+            key,
+            StopMarketOrder(key, side, level, 1, oco_group="range"),
+        )
+        for key, side, level in (
+            ("buy", OrderSide.BUY, 90250.01),
+            ("sell", OrderSide.SELL, 89749.99),
+        )
+    ]
+
+
 @register_strategy("resting_test", execution_mode="orders", provides=("stop_loss",))
 def resting_strategy(
     *,
     group: bool = False,
+    oco: bool = False,
     replace: bool = False,
     amend: bool = False,
     merge: bool = False,
@@ -3265,6 +3694,7 @@ def resting_strategy(
         return []
 
     decide = replacement_strategy(replace, revise) if cancel or revise else instructions
+    decide = paired_stops if oco else decide
     model = BarStrategyModel((), ())
     return StrategyDefinition(
         "resting_test",

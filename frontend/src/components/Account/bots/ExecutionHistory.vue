@@ -93,6 +93,9 @@ const timestamp = new Intl.DateTimeFormat(undefined, {
                     >· {{ trade.remaining }} remaining</template
                   >
                 </small>
+                <small v-if="trade.oco_group"
+                  >OCO · {{ trade.oco_group }}</small
+                >
                 <small v-if="trade.resting.expiry"
                   >Expiry · {{ timestamp.format(trade.resting.expiry) }}</small
                 >

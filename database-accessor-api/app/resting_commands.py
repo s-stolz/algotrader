@@ -35,6 +35,8 @@ commands = Table(
     Column("boundary_at", DateTime(timezone=True)),
     Column("signal_at", DateTime(timezone=True)),
     Column("entry", String),
+    Column("oco_group", String),
+    Column("executed_quantity", number),
     Column("action", String),
     Column("side", String),
     Column("quantity", number),
@@ -78,6 +80,7 @@ class Intent(BaseModel):
     boundary_ms: int
     signal_ms: int
     entry: str
+    oco_group: str | None = Field(default=None, min_length=1)
     side: Literal["BUY", "SELL"]
     quantity: Units
     resting: Instruction
@@ -94,6 +97,7 @@ class Outcome(BaseModel):
     reason: str | None = None
     remaining: Units | None = None
     fills: list[Fill] = []
+    executed_quantity: Units | None = None
     consumed: bool | None = None
 
 
@@ -146,6 +150,7 @@ async def reserve(db, command: Intent):
                 boundary_at=instant(command.boundary_ms),
                 signal_at=instant(command.signal_ms),
                 entry=command.entry,
+                oco_group=command.oco_group,
                 side=command.side,
                 quantity=Decimal(command.quantity),
                 equity=decimal(command.equity),
@@ -167,6 +172,27 @@ async def reserve(db, command: Intent):
     except IntegrityError as exc:
         await db.rollback()
         raise HTTPException(409, "Instruction already reserved") from exc
+
+
+async def sibling_triggered(db, original):
+    group = original["oco_group"]
+    if not group:
+        return False
+    sibling = (
+        select(commands.c.command_id)
+        .filter_by(
+            execution_id=original["execution_id"],
+            action="submit",
+            oco_group=group,
+        )
+        .where(
+            commands.c.command_id != original["command_id"],
+            commands.c.status.in_(("filled", "rejected"))
+            | (commands.c.executed_quantity > 0)
+            | select(fills).where(fills.c.resting_command_id == commands.c.command_id).exists(),
+        )
+    )
+    return (await db.execute(sibling)).first() is not None
 
 
 async def new_fills(db, account, prior, outcome):
@@ -223,6 +249,13 @@ async def record(db, account, eligible, command_id, outcome: Outcome):
         "filled",
     ):
         raise HTTPException(409, "Terminal order changed")
+    executed = decimal(outcome.executed_quantity)
+    if executed is not None and (
+        prior["action"] != "submit"
+        or not order_id
+        or not 0 < executed <= Decimal(prior["quantity"])
+    ):
+        raise HTTPException(409, "Invalid executed quantity")
     additions = await new_fills(db, account, prior, outcome)
     try:
         if additions:
@@ -232,6 +265,8 @@ async def record(db, account, eligible, command_id, outcome: Outcome):
             .filter_by(command_id=command_id)
             .values(
                 status=outcome.status,
+                executed_quantity=max(executed or 0, Decimal(prior["executed_quantity"] or 0))
+                or None,
                 order_id=order_id,
                 remaining=decimal(outcome.remaining),
                 reason=outcome.reason,
@@ -270,7 +305,7 @@ def trade_snapshot(row):
             currency=row["currency"],
             valuation_ms=timestamp(row["valued_at"]),
         )
-    for key in ("order_id", "reason", "remaining", "consumed"):
+    for key in ("order_id", "reason", "remaining", "consumed", "oco_group", "executed_quantity"):
         if row[key] is not None:
             trade[key] = wire(row[key])
     instruction = {

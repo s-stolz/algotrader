@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import dataclass
+from decimal import Decimal
 
 from resting_execution import Entry, RestingExecution
 from workspace import Runtime
@@ -28,7 +29,7 @@ class StoppedRun:
 
 
 def restore_entry(trade):
-    fields = ("order_id", "remaining", "status", "reason", "fills", "consumed")
+    fields = ("order_id", "remaining", "status", "reason", "fills", "consumed", "executed_quantity")
     outcome = {k: trade[k] for k in fields if k in trade}
     return Entry(
         trade["entry"],
@@ -37,6 +38,8 @@ def restore_entry(trade):
         trade["resting"],
         trade["quantity"],
         identity=trade["command_id"],
+        executed=Decimal(trade.get("executed_quantity", "0")),
+        oco_group=trade.get("oco_group"),
         outcome=outcome,
         saved=deepcopy(outcome),
     )

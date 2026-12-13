@@ -297,6 +297,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 entry="buy",
                 side="BUY",
                 quantity="0.05",
+                oco_group="range:150",
                 equity="42.000000000000000001",
                 currency="USD",
                 valuation_ms=run["started_ms"],
@@ -314,6 +315,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             result: dict = dict(
                 status="partial",
                 order_id="9007199254740993",
+                executed_quantity="0.02",
                 remaining="0.03",
                 fills=[
                     dict(
@@ -337,6 +339,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             fill = result["fills"][0]
             for changes in (
                 dict(fills=[]),
+                dict(executed_quantity="0.06"),
                 dict(fills=[dict(fill, price="101.75")]),
                 dict(fills=[dict(fill, order_id="11")]),
                 dict(fills=[dict(fill, time=fill["time"] + 1)]),
@@ -415,6 +418,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 boundary_ms=run["started_ms"] + 1,
                 signal_ms=run["started_ms"] + 1,
                 entry="buy",
+                oco_group="range",
                 side="BUY",
                 quantity="0.05",
                 resting=dict(action="submit", kind="LIMIT", price="101.75"),
@@ -423,11 +427,21 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             reserved = dict(
                 intent,
                 entry="other",
+                oco_group=None,
                 command_id="b01e6589-8411-41c5-b487-011b5e3fc68a",
                 reserve_only=True,
             )
             response = await client.post(path + "/1/resting", json=reserved)
             self.assertEqual(response.raise_for_status().json()["status"], "reserved")
+            sibling = dict(
+                reserved,
+                entry="sell",
+                side="SELL",
+                oco_group="range",
+                command_id="d01e6589-8411-41c5-b487-011b5e3fc68a",
+                resting=dict(action="submit", kind="LIMIT", price="105"),
+            )
+            (await client.post(path + "/1/resting", json=sibling)).raise_for_status()
             stop = path + "/1/stop"
             (await client.post(stop, json=dict(start, retain_entries=True))).raise_for_status()
             self.assertTrue((await client.post(stop, json=start)).json()["retain_entries"])
@@ -436,7 +450,8 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(accounts, [dict(environment="demo", account_id="42")])
                 history = (await client.get(path)).json()[0]["history"][0]
                 self.assertTrue(history["retain_entries"])
-                self.assertEqual([t["status"] for t in history["trades"]], ["pending", "rejected"])
+                statuses = {t["entry"]: t["status"] for t in history["trades"]}
+                self.assertEqual(statuses, dict(buy="pending", other="rejected", sell="cancelled"))
                 self.assertEqual(
                     history["trades"][1]["reason"], "Service restarted before dispatch"
                 )

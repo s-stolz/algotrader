@@ -48,6 +48,10 @@ const entries = computed(() => pendingEntries(props.bot.history![0]));
     <p v-if="!cancel">
       Retained entries can fill after Stop under execution
       {{ bot.history?.length }}.
+      <template v-if="entries.some((entry) => entry.oco_group)">
+        A fill still triggers a request to cancel linked orders. Both can fill
+        before cancellation.
+      </template>
     </p>
   </template>
   <p v-else>No pending entries for this execution.</p>

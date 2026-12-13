@@ -17,8 +17,8 @@ export function pendingEntries(run: BotExecution) {
 }
 
 export function cancellationResults(run: BotExecution) {
-  if (run.ended_ms === null || run.retain_entries) return [];
-  return pendingEntries(run).map((entry) => {
+  if (run.ended_ms === null) return [];
+  return pendingEntries(run).flatMap((entry) => {
     const cancel = run.trades
       ?.slice()
       .reverse()
@@ -28,6 +28,7 @@ export function cancellationResults(run: BotExecution) {
           trade.resting.target === entry.order_id &&
           entry.order_id,
       );
+    if (run.retain_entries && (!entry.oco_group || !cancel)) return [];
     const outcome = cancel?.status ?? 'unresolved';
     const reason = cancel?.reason ? ' · ' + cancel.reason : '';
     return 'Cancel ' + (entry.order_id ?? 'entry') + ' · ' + outcome + reason;
