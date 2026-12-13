@@ -10,17 +10,16 @@ const entries = computed(() => pendingEntries(props.bot.history![0]));
 </script>
 <template>
   <h3>Execution {{ bot.history?.length }}</h3>
-  <p v-if="bot.demo_orders && !bot.open_positions">
-    Position details unavailable. Open positions keep their broker protections.
-    Active strategy management ends.
-  </p>
-  <p v-else>
+  <p>
     {{
-      bot.open_positions?.length === 1
-        ? '1 managed position stays'
-        : (bot.open_positions?.length ?? 0) + ' managed positions stay'
+      bot.demo_orders && !bot.open_positions
+        ? 'Position details unavailable. Positions stay open.'
+        : bot.open_positions?.length === 1
+          ? '1 managed position stays open.'
+          : (bot.open_positions?.length ?? 0) + ' managed positions stay open.'
     }}
-    open with broker protections. Active strategy management ends.
+    Any existing broker protections remain unchanged. Active strategy management
+    ends.
   </p>
   <p
     v-for="position in bot.open_positions"

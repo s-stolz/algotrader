@@ -401,9 +401,9 @@ class RestingExecution(DemoExecution):
             book = self.runtime.book
             if book and entry.consistent(book, self.instrument):
                 entry.track_execution(book)
-            if entry.broker_id in self.runtime.manual_cancels or (
-                book and book.order_clients.get(entry.identity) in self.runtime.manual_cancels
-            ):
+                if book.order_clients.get(entry.identity) in self.runtime.manual_cancels:
+                    self.consumed.add(entry.signal)
+            if entry.broker_id in self.runtime.manual_cancels:
                 self.consumed.add(entry.signal)
         self.wake.set()
 
@@ -549,7 +549,11 @@ class RestingExecution(DemoExecution):
         )
 
     def retained(self, entry):
-        return self.execution.retain_entries and not self.triggered(entry.oco_group, entry)
+        return (
+            self.execution.retain_entries
+            and entry.signal not in self.consumed
+            and not self.triggered(entry.oco_group, entry)
+        )
 
     async def cleanup(self, entry):
         if self.execution.stop_pending or self.retained(entry):

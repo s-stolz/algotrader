@@ -29,6 +29,8 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         if request.url.path == "/accounts/actions/readback":
             status = "confirmed" if body.get("orderId") == "5" else "unknown"
             return httpx.Response(200, json=dict(status=status))
+        if body["action"] == "cancel":
+            self.assertEqual(self.record["orderId"], body["targetId"])
         self.submissions.append(body)
         return self.reply
 
@@ -65,3 +67,21 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
             await self.close_position()
             self.assertEqual(self.record["status"], status)
         self.assertEqual(self.record["reason"], "Broker account unavailable")
+
+    async def test_cancellation_binds_verified_target_before_dispatch(self):
+        intent = Intent.model_validate(
+            dict(
+                commandId=str(uuid4()),
+                environment="demo",
+                accountId="42",
+                instrumentId="7",
+                targetId="5",
+                action="cancel",
+                side="BUY",
+                remaining="0.05",
+                quantity=None,
+            )
+        )
+        result = await self.actions.submit(intent)
+        self.assertEqual(result["status"], "confirmed")
+        self.assertEqual(len(self.submissions), 1)

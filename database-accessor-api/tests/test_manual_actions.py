@@ -235,3 +235,97 @@ class ManualActionsTests(unittest.IsolatedAsyncioTestCase):
                     )
                 ).raise_for_status()
             (await client.post(url, json=cancel)).raise_for_status()
+
+    async def test_retained_cancellation_follows_the_original_consumed_signal(self):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="http://db"
+        ) as client:
+            path = "/bots/demo/42"
+            draft = dict(name="BTC", instrument_id="7", configuration={})
+            (await client.post(path, json=draft)).raise_for_status()
+            start = dict(execution_id=str(uuid4()))
+            run = (await client.post(path + "/1/start", json=start)).raise_for_status().json()
+            url = path + "/1/resting"
+            signal = run["started_ms"] + 1
+            original = str(uuid4())
+            for order, timestamp in (("10", signal), ("11", signal), ("12", signal + 1)):
+                identity = original if order == "10" else str(uuid4())
+                intent = dict(
+                    **start,
+                    command_id=identity,
+                    boundary_ms=timestamp,
+                    signal_ms=timestamp,
+                    entry=order,
+                    side="BUY",
+                    quantity="0.05",
+                    resting=dict(action="submit", kind="LIMIT", price="90000"),
+                )
+                (await client.post(url, json=intent)).raise_for_status()
+                result = dict(status="accepted", order_id=order)
+                (await client.patch(url + "/" + identity, json=result)).raise_for_status()
+            (
+                await client.post(path + "/1/stop", json=dict(start, retain_entries=True))
+            ).raise_for_status()
+            result = dict(status="cancelled", order_id="10", consumed=True)
+            (await client.patch(url + "/" + original, json=result)).raise_for_status()
+            for target, expected in (("12", 409), ("11", 200)):
+                cancel = dict(
+                    **start,
+                    command_id=str(uuid4()),
+                    boundary_ms=signal + 2,
+                    signal_ms=signal,
+                    entry=target,
+                    side="BUY",
+                    quantity="0.05",
+                    resting=dict(action="cancel", target=target, remaining="0.05"),
+                )
+                self.assertEqual((await client.post(url, json=cancel)).status_code, expected)
+
+    async def test_recover_only_verified_manual_cancellations_for_the_original_account(self):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="http://db"
+        ) as client:
+            scope = dict(environment="demo", accountId="42")
+            intent = dict(
+                **scope,
+                instrumentId="7",
+                targetId="10",
+                action="cancel",
+                side="BUY",
+                remaining="0.05",
+                quantity=None,
+            )
+
+            async def submit(**changes):
+                command = str(uuid4())
+                data = dict(intent, commandId=command, **changes)
+                (await client.post("/manual-actions", json=data)).raise_for_status()
+                return "/manual-actions/" + command
+
+            async def recovered():
+                result = await client.get("/manual-actions/cancellations", params=scope)
+                return sorted(result.raise_for_status().json())
+
+            for changes in (
+                dict(accountId="43"),
+                dict(environment="live"),
+                dict(action="close", quantity="0.05"),
+            ):
+                target = await submit(**changes)
+                (await client.patch(target, json=dict(status="confirmed"))).raise_for_status()
+            target = await submit()
+            self.assertEqual(await recovered(), [])
+            (await client.patch(target, json=dict(status="rejected"))).raise_for_status()
+            self.assertEqual(await recovered(), [])
+
+            target = await submit()
+            (
+                await client.patch(target, json=dict(status="pending", orderId="10"))
+            ).raise_for_status()
+            for status in ("pending", "unknown", "confirmed"):
+                (await client.patch(target, json=dict(status=status))).raise_for_status()
+                self.assertEqual(await recovered(), ["10"])
+            other = await submit(targetId="11")
+            (await client.patch(other, json=dict(status="confirmed"))).raise_for_status()
+            self.assertEqual(await recovered(), ["10", "11"])
+            self.assertEqual((await client.get("/manual-actions", params=scope)).json(), [])

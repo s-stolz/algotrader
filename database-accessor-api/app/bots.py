@@ -422,7 +422,7 @@ async def reserve_resting(
         entry = original.mappings().first()
         if not entry:
             raise HTTPException(409, "Order does not belong to this execution")
-        if run["retain_entries"] and not await resting_commands.sibling_triggered(db, entry):
+        if run["retain_entries"] and not await resting_commands.cancellation_required(db, entry):
             raise HTTPException(409, "Entry retained after Stop")
         await hold_order(db, environment, account_id, target)
     return dict(status=await resting_commands.reserve(db, command))

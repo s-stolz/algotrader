@@ -212,6 +212,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             "/symbols/": [dict(symbolId=7, symbolName="BTCUSD")],
             "/accounts/demo/42": self.account,
             "/manual-actions": [],
+            "/manual-actions/cancellations": getattr(self, "manual_targets", []),
         }
         if path.startswith("/manual-actions") and request.method != "GET":
             return self.manual(request)
@@ -3093,7 +3094,82 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.intents[1]["entry"], "independent")
         (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
 
-    async def test_manual_cancel_consumes_only_the_original_signal(self):
+    async def test_restart_cancels_only_retained_sibling_of_consumed_signal(self):
+        await self.restart_entries(retained=True)
+        self.account.update(orders=self.retained_siblings())
+        self.history[0]["trades"][0].update(order_id="10", status="cancelled", consumed=True)
+        await self.check_retained_sibling()
+
+    async def test_restart_after_manual_confirmation_before_observer_saves_signal(self):
+        await self.restart_entries(retained=True)
+        self.manual_targets = ["10"]
+        self.account.update(
+            orders=self.retained_siblings(),
+            orderHistory=[
+                dict(self.active_entry, status="ORDER_STATUS_CANCELLED", executedQuantity="0")
+            ],
+        )
+        await self.check_retained_sibling()
+
+    async def test_restart_during_manual_dispatch_never_repeats_target(self):
+        await self.restart_entries(retained=True)
+        self.manual_targets = ["10"]
+        self.account.update(orders=[self.active_entry, *self.retained_siblings()])
+        await self.check_retained_sibling()
+
+    async def test_manual_recovery_waits_for_matching_order_before_consuming_signal(self):
+        await self.restart_entries(retained=True)
+        self.manual_targets = ["10"]
+        siblings = self.retained_siblings()
+        self.account.update(orders=[dict(self.active_entry, instrumentId="8"), *siblings])
+        async with self.app.router.lifespan_context(self.app):
+            sibling = self.history[0]["trades"][1]["command_id"]
+            await self.wait_for_demo(lambda: sibling in self.outcomes)
+            self.assertFalse(self.outcomes[sibling].get("consumed"))
+            self.assertFalse(self.sent)
+            self.account.update(orders=[self.active_entry, *siblings])
+            refresh = "/account?refresh=true&environment=demo&account_id=42"
+            (await self.client.get(refresh)).raise_for_status()
+            await self.wait_for_demo(lambda: self.sent)
+            self.assertEqual([cmd["resting"]["target"] for cmd in self.sent], ["11"])
+
+    def retained_siblings(self):
+        trades = self.history[0]["trades"]
+        original = trades[0]
+        orders = []
+        for target, minute in (("11", 150), ("12", 151)):
+            identity = str(uuid4())
+            trades.append(
+                dict(
+                    original,
+                    entry=target,
+                    command_id=identity,
+                    signal_ms=minute * MINUTE,
+                    boundary_ms=minute * MINUTE,
+                )
+            )
+            orders.append(dict(self.active_entry, id=target, clientOrderId=identity))
+        return orders
+
+    async def check_retained_sibling(self):
+        trades = self.history[0]["trades"]
+        async with self.app.router.lifespan_context(self.app):
+            await self.wait_for_demo(lambda: self.sent)
+            self.assertEqual([cmd["resting"]["target"] for cmd in self.sent], ["11"])
+            self.assertFalse(self.outcomes[trades[2]["command_id"]].get("consumed"))
+
+    async def test_manual_cancel_after_stop_overrides_retention_for_same_signal(self):
+        await self.open_group_and_independent_entry()
+        stop = await self.client.post(
+            self.path + "/stop", json=dict(CONFIRMATION, retain_entries=True)
+        )
+        self.assertTrue(stop.raise_for_status().json()["retain_entries"])
+        await self.manual_cancel_entry()
+        await self.wait_for_demo(lambda: len(self.sent) >= 4)
+        self.assertEqual([cmd["resting"]["target"] for cmd in self.sent[3:]], ["11"])
+        self.assertFalse(self.outcomes[self.sent[2]["command_id"]].get("consumed"))
+
+    async def open_group_and_independent_entry(self):
         await self.open_entries(group=True)
         await self.advance_orders(155, 3)
         row = dict(
@@ -3108,6 +3184,9 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         await self.wait_for_demo(
             lambda: self.outcomes[self.sent[2]["command_id"]]["status"] == "accepted"
         )
+
+    async def test_manual_cancel_consumes_only_the_original_signal(self):
+        await self.open_group_and_independent_entry()
         await self.manual_cancel_entry()
         await self.wait_for_demo(lambda: len(self.sent) >= 4)
         self.assertEqual(self.sent[3]["resting"]["target"], "11")

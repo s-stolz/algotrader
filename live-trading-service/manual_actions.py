@@ -75,6 +75,13 @@ class ManualActions:
                 reason = "Account readiness check timed out. Refresh before trading."
             if reason:
                 return await self.save(client, record, dict(status="rejected", reason=reason))
+            if intent.action == "cancel":
+                # Recovery must know the verified target even if the broker reply is lost.
+                record = await self.save(
+                    client, record, dict(status="pending", orderId=intent.target_id)
+                )
+                if record["status"] in {"confirmed", "rejected"}:
+                    return record
             outcome = await self.dispatch(client, body)
             record = await self.save(client, record, outcome)
             return await self.resolve(client, record)

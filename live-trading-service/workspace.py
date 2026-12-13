@@ -327,6 +327,7 @@ class Join:
     snapshot: dict
     reply: asyncio.Future[dict]
     refresh: bool
+    manual_cancels: tuple[str, ...] = ()
 
 
 @dataclass
@@ -442,10 +443,10 @@ class Runtime:
             if reason:
                 message.admission.set_result(reason)
                 return
-            if record["action"] == "cancel":
-                self.manual_cancels.add(record["targetId"])
-                for listener in self.listeners:
-                    listener()
+        if record["action"] == "cancel" and (message.admission or record["status"] == "confirmed"):
+            self.manual_cancels.add(record["targetId"])
+            for listener in self.listeners:
+                listener()
         self.track_action(record, message.admission is not None)
         self.track_close(message)
         if self.book and not self.loading:
@@ -519,6 +520,7 @@ class Runtime:
             raise ContinuityError("Incomplete account history")
         if self.book and self.book.estimate:
             self.retained = dict(self.book.estimate.current(), stale=True)
+        self.manual_cancels.update(request.manual_cancels)
         self.book = Book(request.snapshot, self.confirmed, self.evidence)
         self.loading = True
         self.reader = asyncio.create_task(
@@ -854,7 +856,9 @@ class Supervisor:
         runtime = self.runtimes.get(f"{environment}:{account_id}")
         return runtime.reconciled_at if runtime else None
 
-    async def join(self, snapshot: dict, refresh: bool = False) -> dict:
+    async def join(
+        self, snapshot: dict, refresh: bool = False, *, manual_cancels: tuple[str, ...] = ()
+    ) -> dict:
         route = f"{snapshot['environment']}:{snapshot['accountId']}"
         if route not in self.runtimes:
             self.runtimes[route] = Runtime(
@@ -865,7 +869,8 @@ class Supervisor:
             monitor.add_done_callback(self.monitors.discard)
         runtime = self.runtimes[route]
         runtime.last_join = asyncio.get_running_loop().time()
-        request = Join(snapshot, asyncio.get_running_loop().create_future(), refresh)
+        reply = asyncio.get_running_loop().create_future()
+        request = Join(snapshot, reply, refresh, manual_cancels)
         async with asyncio.timeout(12):
             await runtime.inbox.put(request)
             return await request.reply

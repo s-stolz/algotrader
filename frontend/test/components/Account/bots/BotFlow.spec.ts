@@ -332,6 +332,9 @@ it.each(scenarios)('Start and Stop with %s', async (scenario) => {
     .trigger('click');
   await flushPromises();
   expect(document.body.textContent).toContain(
+    '1 managed position stays open. Any existing broker protections remain unchanged.',
+  );
+  expect(document.body.textContent).toContain(
     'Active strategy management ends.',
   );
   expect(document.body.textContent).toContain('35 · BUY 0.03 BTCUSD');

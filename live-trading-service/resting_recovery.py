@@ -56,8 +56,9 @@ def resume_observation(directory, url, runtime, account_id, bot, run, snapshot):
     observer = RestingExecution(directory, bot, account_id, readback)
     observer.boundary = run["ended_ms"]
     observer.resting_entries = entries
+    observer.consumed.update(entry.signal for entry in entries if entry.outcome.get("consumed"))
     for trade in trades:
         if trade["resting"]["action"] == "cancel":
             observer.cancellations[trade["resting"]["target"]] = trade
     observer.start(StoppedRun(f"{url}/{bot['id']}", bot["id"], run, runtime))
-    observer.wake.set()
+    observer.account_changed()

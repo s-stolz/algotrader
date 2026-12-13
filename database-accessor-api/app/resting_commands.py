@@ -174,7 +174,16 @@ async def reserve(db, command: Intent):
         raise HTTPException(409, "Instruction already reserved") from exc
 
 
-async def sibling_triggered(db, original):
+async def cancellation_required(db, original):
+    consumed = select(commands.c.command_id).filter_by(
+        execution_id=original["execution_id"],
+        action="submit",
+        signal_at=original["signal_at"],
+        consumed=True,
+    )
+    if (await db.execute(consumed.limit(1))).first():
+        return True
+
     group = original["oco_group"]
     if not group:
         return False

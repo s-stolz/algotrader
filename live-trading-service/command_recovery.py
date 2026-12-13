@@ -395,7 +395,7 @@ async def recover_account(
                 t["boundary_ms"] for _, run in resting.values() for t in run["trades"]
             )
             boundary = min(boundaries)
-            view = await snapshot(environment, account_id, boundary)
+            view = await snapshot(environment, account_id, boundary, restore_cancels=bool(resting))
             runtime = supervisor.runtimes[route]
             for identity, (bot, run) in list(resting.items()):
                 observe_resting(directory, url, runtime, account_id, bot, run, snapshot)

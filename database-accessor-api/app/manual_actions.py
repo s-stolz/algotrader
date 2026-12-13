@@ -59,6 +59,23 @@ async def unresolved(
     return [encode(row) for row in rows.mappings()]
 
 
+@router.get("/cancellations")
+async def cancellation_targets(
+    environment: str, account_id: str = Query(alias="accountId"), db: AsyncSession = Depends(get_db)
+) -> list[str]:
+    # The runtime binds the verified order before dispatch. Older confirmed
+    # cancellations may have reached readback without an acknowledgement.
+    targets = await db.execute(
+        text("""
+        SELECT DISTINCT target_id FROM manual_actions
+        WHERE environment = :environment AND account_id = :account
+        AND action = 'cancel' AND (order_id = target_id OR status = 'confirmed')
+    """),
+        dict(environment=environment, account=int(account_id)),
+    )
+    return [str(target) for target in targets.scalars()]
+
+
 @router.get("/{command_id}")
 async def get_action(command_id: UUID, db: AsyncSession = Depends(get_db)) -> dict:
     result = await db.execute(

@@ -159,8 +159,17 @@ async def workspace_snapshot(
     return Snapshot.model_validate(joined)
 
 
-async def recovery_snapshot(directory, supervisor, environment, account_id, boundary):
+async def recovery_snapshot(
+    directory, supervisor, environment, account_id, boundary, *, restore_cancels=False
+):
     assert supervisor
+    targets = ()
+    if restore_cancels:
+        targets = await directory.request(
+            "GET",
+            directory.database_url + "/manual-actions/cancellations",
+            params={"environment": environment, "accountId": account_id},
+        )
     data = await directory.request(
         "GET",
         directory.broker_url + snapshot_path(environment, account_id),
@@ -173,7 +182,9 @@ async def recovery_snapshot(directory, supervisor, environment, account_id, boun
         or snapshot.history_from > boundary
     ):
         raise ContinuityError
-    return await supervisor.join(snapshot.model_dump(by_alias=True), refresh=True)
+    return await supervisor.join(
+        snapshot.model_dump(by_alias=True), refresh=True, manual_cancels=tuple(targets)
+    )
 
 
 @asynccontextmanager
