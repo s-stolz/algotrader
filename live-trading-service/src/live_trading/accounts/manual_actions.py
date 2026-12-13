@@ -8,7 +8,8 @@ import httpx
 from fastapi import HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
-from workspace import Supervisor
+
+from live_trading.accounts.workspace import Supervisor
 
 Identity = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,18}$")]
 Units = Annotated[str, Field(pattern=r"^[0-9]{1,17}(\.[0-9]{1,2})?$")]

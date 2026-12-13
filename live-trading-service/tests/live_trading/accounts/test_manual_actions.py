@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
-from manual_actions import Intent, ManualActions
-from workspace import Supervisor
+from live_trading.accounts.manual_actions import Intent, ManualActions
+from live_trading.accounts.workspace import Supervisor
 
 
 class AdmissionTests(unittest.IsolatedAsyncioTestCase):

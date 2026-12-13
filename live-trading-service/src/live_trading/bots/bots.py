@@ -5,13 +5,19 @@ from contextlib import nullcontext
 from typing import Annotated, Literal
 
 import httpx
-from bot_configuration import BotName, Draft
-from candle_feed import validate_inputs
-from demo_execution import CloseDeferred
-from executions import Confirmation, Executions, StopConfirmation, describe_demo
 from fastapi import APIRouter, Depends, HTTPException, Path
 from strategies.registry import StrategyVersionUnavailableError
-from strategy_catalog import strategy_catalog
+
+from live_trading.bots.bot_configuration import BotName, Draft
+from live_trading.bots.candle_feed import validate_inputs
+from live_trading.bots.strategy_catalog import strategy_catalog
+from live_trading.execution.demo_execution import CloseDeferred
+from live_trading.execution.executions import (
+    Confirmation,
+    Executions,
+    StopConfirmation,
+    describe_demo,
+)
 
 AccountId = Annotated[str, Path(pattern=r"^[1-9][0-9]{0,18}$")]
 Environment = Literal["demo", "live"]

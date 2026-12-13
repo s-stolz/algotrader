@@ -157,7 +157,7 @@ targets in the application would change the protection guarantee.
 
 ### Replay and outstanding broker checks
 
-The [independent tier builder](../live-trading-service/tests/test_executions.py)
+The [independent tier builder](../live-trading-service/tests/live_trading/execution/test_executions.py)
 uses a 101.75 buy limit and a 99.75 stop. With 0.05 units on simulated hedged
 BTCUSD M5, 0.01 at 103.25 and 50% at 104.50 leave 0.015 untargeted. The second
 exit needs 0.025 units. Rounding to 0.02 or 0.03 changes the requested exit on a

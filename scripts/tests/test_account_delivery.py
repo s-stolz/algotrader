@@ -38,7 +38,7 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 process.wait(timeout=5)
 
     async def exercise(self, path):
-        modules = ["broker-service", "live-trading-service", "realtime-service/app"]
+        modules = ["broker-service", "live-trading-service/src", "realtime-service/app"]
         with patch.object(sys, "path", [str(ROOT / d) for d in modules] + sys.path):
             import httpx
             from app.domain.models import Tick
@@ -46,10 +46,10 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
             from app.infrastructure.ctrader_symbol_cache import SymbolCache
             from ctrader_open_api.messages import OpenApiMessages_pb2 as api
             from ctrader_open_api.messages import OpenApiModelMessages_pb2 as model
-            from main import create_app
+            from live_trading.accounts.workspace import Supervisor
+            from live_trading.main import create_app
             from redis.asyncio import Redis
             from redis.connection import Connection
-            from workspace import Supervisor
             from workspace_events import WorkspaceBridge
 
         def connect(db):
@@ -490,7 +490,7 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
         await publisher.quote(9, tick(1.20, 1.25, now + 3))
         await self.expect_value(supervisor, "equity", "67.00")
         for clock in (now + 60_003, now - 6000):
-            with patch("valuation.now_ms", return_value=clock):
+            with patch("live_trading.accounts.valuation.now_ms", return_value=clock):
                 self.assertTrue(supervisor.valuation("demo", "42")["stale"])
                 self.assertTrue(supervisor.runtimes["demo:42"].current_view()["stale"])
                 self.assertTrue((await client.get("/account")).json()["stale"])

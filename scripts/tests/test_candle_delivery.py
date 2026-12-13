@@ -54,16 +54,16 @@ class CandleDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 process.wait(timeout=5)
 
     async def exercise(self, path):
-        modules = ["live-trading-service", "broker-service"]
+        modules = ["live-trading-service/src", "broker-service"]
         with patch.object(sys, "path", [str(ROOT / d) for d in modules] + sys.path):
             from app.domain.models import Trendbar
             from app.domain.value_objects import AccountId, Timeframe
             from app.infrastructure.redis_streams_publisher import RedisStreamsPublisher
             from app.settings import Settings
-            from candle_feed import MINUTE, CandleFeed
+            from live_trading.accounts.workspace import ContinuityError
+            from live_trading.bots.candle_feed import MINUTE, CandleFeed
             from redis.asyncio import Redis
             from strategies.examples.sma_crossover import build_sma_crossover_strategy
-            from workspace import ContinuityError
 
         redis = Redis(unix_socket_path=path, decode_responses=True, protocol=2)
         self.addAsyncCleanup(redis.aclose)
@@ -128,9 +128,9 @@ class CandleDeliveryTests(unittest.IsolatedAsyncioTestCase):
                         await self.check_correction(redis, sequence, split)
 
     async def check_correction(self, redis, sequence, split):
-        from candle_feed import MINUTE, CandleFeed
         from domain.orders import OrderAction, OrderCommand
         from indicator_engine.indicators.currency_strength import CurrencyStrength
+        from live_trading.bots.candle_feed import MINUTE, CandleFeed
         from strategies.base import IndicatorFeatureRequirement
         from strategies.examples.sma_crossover import build_sma_crossover_strategy
         from strategies.orders import OrderStrategyModel

@@ -9,8 +9,9 @@ from domain.types import StrategyConfig
 from indicator_engine import get_registry
 from pydantic import BaseModel, ConfigDict, Field
 from strategies.registry import build_strategy
-from strategy_catalog import current_strategy, parameter_labels
 from strategy_engine.indicator_inputs import validate_session_timeframes
+
+from live_trading.bots.strategy_catalog import current_strategy, parameter_labels
 
 DecimalText = Annotated[str, Field(pattern=r"^[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$", max_length=64)]
 

@@ -14,7 +14,8 @@ from indicator_engine.core.history import InputHistoryPlan
 from redis.exceptions import RedisError
 from strategy_engine.evaluation import TargetDecision, evaluate_completed_bars
 from strategy_engine.warmup import compute_required_warmup_bars, timeframe_to_minutes
-from workspace import Batch, ContinuityError
+
+from live_trading.accounts.workspace import Batch, ContinuityError
 
 MINUTE = 60_000
 READ_LIMIT = 128

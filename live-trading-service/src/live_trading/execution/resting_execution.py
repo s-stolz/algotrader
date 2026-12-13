@@ -6,13 +6,14 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from command_recovery import command_evidence, position_agrees, unresolved
-from demo_execution import DemoExecution, require_current_entry
 from domain.orders import OrderAction, OrderCommand
 from domain.schedule import DAY_MS, MINUTE_MS
-from entry_protection import TIERS_UNAVAILABLE
-from entry_sizing import require_margin, size_entry
 from fastapi import HTTPException
+
+from live_trading.execution.demo_execution import DemoExecution, require_current_entry
+from live_trading.execution.entry_protection import TIERS_UNAVAILABLE
+from live_trading.execution.entry_sizing import require_margin, size_entry
+from live_trading.recovery.command_recovery import command_evidence, position_agrees, unresolved
 
 TERMINAL = {"cancelled", "expired", "filled", "rejected"}
 

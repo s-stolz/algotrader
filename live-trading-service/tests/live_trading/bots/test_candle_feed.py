@@ -3,8 +3,8 @@ import unittest
 from unittest.mock import AsyncMock
 
 import pandas as pd
-from candle_feed import MINUTE, CandleFeed
-from executions import revision
+from live_trading.bots.candle_feed import MINUTE, CandleFeed
+from live_trading.execution.executions import revision
 from strategy_engine.evaluation import OrderDecision, TargetDecision
 from strategy_engine.indicators import build_feature_frame
 from strategy_engine.order_bars import close_timestamps, feature_matrix
@@ -106,7 +106,7 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_unconfirmed_gap_cannot_seed_a_crossover(self):
-        from workspace import ContinuityError
+        from live_trading.accounts.workspace import ContinuityError
 
         candles = [
             dict(timestamp_ms=t * MINUTE, open=p, high=p, low=p, close=p, volume=1)
@@ -311,15 +311,15 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(observed[decision.boundary_ms]["indicators_available"], 1)
 
     async def test_rebuild_basket_waits_for_inputs_and_uses_only_completed_source_closes(self):
-        from demo_execution import DemoExecution
         from indicator_engine.indicators.currency_strength import CurrencyStrength
+        from live_trading.accounts.workspace import ContinuityError
+        from live_trading.execution.demo_execution import DemoExecution
         from strategies.base import (
             BarStrategyModel,
             IndicatorFeatureRequirement,
             StrategyDefinition,
         )
         from strategies.conditions import ConditionRule
-        from workspace import ContinuityError
 
         model = BarStrategyModel(
             (ConditionRule.above("strength", 0),), (ConditionRule.below("strength", 0),)
@@ -446,7 +446,7 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(feed.waiting)
 
     async def test_recovery_keeps_independent_exit_while_fx_is_late(self):
-        from demo_execution import DemoExecution
+        from live_trading.execution.demo_execution import DemoExecution
 
         directory = AsyncMock(database_url="http://db")
         redis = AsyncMock()

@@ -543,8 +543,8 @@ class DemoOrderTests(unittest.IsolatedAsyncioTestCase):
     async def test_delayed_close_acknowledgement_links_the_deal_and_allows_a_fresh_signal(self):
         live = Path(__file__).resolve().parents[4] / "live-trading-service"
         strategy = live.parent / "libs/strategy_engine/src"
-        with patch.object(sys, "path", [str(live), str(strategy), *sys.path]):
-            demo = import_module("demo_execution")
+        with patch.object(sys, "path", [str(live / "src"), str(strategy), *sys.path]):
+            demo = import_module("live_trading.execution.demo_execution")
             signals = import_module("domain.enums").StrategySignal
 
         def decide(signal, target):
@@ -673,8 +673,8 @@ class DemoOrderTests(unittest.IsolatedAsyncioTestCase):
     async def test_netted_demo_requires_verified_pair_at_preflight_and_dispatch(self):
         live = Path(__file__).resolve().parents[4] / "live-trading-service"
         strategy = live.parent / "libs/strategy_engine/src"
-        self.enterContext(patch.object(sys, "path", [str(live), str(strategy), *sys.path]))
-        demo = import_module("demo_execution")
+        self.enterContext(patch.object(sys, "path", [str(live / "src"), str(strategy), *sys.path]))
+        demo = import_module("live_trading.execution.demo_execution")
 
         async def request(method, url, **kwargs):
             result = await self.client.request(method, url, **kwargs)
@@ -722,8 +722,8 @@ class DemoOrderTests(unittest.IsolatedAsyncioTestCase):
     async def test_verified_routes_isolate_simultaneous_commands_and_readback(self):
         live = Path(__file__).resolve().parents[4] / "live-trading-service"
         strategy = live.parent / "libs/strategy_engine/src"
-        self.enterContext(patch.object(sys, "path", [str(live), str(strategy), *sys.path]))
-        demo = import_module("demo_execution")
+        self.enterContext(patch.object(sys, "path", [str(live / "src"), str(strategy), *sys.path]))
+        demo = import_module("live_trading.execution.demo_execution")
         self.enterContext(patch.object(demo, "time")).time_ns.return_value = self.now * 1_000_000
         with patch.object(CtraderClient, "_create_client"):
             second = CtraderClient(Mock(account_id="43", host_type="live", access_token="test"))

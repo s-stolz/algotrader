@@ -1,8 +1,8 @@
 import unittest
 from decimal import Decimal
 
-from entry_sizing import size_entry
-from valuation import Valuation, now_ms
+from live_trading.accounts.valuation import Valuation, now_ms
+from live_trading.execution.entry_sizing import size_entry
 
 
 class SizingTests(unittest.TestCase):

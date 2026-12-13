@@ -3,20 +3,22 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from demo_execution import DemoExecution, supported
 from domain.enums import StrategySignal
 from domain.schedule import DAY_MS, MINUTE_MS
-from netting import Netting
+from live_trading.accounts.valuation import Valuation
+from live_trading.execution.demo_execution import DemoExecution, supported
+from live_trading.execution.netting import Netting
 from strategy_engine.evaluation import TargetDecision
-from valuation import Valuation
 
 NOW = 1_750_000_000_000
 
 
 class EntryTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.enterContext(patch("demo_execution.time")).time_ns.return_value = NOW * 1_000_000
-        self.enterContext(patch("valuation.now_ms", return_value=NOW))
+        self.enterContext(
+            patch("live_trading.execution.demo_execution.time")
+        ).time_ns.return_value = (NOW * 1_000_000)
+        self.enterContext(patch("live_trading.accounts.valuation.now_ms", return_value=NOW))
         self.view: dict = dict(
             permission="Trading",
             mode="HEDGED",
@@ -121,7 +123,9 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.intents[0]["valuation_ms"], NOW)
 
     def start_netted(self):
-        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        self.enterContext(
+            patch("live_trading.execution.demo_execution.VERIFIED_NETTED", {("42", "7")})
+        )
         self.view.update(mode="NETTED", orders=[])
         self.runtime.netting_listeners = set()
         self.runtime.book = SimpleNamespace(
@@ -186,9 +190,9 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
             elif event == "external":
                 self.clear_external_order()
             elif event == "expire":
-                self.enterContext(patch("demo_execution.time")).time_ns.return_value = (
-                    NOW + MINUTE_MS
-                ) * 1_000_000
+                self.enterContext(
+                    patch("live_trading.execution.demo_execution.time")
+                ).time_ns.return_value = (NOW + MINUTE_MS) * 1_000_000
             self.demo.account_changed()
             await asyncio.sleep(0)
 

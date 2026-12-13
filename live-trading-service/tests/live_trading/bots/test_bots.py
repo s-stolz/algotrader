@@ -3,7 +3,7 @@ import unittest
 from dataclasses import replace
 
 import httpx
-from main import create_app
+from live_trading.main import create_app
 from strategies.base import IndicatorFeatureRequirement
 from strategies.examples.sma_crossover import build_sma_crossover_strategy
 from strategies.registry import register_strategy
@@ -205,7 +205,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         )
         path = "/bots/demo/42"
         with patch(
-            "bot_configuration.current_strategy",
+            "live_trading.bots.bot_configuration.current_strategy",
             return_value=RegisteredStrategy("basket", 1, basket),
         ):
             async with httpx.AsyncClient(

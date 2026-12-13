@@ -36,12 +36,12 @@ class BotDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 process.wait(timeout=5)
 
     async def exercise(self, path):
-        modules = ["live-trading-service", "realtime-service/app"]
+        modules = ["live-trading-service/src", "realtime-service/app"]
         with patch.object(sys, "path", [str(ROOT / d) for d in modules] + sys.path):
             import httpx
-            from main import create_app
+            from live_trading.accounts.workspace import Supervisor
+            from live_trading.main import create_app
             from redis.asyncio import Redis
-            from workspace import Supervisor
             from workspace_events import WorkspaceBridge
 
         def connect(db):

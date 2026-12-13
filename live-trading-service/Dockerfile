@@ -10,4 +10,4 @@ COPY libs ./libs
 COPY live-trading-service ./live-trading-service
 RUN python scripts/python_environment.py install live-trading-service
 WORKDIR /workspace/live-trading-service
-CMD ["sh", "-c", "exec uvicorn main:configured_app --factory --host 0.0.0.0 --port ${LIVE_TRADING_PORT}"]
+CMD ["sh", "-c", "exec uvicorn live_trading.main:configured_app --factory --host 0.0.0.0 --port ${LIVE_TRADING_PORT}"]

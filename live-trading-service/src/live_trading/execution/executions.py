@@ -6,18 +6,24 @@ from dataclasses import dataclass, field
 from functools import partial
 from uuid import UUID
 
-from bot_configuration import required_inputs
-from candle_feed import CandleFeed, broker_market, validate_inputs
-from demo_execution import DemoExecution, netted_verified, prepare_demo, supported
 from domain.types import StrategyConfig
-from entry_protection import TIERS_UNAVAILABLE
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from strategies.registry import StrategyVersionUnavailableError, build_strategy
-from strategy_catalog import current_strategy
 from strategy_engine.evaluation import OrderDecision, TargetDecision
 from strategy_engine.indicator_inputs import validate_session_timeframes
-from workspace import Decision, Runtime, Supervisor
+
+from live_trading.accounts.workspace import Decision, Runtime, Supervisor
+from live_trading.bots.bot_configuration import required_inputs
+from live_trading.bots.candle_feed import CandleFeed, broker_market, validate_inputs
+from live_trading.bots.strategy_catalog import current_strategy
+from live_trading.execution.demo_execution import (
+    DemoExecution,
+    netted_verified,
+    prepare_demo,
+    supported,
+)
+from live_trading.execution.entry_protection import TIERS_UNAVAILABLE
 
 logger = logging.getLogger(__name__)
 

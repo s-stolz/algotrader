@@ -132,7 +132,7 @@ test:
 	fi; \
 	if [ "$(TEST_BACKEND)" = "all" ] || [ "$(TEST_BACKEND)" = "live-trading-service" ]; then \
 		echo "Running live-trading-service tests..."; \
-		(cd live-trading-service && py_bin="$(PYTHON)"; [ ! -x "$$py_bin" ] && py_bin="python"; [ -x .venv/bin/python ] && py_bin=".venv/bin/python"; $$py_bin -m unittest discover -s tests -p "test_*.py") || status=1; \
+		(cd live-trading-service && py_bin="$(PYTHON)"; [ ! -x "$$py_bin" ] && py_bin="python"; [ -x .venv/bin/python ] && py_bin=".venv/bin/python"; PYTHONPATH=src $$py_bin -m unittest discover -s tests -t . -p "test_*.py") || status=1; \
 	fi; \
 	if [ "$(TEST_BACKEND)" = "all" ] || [ "$(TEST_BACKEND)" = "indicator_engine" ]; then \
 		echo "Running indicator_engine tests..."; \

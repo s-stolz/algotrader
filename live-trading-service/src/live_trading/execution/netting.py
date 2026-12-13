@@ -2,8 +2,8 @@
 
 from decimal import Decimal
 
-from command_recovery import correlated_order, unresolved
-from entry_protection import protection_warning
+from live_trading.execution.entry_protection import protection_warning
+from live_trading.recovery.command_recovery import correlated_order, unresolved
 
 HANDOFF = "Manual management. Waiting for a flat instrument and settled orders."
 WAITING = "Waiting for broker confirmation"

@@ -1,7 +1,7 @@
 import unittest
 
 from domain.orders import OrderProtection
-from entry_protection import entry_distances, protection_warning
+from live_trading.execution.entry_protection import entry_distances, protection_warning
 
 
 class EntryProtectionTests(unittest.TestCase):

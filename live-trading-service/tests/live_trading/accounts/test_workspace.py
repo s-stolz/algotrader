@@ -3,7 +3,7 @@ import unittest
 from decimal import Decimal
 from unittest.mock import AsyncMock
 
-from workspace import Book, Evidence, Supervisor
+from live_trading.accounts.workspace import Book, Evidence, Supervisor
 
 
 class WorkspaceTests(unittest.IsolatedAsyncioTestCase):

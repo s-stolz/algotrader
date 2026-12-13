@@ -11,11 +11,11 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
-from bot_configuration import Draft
-from main import create_app
+from live_trading.accounts.workspace import Supervisor
+from live_trading.bots.bot_configuration import Draft
+from live_trading.main import create_app
 from strategies.examples.sma_crossover import build_sma_crossover_strategy
 from strategies.registry import register_strategy
-from workspace import Supervisor
 
 MINUTE = 60_000
 PRICES = [*range(121, 100, -1), *range(102, 116), *range(114, 98, -1), *range(100, 120)]
@@ -58,7 +58,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             environment="demo",
             continuity="session",
         )
-        self.clock = self.enterContext(patch("demo_execution.time"))
+        self.clock = self.enterContext(patch("live_trading.execution.demo_execution.time"))
         self.clock.time_ns.return_value = 150 * MINUTE * 1_000_000
         self.account: dict = dict(
             accountId="42",
@@ -386,7 +386,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         return httpx.Response(200, json=result)
 
     def archive(self, example):
-        root = Path(__file__).resolve().parents[2]
+        root = Path(__file__).resolve().parents[4]
         with patch.object(sys, "path", [str(root / "backtester/src"), *sys.path]):
             catalog = importlib.import_module("adapters.strategy_catalog")
 
@@ -1111,7 +1111,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             (
                 await self.client.get("/account?refresh=true&environment=demo&account_id=42")
             ).raise_for_status()
-            with patch("workspace.time") as clock:
+            with patch("live_trading.accounts.workspace.time") as clock:
                 clock.time_ns.return_value = (150 * MINUTE + 200) * 1_000_000
                 response = await self.client.post(
                     "/actions",
@@ -1295,7 +1295,9 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_netted_restart_hands_off_late_fill_from_an_earlier_run(self):
         self.account.update(mode="NETTED")
-        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        self.enterContext(
+            patch("live_trading.execution.demo_execution.VERIFIED_NETTED", {("42", "7")})
+        )
         bot = await self.check_restart_corrections()
         self.assertIn("Manual", bot["reason"])
 
@@ -2521,7 +2523,9 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             symbols={"7": "BTCUSD", "8": "GBPEUR"},
             valuation=dict(costs="0", digits=2, routes={"7": [], "8": ["-9"]}),
         )
-        self.enterContext(patch("valuation.now_ms", return_value=150 * MINUTE))
+        self.enterContext(
+            patch("live_trading.accounts.valuation.now_ms", return_value=150 * MINUTE)
+        )
         self.redis.xrevrange.return_value = [("1-0", dict(b="1.25", a="1.26", t=str(150 * MINUTE)))]
         for account in ("demo:42", "live:23"):
             self.queues[f"account-quotes:v1:{account}:7"] = asyncio.Queue()
@@ -2532,7 +2536,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             (await client.post(live, json=dict(START, live_orders=True))).status_code, 409
         )
         routes = {("demo", "42", "8", "GBPEUR"), ("live", "23", "7", "BTCUSD")}
-        self.enterContext(patch("demo_execution.VERIFIED_ROUTES", routes))
+        self.enterContext(patch("live_trading.execution.demo_execution.VERIFIED_ROUTES", routes))
         self.assertEqual(
             (await client.post(live, json=dict(START, demo_orders=True))).status_code, 403
         )
@@ -3311,7 +3315,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def manual_cancel_entry(self):
         self.missed_close = True
-        with patch("workspace.time") as clock:
+        with patch("live_trading.accounts.workspace.time") as clock:
             clock.time_ns.return_value = (149 * MINUTE + 200) * 1_000_000
             result = await self.client.post(
                 "/actions",
@@ -4535,7 +4539,9 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_netted_partial_timed_close_preserves_only_unchanged_protection(self):
         self.account.update(mode="NETTED")
-        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        self.enterContext(
+            patch("live_trading.execution.demo_execution.VERIFIED_NETTED", {("42", "7")})
+        )
         buy = await self.submit_range_close()
         self.terminal = []
         stamp = self.cutoff + 2 * MINUTE + 100
@@ -4569,7 +4575,9 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_netted_flat_readback_waits_for_timed_close_to_settle(self):
         self.account.update(mode="NETTED")
-        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        self.enterContext(
+            patch("live_trading.execution.demo_execution.VERIFIED_NETTED", {("42", "7")})
+        )
         buy = await self.submit_range_close()
         self.rejections = []
         stamp = self.cutoff + 2 * MINUTE + 100
@@ -4834,7 +4842,9 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_netted_reconnect_keeps_native_exit_but_hands_off_external_reduction(self):
         self.account.update(mode="NETTED")
-        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        self.enterContext(
+            patch("live_trading.execution.demo_execution.VERIFIED_NETTED", {("42", "7")})
+        )
         await self.open_demo(stop="1.20")
         refresh = "/account?refresh=true&environment=demo&account_id=42"
         position = dict(self.row, stopLoss="100", symbol="BTCUSD", time=150 * MINUTE)
@@ -4880,7 +4890,9 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def check_external_order_clearance(self, reconnect):
         self.account.update(mode="NETTED")
-        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        self.enterContext(
+            patch("live_trading.execution.demo_execution.VERIFIED_NETTED", {("42", "7")})
+        )
         await self.open_entries(replace=True)
         order = dict(
             id="90",
@@ -4909,7 +4921,9 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_netted_snapshot_position_removed_during_replay_expires_earlier_signals(self):
         self.account.update(mode="NETTED")
-        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        self.enterContext(
+            patch("live_trading.execution.demo_execution.VERIFIED_NETTED", {("42", "7")})
+        )
         await self.open_entries(replace=True)
         await self.facts.put(
             [dict(kind="removeOrder", id="10", time=str(151 * MINUTE), status="cancelled")]
@@ -4964,7 +4978,9 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.history)
         self.account.update(orders=[dict(row, instrumentId="8")], session="next")
         self.redis.get.return_value = "next"
-        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        self.enterContext(
+            patch("live_trading.execution.demo_execution.VERIFIED_NETTED", {("42", "7")})
+        )
         self.release_reservation = asyncio.Event()
         await self.open_entries(replace=True, blocked=True)
         await self.wait_for_demo(lambda: self.intents)
@@ -4990,7 +5006,9 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_netted_handoff_cancels_only_confirmed_entry_during_submit(self):
         self.account.update(mode="NETTED")
-        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        self.enterContext(
+            patch("live_trading.execution.demo_execution.VERIFIED_NETTED", {("42", "7")})
+        )
         self.delayed = asyncio.Event()
         try:
             await self.open_entries(group=True)
@@ -5020,7 +5038,9 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_netted_late_fill_after_handoff_cancels_the_new_entry(self):
         self.account.update(mode="NETTED")
-        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        self.enterContext(
+            patch("live_trading.execution.demo_execution.VERIFIED_NETTED", {("42", "7")})
+        )
         await self.open_entries(replace=True)
         identity = self.sent[0]["command_id"]
         row = dict(
@@ -5060,14 +5080,16 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             take_profit=dict(mode="none"),
         )
         for pair in (("42", "8"), ("43", "7"), ("42", "7")):
-            with patch("demo_execution.VERIFIED_NETTED", {pair}):
+            with patch("live_trading.execution.demo_execution.VERIFIED_NETTED", {pair}):
                 [bot] = (await self.client.get("/bots/demo/42")).json()
                 self.assertTrue(bot["demo_orders"])
                 self.assertEqual(bot.get("netted_verified", False), pair == ("42", "7"))
 
     async def filled_netted_entry(self):
         self.account.update(mode="NETTED")
-        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        self.enterContext(
+            patch("live_trading.execution.demo_execution.VERIFIED_NETTED", {("42", "7")})
+        )
         await self.open_entries(group=True, unknown=True)
         row = dict(
             instrumentId="7", side="BUY", quantity="0.05", time=str(151 * MINUTE), price="101.75"
@@ -5169,7 +5191,11 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_netted_protection_change_hands_off_until_flat_and_settled(self):
         self.account.update(mode="NETTED")
-        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}, create=True))
+        self.enterContext(
+            patch(
+                "live_trading.execution.demo_execution.VERIFIED_NETTED", {("42", "7")}, create=True
+            )
+        )
         await self.open_entries(replace=True)
         identity = self.sent[0]["command_id"]
         row = dict(

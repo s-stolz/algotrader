@@ -7,16 +7,17 @@ from functools import partial
 from typing import Literal
 
 import httpx
-from bots import BotDirectory, bot_router
-from command_recovery import recover_account
-from executions import Executions
 from fastapi import FastAPI, HTTPException, Response
-from manual_actions import ManualActions
 from pydantic import BaseModel, ConfigDict, ValidationError
 from pydantic.alias_generators import to_camel
 from redis.asyncio import Redis
-from resting_recovery import resume_observation
-from workspace import ContinuityError, Supervisor
+
+from live_trading.accounts.manual_actions import ManualActions
+from live_trading.accounts.workspace import ContinuityError, Supervisor
+from live_trading.bots.bots import BotDirectory, bot_router
+from live_trading.execution.executions import Executions
+from live_trading.recovery.command_recovery import recover_account
+from live_trading.recovery.resting_recovery import resume_observation
 
 
 class Activity(BaseModel):

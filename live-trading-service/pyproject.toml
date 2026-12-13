@@ -15,5 +15,5 @@ dependencies = [
   "redis>=7.1.0",
 ]
 
-[tool.setuptools]
-py-modules = ["main", "workspace", "valuation", "bot_configuration", "bots", "executions", "candle_feed", "strategy_catalog", "manual_actions", "demo_execution", "command_recovery", "entry_protection", "entry_sizing", "resting_execution", "resting_recovery", "netting"]
+[tool.setuptools.packages.find]
+where = ["src"]

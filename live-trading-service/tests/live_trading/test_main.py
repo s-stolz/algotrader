@@ -1,7 +1,7 @@
 import unittest
 
 import httpx
-from main import create_app
+from live_trading.main import create_app
 
 
 class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
@@ -98,7 +98,7 @@ class ManualActionTests(unittest.IsolatedAsyncioTestCase):
         from unittest.mock import AsyncMock
         from uuid import uuid4
 
-        from workspace import Supervisor
+        from live_trading.accounts.workspace import Supervisor
 
         redis = AsyncMock()
         redis.get.return_value = "broker"
@@ -188,7 +188,7 @@ class ManualActionTests(unittest.IsolatedAsyncioTestCase):
             redis.xadd.side_effect = idle
             for _ in range(64):
                 await supervisor.report_action(dict(data, status="confirmed"))
-            with self.assertLogs("workspace", level="WARNING"):
+            with self.assertLogs("live_trading.accounts.workspace", level="WARNING"):
                 result = await client.post("/actions", json=dict(data, commandId=str(uuid4())))
             self.assertEqual(sent, [data])
             self.assertEqual(result.json()["status"], "rejected")

@@ -4,8 +4,8 @@ from copy import deepcopy
 from dataclasses import dataclass
 from decimal import Decimal
 
-from resting_execution import Entry, RestingExecution
-from workspace import Runtime
+from live_trading.accounts.workspace import Runtime
+from live_trading.execution.resting_execution import Entry, RestingExecution
 
 
 @dataclass

@@ -7,7 +7,14 @@ from dataclasses import replace
 from decimal import Decimal
 from uuid import uuid4
 
-from command_recovery import (
+from domain.enums import StrategySignal
+from domain.schedule import DAY_MS, DailyTradingSchedule
+from fastapi import HTTPException
+
+from live_trading.execution.entry_protection import EXITS, entry_distances, protection_warning
+from live_trading.execution.entry_sizing import require_margin, size_entry
+from live_trading.execution.netting import WAITING, Netting
+from live_trading.recovery.command_recovery import (
     ReadbackTimer,
     conflicts_with_outcome,
     position_agrees,
@@ -15,12 +22,6 @@ from command_recovery import (
     reconcile_fill_history,
     unresolved,
 )
-from domain.enums import StrategySignal
-from domain.schedule import DAY_MS, DailyTradingSchedule
-from entry_protection import EXITS, entry_distances, protection_warning
-from entry_sizing import require_margin, size_entry
-from fastapi import HTTPException
-from netting import WAITING, Netting
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +110,7 @@ async def prepare_demo(enabled, directory, bot, view, account, opening_deals):
         raise HTTPException(409, NETTED_UNAVAILABLE)
     if view["mode"] not in ("HEDGED", "NETTED") or not supported(bot):
         raise HTTPException(409, "Choose a supported trading account and instrument")
-    from resting_execution import RestingExecution
+    from live_trading.execution.resting_execution import RestingExecution
 
     adapter = (
         RestingExecution
