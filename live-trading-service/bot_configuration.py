@@ -125,5 +125,8 @@ class Draft(BotName):
                 "parameter_labels": parameter_labels(entry),
                 "execution": self.execution.model_dump(),
                 "execution_mode": entry.execution_mode,
+                "requires_native_take_profit_tiers": bool(
+                    strategy.metadata.get("requires_native_take_profit_tiers")
+                ),
             },
         }

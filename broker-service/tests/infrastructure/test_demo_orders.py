@@ -209,3 +209,24 @@ class DemoOrdersTests(unittest.IsolatedAsyncioTestCase):
         )
         await submit(action="protect", target="31", remaining="0.05", stop="98.25")
         self.assertEqual((sent[-1].positionId, sent[-1].stopLoss), (31, 98.25))
+
+    def test_native_target_binding_has_no_per_target_quantity(self):
+        book = api.ProtoOAReconcileRes(ctidTraderAccountId=42)
+        for message in (
+            api.ProtoOANewOrderReq(),
+            api.ProtoOAAmendOrderReq(),
+            api.ProtoOAAmendPositionSLTPReq(),
+            book.order.add(),
+            book.position.add(),
+        ):
+            with self.subTest(message=type(message).__name__):
+                fields = message.DESCRIPTOR.fields
+                targets = [
+                    f for f in fields if "profit" in f.name.lower() or "tier" in f.name.lower()
+                ]
+                self.assertIn("takeProfit", {f.name for f in targets})
+                for field in targets:
+                    self.assertIn(field.name, {"takeProfit", "relativeTakeProfit"})
+                    setattr(message, field.name, 105)
+                    self.assertTrue(message.HasField(field.name))
+                    self.assertEqual(getattr(message, field.name), 105)

@@ -2,6 +2,11 @@
 
 from decimal import ROUND_HALF_UP, Decimal
 
+TIERS_UNAVAILABLE = (
+    "Native take-profit tiers are unavailable. "
+    "The installed cTrader binding supports one target for the entire position."
+)
+
 EXITS = (
     ("stop_loss", "stop_distance", "stopLoss", "Stop-loss", -1),
     ("take_profit", "target_distance", "takeProfit", "Take-profit", 1),

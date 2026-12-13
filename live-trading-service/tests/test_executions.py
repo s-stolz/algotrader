@@ -207,7 +207,13 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             ]
         elif path == "/bots/demo/42":
             result = [
-                dict(id=1, instrument_id="7", configuration=self.config, history=self.history)
+                dict(
+                    id=1,
+                    environment="demo",
+                    instrument_id="7",
+                    configuration=self.config,
+                    history=self.history,
+                )
             ]
         elif path == "/markets":
             result = [
@@ -2808,6 +2814,63 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
         (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
 
+    def tier_setup(self, declared):
+        self.config.update(
+            strategy_id="tier_test",
+            strategy_version=1,
+            execution_mode="orders",
+            parameters=dict(declared=declared),
+        )
+        self.config["execution"].update(
+            sizing=dict(mode="units", value="0.05", leverage="1"),
+            stop_loss=dict(mode="strategy"),
+            take_profit=dict(mode="strategy"),
+        )
+        self.intents = []
+        self.sent = []
+        self.outcomes = {}
+        self.facts = asyncio.Queue()
+        self.entry_result = None
+        self.minute = 149
+
+    async def test_review_explains_why_native_tiers_block_start(self):
+        self.tier_setup(True)
+        draft = dict(self.config, name="Tiers", instrument_id="7")
+        del draft["symbol"], draft["execution_mode"]
+        result = await self.client.post("/bots/demo/42/preview", json=draft)
+        review = result.raise_for_status().json()
+        self.assertIn("Native take-profit tiers", review["start_restriction"])
+        self.config.update(review["configuration"])
+        [bot] = (await self.client.get("/bots/demo/42")).json()
+        self.assertEqual(bot["start_restriction"], review["start_restriction"])
+
+    async def test_declared_native_tiers_block_start_before_recording_a_run(self):
+        self.tier_setup(True)
+        result = await self.client.post(
+            self.path + "/start", json=dict(CONFIRMATION, demo_orders=True)
+        )
+        self.assertEqual(result.status_code, 409, result.text)
+        self.assertIn("Native take-profit tiers", result.json()["detail"])
+        self.assertFalse(self.history)
+        self.assertFalse(self.intents)
+
+    async def test_dynamic_native_tiers_withhold_the_entire_entry_decision(self):
+        self.tier_setup(False)
+        (
+            await self.client.post(self.path + "/start", json=dict(CONFIRMATION, demo_orders=True))
+        ).raise_for_status()
+        await self.advance_orders(150, 0)
+        async with asyncio.timeout(4):
+            while True:
+                [bot] = (await self.client.get("/bots/demo/42")).json()
+                if self.sent or "Native take-profit tiers" in bot.get("reason", ""):
+                    break
+                await asyncio.sleep(0.01)
+        self.assertFalse(self.intents)
+        self.assertFalse(self.sent)
+        self.assertIn("entire position", bot["reason"])
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
     async def open_entries(
         self,
         group=False,
@@ -3016,5 +3079,46 @@ def resting_strategy(
         model.build_positions,
         order_model=OrderStrategyModel(
             lambda _, times: [c for t in times for c in decide(t)], decide
+        ),
+    )
+
+
+@register_strategy("tier_test", execution_mode="orders", provides=("stop_loss", "take_profit"))
+def tier_strategy(*, declared: bool = True):
+    from domain.enums import OrderSide
+    from domain.orders import LimitOrder, OrderAction, OrderCommand, OrderProtection, TakeProfitTier
+    from strategies.base import BarStrategyModel, StrategyDefinition
+    from strategies.orders import OrderStrategyModel
+
+    def instructions(boundary, *_):
+        if boundary != 150 * MINUTE:
+            return []
+        entry = LimitOrder("buy", OrderSide.BUY, 101.75, 1)
+        protection = OrderProtection(
+            stop_price=99.75,
+            take_profits=(
+                TakeProfitTier(103.25, quantity=0.01),
+                TakeProfitTier(104.50, fraction=0.5),
+            ),
+        )
+        return [
+            OrderCommand(boundary, OrderAction.SUBMIT, "buy", entry),
+            OrderCommand(
+                boundary,
+                OrderAction.UPDATE,
+                "buy",
+                LimitOrder("buy", OrderSide.BUY, 101.75, 1, protection=protection),
+            ),
+        ]
+
+    model = BarStrategyModel((), ())
+    return StrategyDefinition(
+        "tier_test",
+        (),
+        model.build_signals,
+        model.build_positions,
+        metadata={"requires_native_take_profit_tiers": declared},
+        order_model=OrderStrategyModel(
+            lambda _, times: [c for t in times for c in instructions(t)], instructions
         ),
     )

@@ -439,3 +439,20 @@ it('requires a matching Broker Market and preserves its timeframe through Review
     },
   });
 });
+
+it('explains unavailable native tiers in Review and blocks Start', async () => {
+  const reason = 'Native take-profit tiers are unavailable.';
+  const { drawer } = await setup('broker', [], true, undefined, reason);
+  await edit('Bot name', 'Tiers');
+  await press('Review');
+  expect(document.querySelector('.flow-facts')?.textContent).toContain(reason);
+  expect(document.body.textContent).not.toContain('Start this Bot separately');
+  await press('Create Bot');
+  expect(drawer.find('[aria-label*="Native take-profit tiers"]').exists()).toBe(
+    true,
+  );
+  expect(
+    drawer.findAll('button').find((b) => b.text() === 'Start Bot')!.element
+      .disabled,
+  ).toBe(true);
+});

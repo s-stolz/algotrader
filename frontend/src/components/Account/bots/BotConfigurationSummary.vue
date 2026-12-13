@@ -41,6 +41,9 @@ const rows = computed(() => {
       String(value),
     ]),
     ...riskRows(e),
+    ...(props.bot.start_restriction
+      ? [['Start blocked', props.bot.start_restriction]]
+      : []),
     ...rulesRows(rules),
   ];
 });

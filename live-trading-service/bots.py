@@ -7,7 +7,7 @@ import httpx
 from bot_configuration import BotName, Draft
 from candle_feed import validate_inputs
 from demo_execution import CloseDeferred
-from executions import Confirmation, Executions, StopConfirmation
+from executions import Confirmation, Executions, StopConfirmation, describe_demo
 from fastapi import APIRouter, Depends, HTTPException, Path
 from strategies.registry import StrategyVersionUnavailableError
 from strategy_catalog import strategy_catalog
@@ -105,7 +105,13 @@ def bot_router(directory: BotDirectory, executions: Executions):
     router.get(scope + "/instruments", dependencies=[Depends(directory.authorize)])(
         directory.instruments
     )
-    router.post(scope + "/preview", dependencies=[Depends(directory.authorize)])(directory.preview)
+
+    @router.post(scope + "/preview", dependencies=[Depends(directory.authorize)])
+    async def preview(draft: Draft, account_id: AccountId, environment: Environment):
+        bot = await directory.preview(draft, account_id, environment)
+        bot["environment"] = environment
+        describe_demo(bot)
+        return bot
 
     @router.get("/catalog")
     async def catalog():

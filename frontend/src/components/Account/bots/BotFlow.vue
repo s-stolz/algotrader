@@ -290,7 +290,7 @@ async function save() {
     >
     <template #footer>
       <p
-        v-if="step === 3"
+        v-if="step === 3 && !review?.start_restriction"
         class="bot-source"
         >Start this Bot separately from the Bot tab on
         {{ identity(draft.account) }}.</p

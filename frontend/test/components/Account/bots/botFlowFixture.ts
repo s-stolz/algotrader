@@ -33,6 +33,7 @@ export async function setup(
   required_inputs: string[] = [],
   demoOrders = false,
   pendingList?: Promise<void>,
+  startRestriction?: string,
 ) {
   const account = { ...defaultAccount };
   const active = { ...strategy };
@@ -87,6 +88,7 @@ export async function setup(
       const bot = {
         required_inputs,
         demo_orders: demoOrders,
+        start_restriction: startRestriction,
         name,
         instrument_id,
         history,

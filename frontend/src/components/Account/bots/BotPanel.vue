@@ -57,6 +57,7 @@ function running(bot: Bot) {
 }
 function restriction(bot: Bot) {
   if (running(bot)) return '';
+  if (bot.start_restriction) return bot.start_restriction;
   if (
     !catalog.value?.strategies.some(
       (s) =>
@@ -445,7 +446,7 @@ async function rename() {
           "
         />
         <p
-          v-if="restriction(inspected)"
+          v-if="restriction(inspected) && !inspected.start_restriction"
           class="flow-hint"
           ><b>Start unavailable</b> · {{ restriction(inspected) }}</p
         >

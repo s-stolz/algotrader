@@ -10,6 +10,7 @@ from bot_configuration import required_inputs
 from candle_feed import CandleFeed, broker_market, validate_inputs
 from demo_execution import DemoExecution, prepare_demo, supported
 from domain.types import StrategyConfig
+from entry_protection import TIERS_UNAVAILABLE
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict
 from strategies.registry import StrategyVersionUnavailableError, build_strategy
@@ -31,7 +32,7 @@ class StopConfirmation(Confirmation):
     retain_entries: bool = False
 
 
-def revision(config):
+def revision(config, demo_orders=False):
     if config["timeframe"] in ("W1", "MN1"):
         raise HTTPException(409, "Recording supports strategies on intraday and daily bars.")
     try:
@@ -45,6 +46,8 @@ def revision(config):
             entry,
         )
         validate_session_timeframes(strategy, config["timeframe"], 0)
+        if demo_orders and strategy.metadata.get("requires_native_take_profit_tiers"):
+            raise HTTPException(409, TIERS_UNAVAILABLE)
         return strategy
     except (ValueError, StrategyVersionUnavailableError) as exc:
         raise HTTPException(
@@ -159,6 +162,13 @@ class Execution:
                 await asyncio.sleep(1 if self.demo else 3)
 
 
+def describe_demo(bot):
+    if supported(bot):
+        bot["demo_orders"] = True
+        if bot["configuration"].get("requires_native_take_profit_tiers"):
+            bot["start_restriction"] = TIERS_UNAVAILABLE
+
+
 class Executions:
     def __init__(self, supervisor: Supervisor | None, account):
         self.supervisor = supervisor
@@ -170,8 +180,7 @@ class Executions:
 
     def describe(self, rows):
         for bot in rows:
-            if supported(bot):
-                bot["demo_orders"] = True
+            describe_demo(bot)
             history = bot.get("history")
             if not history or history[0]["ended_ms"] is not None:
                 continue
@@ -203,7 +212,7 @@ class Executions:
             if previous["execution_id"] == confirmation["execution_id"]:
                 return previous
         config = bot["configuration"]
-        strategy = await asyncio.to_thread(revision, config)
+        strategy = await asyncio.to_thread(revision, config, demo_orders)
         view = await self.account(environment, account_id)
         if (view["environment"], view["accountId"]) != (environment, account_id):
             raise HTTPException(403, "Trading Account unavailable")

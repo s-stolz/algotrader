@@ -132,3 +132,42 @@ reserves the largest margin required by any single sibling. Shared protection
 is authoritative on its selected side even if a strategy submits a protection
 update. Strategy-owned initial stops are resolved at submission for sizing.
 Depletion participates in both candidate OHLC paths and their closing-equity score.
+
+## Native take-profit tiers on demo Bots
+
+If a builder requires quantity-specific targets, set
+`metadata={"requires_native_take_profit_tiers": True}` on its
+`StrategyDefinition`. Review and the saved Bot explain why demo orders cannot
+start. Start checks the resolved revision again. With strategy-provided targets,
+a decision that introduces such tiers dynamically is withheld before any of its
+commands are sent. A single target with `fraction=1` uses the ordinary full-position
+take-profit field. Recording and backtests can still inspect tier instructions.
+
+### Installed binding
+
+With `ctrader-open-api` 0.9.2, `ProtoOANewOrderReq` and `ProtoOAAmendOrderReq`
+have one absolute or relative take-profit. Their volume belongs to the entry.
+`ProtoOAAmendPositionSLTPReq` has one absolute take-profit. The order and position
+rows in `ProtoOAReconcileRes` lack a list of active target prices and quantities.
+Deal history reports executed volume and price but cannot prove remaining targets.
+The [binding test](../broker-service/tests/infrastructure/test_demo_orders.py)
+checks the scalar fields. Keep native tiers disabled pending a decision on
+binding support and successful demo qualification. Splitting orders or managing
+targets in the application would change the protection guarantee.
+
+### Replay and outstanding broker checks
+
+The [independent tier builder](../live-trading-service/tests/test_executions.py)
+uses a 101.75 buy limit and a 99.75 stop. With 0.05 units on simulated hedged
+BTCUSD M5, 0.01 at 103.25 and 50% at 104.50 leave 0.015 untargeted. The second
+exit needs 0.025 units. Rounding to 0.02 or 0.03 changes the requested exit on a
+0.01 step. The demo adapter withholds the decision. In a separate backtest replay
+the first exit left 0.04, the second left 0.015 and the stop remained at 99.75
+through target replacement and clearing.
+
+No broker behavior was observed. Before enabling support, record the build,
+account mode, actual tick and volume constraints and UTC sequence on BTCUSD M5.
+Compare the requested and reconciled stops, prices and quantities after entry,
+partial and late fills, amendment rejection, replacement, clearing and reconnect.
+Check each deal against its intended exit and the untargeted remainder. Report
+any protection gap or quantity change for a user decision.

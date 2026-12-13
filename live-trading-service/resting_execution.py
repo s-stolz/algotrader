@@ -9,6 +9,7 @@ from decimal import Decimal
 from command_recovery import command_evidence, position_agrees
 from demo_execution import DemoExecution, require_current_entry
 from domain.orders import OrderAction, OrderCommand
+from entry_protection import TIERS_UNAVAILABLE
 from entry_sizing import require_margin, size_entry
 from fastapi import HTTPException
 
@@ -17,6 +18,11 @@ TERMINAL = {"cancelled", "expired", "filled", "rejected"}
 
 def price(value):
     return format(Decimal(str(value)), "f")
+
+
+def requires_tiers(protection):
+    tiers = protection.take_profits if protection else ()
+    return len(tiers) > 1 or (len(tiers) == 1 and tiers[0].fraction != 1)
 
 
 def levels(protection, settings):
@@ -35,10 +41,9 @@ def levels(protection, settings):
     if protection.stop_price and settings["stop_loss"]["mode"] == "strategy":
         result["stop"] = price(protection.stop_price)
     if protection.take_profits and settings["take_profit"]["mode"] == "strategy":
-        tier = protection.take_profits[0]
-        if len(protection.take_profits) != 1 or tier.fraction != 1:
-            raise ValueError("Native take-profit tiers require broker verification")
-        result["profit"] = price(tier.price)
+        if requires_tiers(protection):
+            raise ValueError(TIERS_UNAVAILABLE)
+        result["profit"] = price(protection.take_profits[0].price)
     return result
 
 
@@ -252,6 +257,12 @@ class RestingExecution(DemoExecution):
 
     def decide(self, target):
         self.boundary = target.boundary_ms
+        if self.settings["take_profit"]["mode"] == "strategy" and any(
+            requires_tiers(command.order.protection if command.order else command.protection)
+            for command in target.commands
+        ):
+            self.execution.status(TIERS_UNAVAILABLE)
+            return
         try:
             self.sizing_inputs = self.capture_valuation()
             self.sizing_error = ""
