@@ -572,21 +572,22 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(fresh.raise_for_status().json()["ended_ms"])
 
 
-class ExecutionUpgradeTests(TradingDatabase):
-    async def test_existing_start_and_both_commands_survive_upgrade_and_recovery(self):
+class ExecutionRecoveryTests(TradingDatabase):
+    async def test_existing_start_and_both_commands_survive_recovery(self):
         request_id = str(uuid4())
         await self.db.execute("""
             SET TIME ZONE 'America/New_York';
             INSERT INTO bots (environment, account_id, instrument_id, name, configuration)
             VALUES ('demo', 42, 7, 'Saved', '{}');
             INSERT INTO bot_executions
-                (execution_id, bot_id, environment, account_id, instrument_id,
-                 started_ms, start_reason, ended_ms, end_reason)
-            VALUES (gen_random_uuid()::text, 1, 'demo', 42, 7, 1699999998001,
-                    'Confirmed Start', 1699999999901, 'Stopped by user');
+                (request_id, bot_id, environment, account_id, instrument_id,
+                 started_at, start_reason, ended_at, end_reason)
+            VALUES (gen_random_uuid(), 1, 'demo', 42, 7, TIMESTAMPTZ '2023-11-14 22:13:18.001Z',
+                    'Confirmed Start', TIMESTAMPTZ '2023-11-14 22:13:19.901Z', 'Stopped by user');
             INSERT INTO bot_commands
-                (command_id, execution_id, boundary_ms, side, quantity, status, order_id)
-            SELECT gen_random_uuid(), execution_id, 1699999999002, 'BUY', 1, 'filled', 17
+                (command_id, execution_id, boundary_at, side, quantity, status, order_id)
+            SELECT gen_random_uuid(), execution_id, TIMESTAMPTZ '2023-11-14 22:13:19.002Z',
+                   'BUY', 1, 'filled', 17
             FROM bot_executions;
             INSERT INTO bot_fills
                 (environment, account_id, deal_id, command_id, position_id, quantity,
@@ -594,21 +595,24 @@ class ExecutionUpgradeTests(TradingDatabase):
             SELECT 'demo', 42, 19, command_id, 18, 1, 21, TIMESTAMPTZ '2023-11-14 22:13:19.003Z'
             FROM bot_commands;
         """)
-        await self.db.execute(
+        execution_id = await self.db.fetchval(
             """
             INSERT INTO bot_executions
-                (execution_id, bot_id, environment, account_id, instrument_id,
-                 started_ms, start_reason)
-            VALUES ($1, 1, 'demo', 42, 7, 1700000000123, 'Confirmed Start')
+                (request_id, bot_id, environment, account_id, instrument_id,
+                 started_at, start_reason)
+            VALUES ($1, 1, 'demo', 42, 7, TIMESTAMPTZ '2023-11-14 22:13:20.123Z',
+                    'Confirmed Start')
+            RETURNING execution_id
         """,
             request_id,
         )
         await self.db.execute(
             """
-            INSERT INTO bot_commands (command_id, execution_id, boundary_ms, side, quantity, status)
-            VALUES (gen_random_uuid(), $1, 1700000000456, 'BUY', 1, 'unknown')
+            INSERT INTO bot_commands (command_id, execution_id, boundary_at, side, quantity, status)
+            VALUES (gen_random_uuid(), $1, TIMESTAMPTZ '2023-11-14 22:13:20.456Z',
+                    'BUY', 1, 'unknown')
         """,
-            request_id,
+            execution_id,
         )
         await self.db.execute(
             """
@@ -617,9 +621,8 @@ class ExecutionUpgradeTests(TradingDatabase):
                  side, quantity, status)
             VALUES (gen_random_uuid(), $1, now(), now(), 'bid', 'submit', 'BUY', 1, 'pending')
         """,
-            request_id,
+            execution_id,
         )
-        await self.db.execute(self.upgrade)
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=self.app), base_url="http://db"
         ) as client:

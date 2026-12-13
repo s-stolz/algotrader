@@ -41,19 +41,11 @@ class TradingDatabase(unittest.IsolatedAsyncioTestCase):
         self.app = app
         self.db = db
         migrations = Path(__file__).resolve().parents[2] / "timescaledb-init/migrations"
-        for version in (25, 26, 27, 29, 30, 31, 32, 33, 34, 35):
-            await db.execute(next(migrations.glob(f"V{version:03}__*.sql")).read_text())
-
-        self.upgrade = "\n".join(
-            next(migrations.glob(f"V{version:03}__*.sql")).read_text() for version in (36, 37, 38)
-        )
+        for migration in ("V026__bot_trading.sql", "V027__manual_actions.sql"):
+            await db.execute((migrations / migration).read_text())
 
 
 class ManualActionsTests(TradingDatabase):
-    async def asyncSetUp(self):
-        await super().asyncSetUp()
-        await self.db.execute(self.upgrade)
-
     async def test_only_one_caller_can_dispatch_until_broker_resolution(self):
         path = "/manual-actions"
         data = dict(
