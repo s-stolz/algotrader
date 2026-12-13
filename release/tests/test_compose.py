@@ -41,6 +41,16 @@ class ReleaseComposeTests(unittest.TestCase):
             str(compose["services"]["realtime-service"]["healthcheck"]),
         )
 
+    def test_broker_proxy_allows_only_exact_connection_paths(self):
+        nginx = (ROOT / "release/nginx.conf").read_text()
+        broker_route = next(
+            line.split()[2] for line in nginx.splitlines() if "location ~ ^/api/broker/" in line
+        )
+        for path in ("connection", "connections"):
+            self.assertRegex(f"/api/broker/{path}", broker_route)
+        for path in ("connections/", "connections/123", "connectionss", "accounts/actions"):
+            self.assertNotRegex(f"/api/broker/{path}", broker_route)
+
     def test_only_reload_can_change_the_shared_strategy_archive(self):
         services = yaml.safe_load((ROOT / "release/compose.yaml").read_text())["services"]
         writer = services["backtester-api"]

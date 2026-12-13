@@ -41,7 +41,7 @@ export function createDevServerProxy(
     },
     '/api/broker': {
       bypass: allowRoutes(
-        /^\/api\/broker\/(connection|symbols\/|setup\/instruments\/\d+)$/,
+        /^\/api\/broker\/(connections?|symbols\/|setup\/instruments\/\d+)$/,
       ),
       target: serviceTarget(
         env,
