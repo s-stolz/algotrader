@@ -14,7 +14,7 @@ PORT = os.getenv("MANUAL_ACTIONS_TEST_PORT")
 
 
 @unittest.skipUnless(PORT, "Set MANUAL_ACTIONS_TEST_PORT for disposable localhost PostgreSQL")
-class ManualActionsTests(unittest.IsolatedAsyncioTestCase):
+class TradingDatabase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         os.environ.setdefault("TIMESCALEDB_PORT", "5432")
         from main import app, get_db
@@ -39,9 +39,18 @@ class ManualActionsTests(unittest.IsolatedAsyncioTestCase):
         app.dependency_overrides[get_db] = session
         self.addCleanup(app.dependency_overrides.pop, get_db)
         self.app = app
+        self.db = db
         migrations = Path(__file__).resolve().parents[2] / "timescaledb-init/migrations"
         for version in (25, 26, 27, 29, 30, 31, 32, 33, 34, 35):
             await db.execute(next(migrations.glob(f"V{version:03}__*.sql")).read_text())
+
+        self.upgrade = next(migrations.glob("V036__*.sql")).read_text()
+
+
+class ManualActionsTests(TradingDatabase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        await self.db.execute(self.upgrade)
 
     async def test_only_one_caller_can_dispatch_until_broker_resolution(self):
         path = "/manual-actions"
@@ -83,11 +92,11 @@ class ManualActionsTests(unittest.IsolatedAsyncioTestCase):
             path = "/bots/demo/42"
             draft = dict(name="BTC", instrument_id="7", configuration={})
             (await client.post(path, json=draft)).raise_for_status()
-            start = dict(execution_id=str(uuid4()))
+            start = dict(request_id=str(uuid4()))
             run = (await client.post(path + "/1/start", json=start)).raise_for_status().json()
             url = path + "/1/commands"
             command = dict(
-                **start,
+                execution_id=run["execution_id"],
                 command_id=str(uuid4()),
                 boundary_ms=run["started_ms"] + 1,
                 close_id="35",
@@ -125,7 +134,9 @@ class ManualActionsTests(unittest.IsolatedAsyncioTestCase):
             responses = await asyncio.gather(client.post(url, json=race), close(targetId="37"))
             self.assertEqual(sum(r.is_success for r in responses), 1)
             self.assertIn(409, [r.status_code for r in responses])
-            (await client.post(path + "/1/stop", json=start)).raise_for_status()
+            (
+                await client.post(path + "/1/stop", json=dict(execution_id=run["execution_id"]))
+            ).raise_for_status()
             self.assertEqual((await close()).status_code, 409)
             (await client.post("/bot-recovery")).raise_for_status()
             self.assertEqual((await close()).status_code, 409)
@@ -139,11 +150,11 @@ class ManualActionsTests(unittest.IsolatedAsyncioTestCase):
             path = "/bots/demo/42"
             draft = dict(name="BTC", instrument_id="7", configuration={})
             (await client.post(path, json=draft)).raise_for_status()
-            start = dict(execution_id=str(uuid4()))
+            start = dict(request_id=str(uuid4()))
             run = (await client.post(path + "/1/start", json=start)).raise_for_status().json()
             url = path + "/1/resting"
             intent: dict = dict(
-                **start,
+                execution_id=run["execution_id"],
                 command_id=str(uuid4()),
                 boundary_ms=run["started_ms"] + 1,
                 signal_ms=run["started_ms"] + 1,
@@ -158,7 +169,9 @@ class ManualActionsTests(unittest.IsolatedAsyncioTestCase):
                     url + "/" + intent["command_id"], json=dict(status="accepted", order_id="10")
                 )
             ).raise_for_status()
-            (await client.post(path + "/1/stop", json=start)).raise_for_status()
+            (
+                await client.post(path + "/1/stop", json=dict(execution_id=run["execution_id"]))
+            ).raise_for_status()
             cancel = dict(
                 intent,
                 command_id=str(uuid4()),
@@ -190,11 +203,11 @@ class ManualActionsTests(unittest.IsolatedAsyncioTestCase):
             path = "/bots/demo/42"
             draft = dict(name="BTC", instrument_id="7", configuration={})
             (await client.post(path, json=draft)).raise_for_status()
-            start = dict(execution_id=str(uuid4()))
+            start = dict(request_id=str(uuid4()))
             run = (await client.post(path + "/1/start", json=start)).raise_for_status().json()
             url = path + "/1/resting"
             intent: dict = dict(
-                **start,
+                execution_id=run["execution_id"],
                 command_id=str(uuid4()),
                 boundary_ms=run["started_ms"] + 1,
                 signal_ms=run["started_ms"] + 1,
@@ -220,7 +233,10 @@ class ManualActionsTests(unittest.IsolatedAsyncioTestCase):
                 )
             ).raise_for_status()
             (
-                await client.post(path + "/1/stop", json=dict(start, retain_entries=True))
+                await client.post(
+                    path + "/1/stop",
+                    json=dict(execution_id=run["execution_id"], retain_entries=True),
+                )
             ).raise_for_status()
             cancel = dict(
                 intent,
@@ -243,7 +259,7 @@ class ManualActionsTests(unittest.IsolatedAsyncioTestCase):
             path = "/bots/demo/42"
             draft = dict(name="BTC", instrument_id="7", configuration={})
             (await client.post(path, json=draft)).raise_for_status()
-            start = dict(execution_id=str(uuid4()))
+            start = dict(request_id=str(uuid4()))
             run = (await client.post(path + "/1/start", json=start)).raise_for_status().json()
             url = path + "/1/resting"
             signal = run["started_ms"] + 1
@@ -251,7 +267,7 @@ class ManualActionsTests(unittest.IsolatedAsyncioTestCase):
             for order, timestamp in (("10", signal), ("11", signal), ("12", signal + 1)):
                 identity = original if order == "10" else str(uuid4())
                 intent = dict(
-                    **start,
+                    execution_id=run["execution_id"],
                     command_id=identity,
                     boundary_ms=timestamp,
                     signal_ms=timestamp,
@@ -264,13 +280,16 @@ class ManualActionsTests(unittest.IsolatedAsyncioTestCase):
                 result = dict(status="accepted", order_id=order)
                 (await client.patch(url + "/" + identity, json=result)).raise_for_status()
             (
-                await client.post(path + "/1/stop", json=dict(start, retain_entries=True))
+                await client.post(
+                    path + "/1/stop",
+                    json=dict(execution_id=run["execution_id"], retain_entries=True),
+                )
             ).raise_for_status()
             result = dict(status="cancelled", order_id="10", consumed=True)
             (await client.patch(url + "/" + original, json=result)).raise_for_status()
             for target, expected in (("12", 409), ("11", 200)):
                 cancel = dict(
-                    **start,
+                    execution_id=run["execution_id"],
                     command_id=str(uuid4()),
                     boundary_ms=signal + 2,
                     signal_ms=signal,

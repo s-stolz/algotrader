@@ -50,7 +50,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
             stopped_commands=Mock(),
         )
         self.run_state = Mock(
-            stopped=False, runtime=self.runtime, url="/run", run={"execution_id": "1"}
+            stopped=False, runtime=self.runtime, url="/run", run={"execution_id": 1}
         )
         directory = SimpleNamespace(broker_url="/broker", request=self.request)
         self.settings = dict(

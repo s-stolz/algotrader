@@ -1,6 +1,6 @@
 """One market command per execution, signal and leg, with account-scoped deals."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
@@ -26,6 +26,23 @@ from sqlalchemy import (
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.types import TypeDecorator
 
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def instant(milliseconds):
+    if milliseconds is None:
+        return None
+    try:
+        return EPOCH + timedelta(milliseconds=milliseconds)
+    except OverflowError as exc:
+        raise HTTPException(422, "Invalid broker timestamp") from exc
+
+
+def timestamp(value):
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return (value - EPOCH) // timedelta(milliseconds=1)
+
 
 class ExactNumber(TypeDecorator):
     impl = Numeric
@@ -43,8 +60,8 @@ commands = Table(
     "bot_commands",
     metadata,
     Column("command_id", Uuid, primary_key=True),
-    Column("execution_id", String, ForeignKey("bot_executions.execution_id")),
-    Column("boundary_ms", BigInteger),
+    Column("execution_id", BigInteger, ForeignKey("bot_executions.execution_id")),
+    Column("boundary_at", DateTime(timezone=True)),
     Column("side", String),
     Column("quantity", number),
     Column("equity", number),
@@ -60,7 +77,7 @@ commands = Table(
 Index(
     "bot_signal_admission",
     commands.c.execution_id,
-    commands.c.boundary_ms,
+    commands.c.boundary_at,
     func.coalesce(commands.c.close_id, 0),
     unique=True,
 )
@@ -78,12 +95,13 @@ fills = Table(
     Column("executed_at", DateTime(timezone=True)),
 )
 
+ExecutionId = Annotated[int, Field(strict=True, gt=0, lt=2**53)]
 Identity = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,18}$")]
 Units = Annotated[str, Field(pattern=r"^[0-9]{1,17}(\.[0-9]{1,2})?$")]
 
 
 class Command(BaseModel):
-    execution_id: UUID
+    execution_id: ExecutionId
     command_id: UUID
     boundary_ms: int
     side: Literal["BUY", "SELL"]
@@ -123,8 +141,8 @@ async def resize_close(db, command: Command, reserved: Decimal):
         update(commands)
         .filter_by(
             command_id=command.command_id,
-            execution_id=str(command.execution_id),
-            boundary_ms=command.boundary_ms,
+            execution_id=command.execution_id,
+            boundary_at=instant(command.boundary_ms),
             side=command.side,
             close_id=int(command.close_id),
             status="pending",
@@ -161,8 +179,8 @@ async def reserve(db, command: Command):
         return await resize_close(db, command, Decimal(command.reserved_quantity))
     intent = dict(
         command_id=command.command_id,
-        execution_id=str(command.execution_id),
-        boundary_ms=command.boundary_ms,
+        execution_id=command.execution_id,
+        boundary_at=instant(command.boundary_ms),
         side=command.side,
         quantity=Decimal(command.quantity),
         **valuation,
@@ -288,7 +306,7 @@ async def attach_trades(db, saved):
     rows = await db.execute(
         select(commands)
         .where(commands.c.execution_id.in_(runs.keys()))
-        .order_by(commands.c.boundary_ms, commands.c.close_id.is_(None))
+        .order_by(commands.c.boundary_at, commands.c.close_id.is_(None))
     )
     trades = {}
     for row in rows.mappings():
@@ -301,7 +319,10 @@ async def attach_trades(db, saved):
                 valuation_ms=round(instant.timestamp() * 1000),
                 equity=format(Decimal(row["equity"]), "f"),
             )
-        trade.update(boundary_ms=row["boundary_ms"], fills=[])
+        trade.pop("boundary_at")
+        trade.update(
+            execution_id=row["execution_id"], boundary_ms=timestamp(row["boundary_at"]), fills=[]
+        )
         runs[row["execution_id"]].setdefault("trades", []).append(trade)
         trades[row["command_id"]] = trade
     if not trades:

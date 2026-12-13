@@ -1,11 +1,20 @@
 """One durable command per instruction, with broker evidence retained after Stop."""
 
-from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from app.bot_trades import Fill, Identity, Units, fills, matches_saved_fill, number
+from app.bot_trades import (
+    ExecutionId,
+    Fill,
+    Identity,
+    Units,
+    fills,
+    instant,
+    matches_saved_fill,
+    number,
+    timestamp,
+)
 from app.models import metadata
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
@@ -31,7 +40,7 @@ commands = Table(
     metadata,
     Column("sequence", BigInteger().with_variant(Integer, "sqlite"), primary_key=True),
     Column("command_id", Uuid, unique=True, nullable=False),
-    Column("execution_id", String, ForeignKey("bot_executions.execution_id")),
+    Column("execution_id", BigInteger, ForeignKey("bot_executions.execution_id")),
     Column("boundary_at", DateTime(timezone=True)),
     Column("signal_at", DateTime(timezone=True)),
     Column("entry", String),
@@ -59,7 +68,6 @@ commands = Table(
 )
 
 Price = Annotated[str, Field(pattern=r"^[0-9]+(\.[0-9]+)?$")]
-EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 class Instruction(BaseModel):
@@ -75,7 +83,7 @@ class Instruction(BaseModel):
 
 class Intent(BaseModel):
     reserve_only: bool = False
-    execution_id: UUID
+    execution_id: ExecutionId
     command_id: UUID
     boundary_ms: int
     signal_ms: int
@@ -99,21 +107,6 @@ class Outcome(BaseModel):
     fills: list[Fill] = []
     executed_quantity: Units | None = None
     consumed: bool | None = None
-
-
-def instant(milliseconds):
-    if milliseconds is None:
-        return None
-    try:
-        return EPOCH + timedelta(milliseconds=milliseconds)
-    except OverflowError as exc:
-        raise HTTPException(422, "Invalid broker timestamp") from exc
-
-
-def timestamp(value):
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
-    return (value - EPOCH) // timedelta(milliseconds=1)
 
 
 def broker_id(value):
@@ -146,7 +139,7 @@ async def reserve(db, command: Intent):
         await db.execute(
             insert(commands).values(
                 command_id=command.command_id,
-                execution_id=str(command.execution_id),
+                execution_id=command.execution_id,
                 boundary_at=instant(command.boundary_ms),
                 signal_at=instant(command.signal_ms),
                 entry=command.entry,

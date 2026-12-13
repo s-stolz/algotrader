@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import httpx
 from test_backtests_api import InMemoryAsyncSession, main
+from test_manual_actions import TradingDatabase
 
 
 class BotTests(unittest.IsolatedAsyncioTestCase):
@@ -46,19 +47,26 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         ) as client:
             for _ in range(2):
                 (await client.post(path, json=draft)).raise_for_status()
-            first = {"execution_id": "c01e6589-8411-41c5-b487-011b5e3fc68a"}
-            other = {"execution_id": "c01e6589-8411-41c5-b487-011b5e3fc68b"}
+            first = {"request_id": "c01e6589-8411-41c5-b487-011b5e3fc68a"}
+            other = {"request_id": "c01e6589-8411-41c5-b487-011b5e3fc68b"}
             start = path + "/1/start"
             result = (await client.post(start, json=first)).raise_for_status().json()
+            self.assertIsInstance(result["execution_id"], int)
+            self.assertTrue(0 < result["execution_id"] < 2**53)
+            self.assertEqual(result["request_id"], first["request_id"])
             self.assertEqual((await client.post(start, json=first)).json(), result)
             self.assertEqual((await client.post(path + "/2/start", json=other)).status_code, 409)
             stop = path + "/1/stop"
-            ended = (await client.post(stop, json=first)).raise_for_status().json()
+            target = {"execution_id": result["execution_id"]}
+            for invalid in (True, "1", 0, 2**53, first["request_id"]):
+                response = await client.post(stop, json={"execution_id": invalid})
+                self.assertEqual(response.status_code, 422)
+            ended = (await client.post(stop, json=target)).raise_for_status().json()
             self.assertGreaterEqual(ended["ended_ms"], result["started_ms"])
             self.assertEqual((await client.post(start, json=first)).json(), ended)
             restarted = (await client.post(start, json=other)).raise_for_status().json()
             self.assertIsNone(restarted["ended_ms"])
-            self.assertEqual((await client.post(stop, json=first)).json(), ended)
+            self.assertEqual((await client.post(stop, json=target)).json(), ended)
             history = (await client.get(path)).json()[0]["history"]
             self.assertEqual(history, [restarted, ended])
 
@@ -73,11 +81,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             transport=httpx.ASGITransport(app=main.app), base_url="http://db"
         ) as client:
             (await client.post(path, json=draft)).raise_for_status()
-            start = {"execution_id": "c01e6589-8411-41c5-b487-011b5e3fc68a"}
+            start = {"request_id": "c01e6589-8411-41c5-b487-011b5e3fc68a"}
             run = (await client.post(path + "/1/start", json=start)).json()
             url = path + "/1/commands"
             command = dict(
-                **start,
+                execution_id=run["execution_id"],
                 command_id="a01e6589-8411-41c5-b487-011b5e3fc68a",
                 boundary_ms=run["started_ms"] + 1,
                 side="BUY",
@@ -91,7 +99,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             (await client.post(url, json=command)).raise_for_status()
             duplicate = dict(command, command_id="b01e6589-8411-41c5-b487-011b5e3fc68a")
             self.assertEqual((await client.post(url, json=duplicate)).status_code, 409)
-            (await client.post(path + "/1/stop", json=start)).raise_for_status()
+            (
+                await client.post(path + "/1/stop", json=dict(execution_id=run["execution_id"]))
+            ).raise_for_status()
             fill = dict(
                 deal_id="9007199254740999",
                 order_id="12",
@@ -123,7 +133,14 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(trade["fills"], [fill])
             self.assertEqual(history[0]["trades"][0]["status"], "filled")
             trade = history[0]["trades"][0]
-            for field in ("currency", "valuation_ms", "equity", "quantity", "boundary_ms"):
+            for field in (
+                "execution_id",
+                "currency",
+                "valuation_ms",
+                "equity",
+                "quantity",
+                "boundary_ms",
+            ):
                 self.assertEqual(trade[field], command[field])
 
     async def test_resize_preserves_the_close_slot_until_dispatch(self):
@@ -144,11 +161,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             transport=httpx.ASGITransport(app=main.app), base_url="http://db"
         ) as client:
             (await client.post(path, json=draft)).raise_for_status()
-            start = {"execution_id": "c01e6589-8411-41c5-b487-011b5e3fc68a"}
+            start = {"request_id": "c01e6589-8411-41c5-b487-011b5e3fc68a"}
             run = (await client.post(path + "/1/start", json=start)).json()
             url = path + "/1/commands"
             command = dict(
-                **start,
+                execution_id=run["execution_id"],
                 command_id="a01e6589-8411-41c5-b487-011b5e3fc68a",
                 boundary_ms=run["started_ms"] + 1,
                 side="SELL",
@@ -212,11 +229,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         ) as client:
             for _ in range(2):
                 (await client.post(path, json=draft)).raise_for_status()
-            start = {"execution_id": "c01e6589-8411-41c5-b487-011b5e3fc68a"}
+            start = {"request_id": "c01e6589-8411-41c5-b487-011b5e3fc68a"}
             run = (await client.post(path + "/1/start", json=start)).json()
             url = path + "/1/commands"
             command = dict(
-                **start,
+                execution_id=run["execution_id"],
                 command_id="a01e6589-8411-41c5-b487-011b5e3fc68a",
                 boundary_ms=run["started_ms"] + 1,
                 side="BUY",
@@ -228,7 +245,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(pending, [dict(environment="demo", account_id="42")])
             ended = (await client.post(path + "/1/start", json=start)).json()
             self.assertEqual(ended["end_reason"], "Service restart")
-            other = {"execution_id": "c01e6589-8411-41c5-b487-011b5e3fc68b"}
+            other = {"request_id": "c01e6589-8411-41c5-b487-011b5e3fc68b"}
             self.assertEqual((await client.post(path + "/2/start", json=other)).status_code, 409)
             if quantity == "0":
                 rejected = dict(status="rejected", order_id="12")
@@ -288,11 +305,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             transport=httpx.ASGITransport(app=main.app), base_url="http://db"
         ) as client:
             (await client.post(path, json=draft)).raise_for_status()
-            start = {"execution_id": "c01e6589-8411-41c5-b487-011b5e3fc68a"}
+            start = {"request_id": "c01e6589-8411-41c5-b487-011b5e3fc68a"}
             run = (await client.post(path + "/1/start", json=start)).json()
             url = path + "/1/resting"
             command: dict = dict(
-                **start,
+                execution_id=run["execution_id"],
                 command_id="a01e6589-8411-41c5-b487-011b5e3fc68a",
                 boundary_ms=run["started_ms"] + 1,
                 signal_ms=run["started_ms"] + 1,
@@ -359,7 +376,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             conflict = await client.patch(url + "/" + other["command_id"], json=result)
             self.assertEqual(conflict.status_code, 409)
             market: dict = dict(
-                start,
+                execution_id=run["execution_id"],
                 command_id="d01e6589-8411-41c5-b487-011b5e3fc68a",
                 boundary_ms=command["boundary_ms"],
                 side="BUY",
@@ -371,7 +388,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 market_url + "/" + market["command_id"], json=dict(fill=fill)
             )
             self.assertEqual(conflict.status_code, 409)
-            (await client.post(path + "/1/stop", json=start)).raise_for_status()
+            (
+                await client.post(path + "/1/stop", json=dict(execution_id=run["execution_id"]))
+            ).raise_for_status()
             delayed = dict(fill, deal_id="2", quantity="0.03", time=fill["time"] + 4)
             final = dict(
                 result, status="filled", remaining="0", fills=[delayed, fill], consumed=True
@@ -383,11 +402,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(resting[1], {**other, "status": "pending", "fills": []})
             second = "/bots/demo/43"
             (await client.post(second, json=draft)).raise_for_status()
-            next_run = dict(execution_id="e01e6589-8411-41c5-b487-011b5e3fc68a")
+            next_run = dict(request_id="e01e6589-8411-41c5-b487-011b5e3fc68a")
             run = (await client.post(second + "/2/start", json=next_run)).raise_for_status().json()
             reused: dict = dict(
                 command,
-                **next_run,
+                execution_id=run["execution_id"],
                 command_id="f01e6589-8411-41c5-b487-011b5e3fc68a",
                 boundary_ms=run["started_ms"] + 1,
                 signal_ms=run["started_ms"] + 1,
@@ -412,10 +431,10 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         ) as client:
             draft = dict(name="Limit", instrument_id="7", configuration={})
             (await client.post(path, json=draft)).raise_for_status()
-            start = {"execution_id": "c01e6589-8411-41c5-b487-011b5e3fc68a"}
+            start = {"request_id": "c01e6589-8411-41c5-b487-011b5e3fc68a"}
             run = (await client.post(path + "/1/start", json=start)).json()
             intent = dict(
-                **start,
+                execution_id=run["execution_id"],
                 command_id="a01e6589-8411-41c5-b487-011b5e3fc68a",
                 boundary_ms=run["started_ms"] + 1,
                 signal_ms=run["started_ms"] + 1,
@@ -445,8 +464,16 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             )
             (await client.post(path + "/1/resting", json=sibling)).raise_for_status()
             stop = path + "/1/stop"
-            (await client.post(stop, json=dict(start, retain_entries=True))).raise_for_status()
-            self.assertTrue((await client.post(stop, json=start)).json()["retain_entries"])
+            (
+                await client.post(
+                    stop, json=dict(execution_id=run["execution_id"], retain_entries=True)
+                )
+            ).raise_for_status()
+            self.assertTrue(
+                (await client.post(stop, json=dict(execution_id=run["execution_id"]))).json()[
+                    "retain_entries"
+                ]
+            )
             for _ in range(2):
                 accounts = (await client.post("/bot-recovery")).json()
                 self.assertEqual(accounts, [dict(environment="demo", account_id="42")])
@@ -472,7 +499,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 body = dict(instrument_id=instrument, name="Bot", configuration={})
                 bot = (await client.post(root, json=body)).raise_for_status().json()
                 paths.append(f"{root}/{bot['id']}")
-            requests = [dict(execution_id=str(uuid4())) for _ in paths]
+            requests = [dict(request_id=str(uuid4())) for _ in paths]
             results = await asyncio.gather(
                 *(
                     client.post(path + "/start", json=request)
@@ -485,10 +512,87 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             for root, indices in [(demo, [0, 1, 2]), (live, [3])]:
                 rows = (await client.get(root)).raise_for_status().json()
                 history = [run for row in rows for run in row.get("history", [])]
-                expected = {requests[i]["execution_id"] for i in indices if results[i].is_success}
+                expected = {
+                    results[i].json()["execution_id"] for i in indices if results[i].is_success
+                }
                 self.assertEqual({run["execution_id"] for run in history}, expected)
                 self.assertTrue(all(run["ended_ms"] is not None for run in history))
             replay = await client.post(paths[3] + "/start", json=requests[3])
             self.assertIsNotNone(replay.raise_for_status().json()["ended_ms"])
-            fresh = await client.post(paths[3] + "/start", json=dict(execution_id=str(uuid4())))
+            fresh = await client.post(paths[3] + "/start", json=dict(request_id=str(uuid4())))
             self.assertIsNone(fresh.raise_for_status().json()["ended_ms"])
+
+
+class ExecutionUpgradeTests(TradingDatabase):
+    async def test_existing_start_and_both_commands_survive_upgrade_and_recovery(self):
+        request_id = str(uuid4())
+        await self.db.execute("""
+            SET TIME ZONE 'America/New_York';
+            INSERT INTO bots (environment, account_id, instrument_id, name, configuration)
+            VALUES ('demo', 42, 7, 'Saved', '{}');
+            INSERT INTO bot_executions
+                (execution_id, bot_id, environment, account_id, instrument_id,
+                 started_ms, start_reason, ended_ms, end_reason)
+            VALUES (gen_random_uuid()::text, 1, 'demo', 42, 7, 1699999998001,
+                    'Confirmed Start', 1699999999901, 'Stopped by user');
+            INSERT INTO bot_commands
+                (command_id, execution_id, boundary_ms, side, quantity, status, order_id)
+            SELECT gen_random_uuid(), execution_id, 1699999999002, 'BUY', 1, 'filled', 17
+            FROM bot_executions;
+            INSERT INTO bot_fills
+                (environment, account_id, deal_id, command_id, position_id, quantity,
+                 price, executed_at)
+            SELECT 'demo', 42, 19, command_id, 18, 1, 21, TIMESTAMPTZ '2023-11-14 22:13:19.003Z'
+            FROM bot_commands;
+        """)
+        await self.db.execute(
+            """
+            INSERT INTO bot_executions
+                (execution_id, bot_id, environment, account_id, instrument_id,
+                 started_ms, start_reason)
+            VALUES ($1, 1, 'demo', 42, 7, 1700000000123, 'Confirmed Start')
+        """,
+            request_id,
+        )
+        await self.db.execute(
+            """
+            INSERT INTO bot_commands (command_id, execution_id, boundary_ms, side, quantity, status)
+            VALUES (gen_random_uuid(), $1, 1700000000456, 'BUY', 1, 'unknown')
+        """,
+            request_id,
+        )
+        await self.db.execute(
+            """
+            INSERT INTO resting_commands
+                (command_id, execution_id, boundary_at, signal_at, entry, action,
+                 side, quantity, status)
+            VALUES (gen_random_uuid(), $1, now(), now(), 'bid', 'submit', 'BUY', 1, 'pending')
+        """,
+            request_id,
+        )
+        await self.db.execute(self.upgrade)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="http://db"
+        ) as client:
+            start = "/bots/demo/42/1/start"
+            retry = dict(request_id=request_id)
+            active = (await client.post(start, json=retry)).raise_for_status().json()
+            self.assertEqual(active["execution_id"], 2)
+            self.assertEqual(active["started_ms"], 1700000000123)
+            self.assertIsNone(active["ended_ms"])
+            accounts = (await client.post("/bot-recovery")).raise_for_status().json()
+            self.assertEqual(accounts, [dict(environment="demo", account_id="42")])
+            ended = (await client.post(start, json=retry)).raise_for_status().json()
+            self.assertEqual(ended["end_reason"], "Service restart")
+            self.assertIsInstance(ended["ended_ms"], int)
+            history = (await client.get("/bots/demo/42")).json()[0]["history"]
+            trades = history[0].pop("trades")
+            self.assertEqual(len(history), 2)
+            self.assertEqual(history[0], ended)
+            previous = history[1]
+            self.assertEqual(previous["execution_id"], 1)
+            self.assertEqual(previous["ended_ms"], 1699999999901)
+            self.assertEqual(previous["trades"][0]["fills"][0]["deal_id"], "19")
+            self.assertEqual([trade["execution_id"] for trade in trades], [2, 2])
+            self.assertEqual(trades[0]["boundary_ms"], 1700000000456)
+            self.assertEqual(trades[1]["entry"], "bid")

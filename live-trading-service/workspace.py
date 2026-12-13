@@ -390,7 +390,7 @@ class Runtime:
         self.stopped_commands = StoppedCommands(self)
         self.demo_tasks: dict[asyncio.Task, asyncio.Event] = {}
         self.closing = False
-        self.executions: set[str] = set()
+        self.executions: set[int] = set()
         self.pending_actions: set[str] = set()
         self.last_join = asyncio.get_running_loop().time()
         self.manual_closes: dict[str, tuple[str, Decimal]] = {}

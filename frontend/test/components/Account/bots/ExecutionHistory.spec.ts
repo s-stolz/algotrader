@@ -14,7 +14,7 @@ it('shows the protected position and cancelled remainder after a partial fill', 
     props: {
       runs: [
         {
-          execution_id: '1',
+          execution_id: 1,
           started_ms: 0,
           start_reason: 'Start',
           ended_ms: null,

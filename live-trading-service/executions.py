@@ -12,7 +12,7 @@ from demo_execution import DemoExecution, netted_verified, prepare_demo, support
 from domain.types import StrategyConfig
 from entry_protection import TIERS_UNAVAILABLE
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from strategies.registry import StrategyVersionUnavailableError, build_strategy
 from strategy_catalog import current_strategy
 from strategy_engine.evaluation import OrderDecision, TargetDecision
@@ -24,11 +24,13 @@ logger = logging.getLogger(__name__)
 
 class Confirmation(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    execution_id: UUID
+    request_id: UUID
     demo_orders: bool = False
 
 
-class StopConfirmation(Confirmation):
+class StopConfirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    execution_id: int = Field(strict=True, gt=0, lt=2**53)
     retain_entries: bool = False
 
 
@@ -182,14 +184,21 @@ def describe_demo(bot):
             bot["start_restriction"] = TIERS_UNAVAILABLE
 
 
+@dataclass(eq=False)
+class PendingStart:
+    path: str
+    stopped: set[int] = field(default_factory=set)
+
+
 class Executions:
     def __init__(self, supervisor: Supervisor | None, account):
         self.supervisor = supervisor
         self.account = account
-        self.active: dict[str, Execution] = {}
-        self.stop_checks: dict[str, asyncio.Task] = {}
-        self.local_runs: set[str] = set()
-        self.stopped: set[tuple[str, str]] = set()
+        self.active: dict[int, Execution] = {}
+        self.stop_checks: dict[int, asyncio.Task] = {}
+        self.local_runs: set[int] = set()
+        self.pending_stops: dict[tuple[str, int], set[asyncio.Event]] = {}
+        self.pending_starts: set[PendingStart] = set()
 
     def describe(self, rows):
         for bot in rows:
@@ -226,7 +235,7 @@ class Executions:
         if not bot:
             raise HTTPException(404, "Bot not found")
         for previous in bot.get("history", []):
-            if previous["execution_id"] == confirmation["execution_id"]:
+            if previous["request_id"] == confirmation["request_id"]:
                 return previous
         config = bot["configuration"]
         strategy = await asyncio.to_thread(revision, config, demo_orders)
@@ -260,13 +269,9 @@ class Executions:
         await feed.capture_tail()
         if reason := restriction(runtime.current_view(), bot["instrument_id"]):
             raise HTTPException(409, reason)
-        run = await directory.request("POST", path + "/start", json=confirmation)
+        run, stopped = await self.persist_start(directory, path, confirmation)
         identity = run["execution_id"]
-        if (
-            run["ended_ms"] is None
-            and identity not in self.active
-            and (path, identity) not in self.stopped
-        ):
+        if run["ended_ms"] is None and identity not in self.active and not stopped:
             execution = Execution(path, bot_id, run, runtime, feed)
             runtime.executions.add(identity)
             self.local_runs.add(identity)
@@ -276,11 +281,45 @@ class Executions:
             execution.notify()
         return run
 
+    async def persist_start(self, directory, path, confirmation):
+        # A Stop can commit before the Start response supplies the execution ID.
+        start = PendingStart(path)
+        self.pending_starts.add(start)
+        try:
+            run = await directory.request("POST", path + "/start", json=confirmation)
+            identity = run["execution_id"]
+            while pending := self.pending_stops.get((path, identity)):
+                await next(iter(pending)).wait()
+            return run, identity in start.stopped
+        finally:
+            self.pending_starts.remove(start)
+
+    async def persist_stop(self, directory, path, confirmation):
+        identity = confirmation["execution_id"]
+        key = (path, identity)
+        settled = asyncio.Event()
+        pending = self.pending_stops.setdefault(key, set())
+        pending.add(settled)
+        rejected = False
+        try:
+            return await directory.request("POST", path + "/stop", json=confirmation)
+        except HTTPException as error:
+            rejected = error.status_code < 500
+            raise
+        finally:
+            # Unknown outcomes suppress overlapping Starts until recovery.
+            if not rejected:
+                for start in self.pending_starts:
+                    if start.path == path:
+                        start.stopped.add(identity)
+            pending.remove(settled)
+            if not pending:
+                del self.pending_stops[key]
+            settled.set()
+
     async def stop(self, directory, path, confirmation):
-        confirmation.pop("demo_orders", None)
         identity = confirmation["execution_id"]
         execution = self.active.get(identity)
-        self.stopped.add((path, identity))
         if execution and execution.url == path:
             execution.stopped = True
             execution.stop_pending = True
@@ -290,7 +329,7 @@ class Executions:
                 execution.task.cancel()
 
         try:
-            run = await directory.request("POST", path + "/stop", json=confirmation)
+            run = await self.persist_stop(directory, path, confirmation)
             run.setdefault("retain_entries", confirmation.get("retain_entries", False))
         except (HTTPException, asyncio.CancelledError) as error:
             if not execution or execution.url != path or not execution.stop_pending:

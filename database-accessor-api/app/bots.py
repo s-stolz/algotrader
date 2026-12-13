@@ -13,11 +13,13 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     Column,
+    DateTime,
     ForeignKey,
     Index,
     Integer,
     String,
     Table,
+    Uuid,
     case,
     insert,
     select,
@@ -67,13 +69,11 @@ async def list_bots(environment: Environment, account_id: AccountId, db: Databas
     history = await db.execute(
         select(executions.c.bot_id, *history_columns)
         .filter_by(environment=environment, account_id=account_id)
-        .order_by(executions.c.sequence.desc())
+        .order_by(executions.c.execution_id.desc())
     )
     for row in history.mappings():
         if row["bot_id"] in saved:
-            saved[row["bot_id"]].setdefault("history", []).append(
-                {column.name: row[column.name] for column in history_columns}
-            )
+            saved[row["bot_id"]].setdefault("history", []).append(history_item(row))
     await bot_trades.attach_trades(db, saved)
     await resting_commands.attach(db, saved)
     return list(saved.values())
@@ -121,19 +121,19 @@ async def rename_bot(
 executions = Table(
     "bot_executions",
     metadata,
-    Column("sequence", BigInteger().with_variant(Integer, "sqlite"), primary_key=True),
-    Column("execution_id", String(36), nullable=False, unique=True),
+    Column("execution_id", BigInteger().with_variant(Integer, "sqlite"), primary_key=True),
+    Column("request_id", Uuid, nullable=False, unique=True),
     Column("bot_id", BigInteger, ForeignKey("bots.id"), nullable=False),
     Column("environment", String, nullable=False),
     Column("account_id", BigInteger, nullable=False),
     Column("instrument_id", BigInteger, nullable=False),
-    Column("started_ms", BigInteger, nullable=False),
+    Column("started_at", DateTime(timezone=True), nullable=False),
     Column("start_reason", String, nullable=False),
-    Column("ended_ms", BigInteger),
+    Column("ended_at", DateTime(timezone=True)),
     Column("end_reason", String),
     Column("retain_entries", Boolean, nullable=False, server_default=text("false")),
 )
-running = executions.c.ended_ms.is_(None)
+running = executions.c.ended_at.is_(None)
 Index(
     "running_pair",
     executions.c.environment,
@@ -144,28 +144,40 @@ Index(
     sqlite_where=running,
 )
 history_columns = (
+    executions.c.request_id,
     executions.c.execution_id,
-    executions.c.started_ms,
+    executions.c.started_at,
     executions.c.start_reason,
-    executions.c.ended_ms,
+    executions.c.ended_at,
     executions.c.end_reason,
     executions.c.retain_entries,
 )
 
 
+def history_item(row):
+    result = {column.name: row[column.name] for column in history_columns}
+    result["started_ms"] = bot_trades.timestamp(result.pop("started_at"))
+    ended = result.pop("ended_at")
+    result["ended_ms"] = bot_trades.timestamp(ended) if ended is not None else None
+    return result
+
+
 class Confirmation(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    execution_id: UUID
+    request_id: UUID
 
 
-class Stop(Confirmation):
+class Stop(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    execution_id: bot_trades.ExecutionId
     retain_entries: bool = False
     reason: Literal["Stopped by user", "Service shutdown", "Service restart"] = "Stopped by user"
 
 
 async def read_execution(db: Database, scope: dict):
     result = await db.execute(select(*history_columns).filter_by(**scope))
-    return result.mappings().one_or_none()
+    row = result.mappings().one_or_none()
+    return history_item(row) if row is not None else None
 
 
 def command_accounts(*, include_corrections=False):
@@ -246,7 +258,7 @@ async def recover_executions(db: Database):
     await db.execute(
         update(executions)
         .where(running)
-        .values(ended_ms=time_ns() // 1_000_000, end_reason="Service restart")
+        .values(ended_at=bot_trades.instant(time_ns() // 1_000_000), end_reason="Service restart")
     )
     # Even terminal entries may still be missing late broker deals.
     resting = resting_commands.commands
@@ -285,19 +297,19 @@ async def start_bot(
     instrument_id = instrument.scalar_one_or_none()
     if instrument_id is None:
         raise HTTPException(404, "Bot not found")
-    scope = dict(**account, bot_id=bot_id, execution_id=str(request.execution_id))
+    scope = dict(**account, bot_id=bot_id, request_id=request.request_id)
     try:
         result = await db.execute(
             insert(executions)
             .values(
                 **scope,
                 instrument_id=instrument_id,
-                started_ms=time_ns() // 1_000_000,
+                started_at=bot_trades.instant(time_ns() // 1_000_000),
                 start_reason="Confirmed Start",
             )
             .returning(*history_columns)
         )
-        saved = result.mappings().one()
+        saved = history_item(result.mappings().one())
         pending = await db.execute(
             command_accounts().where(
                 executions.c.environment == environment,
@@ -326,14 +338,14 @@ async def stop_bot(
         environment=environment,
         account_id=account_id,
         bot_id=bot_id,
-        execution_id=str(request.execution_id),
+        execution_id=request.execution_id,
     )
     await db.execute(
         update(executions)
         .filter_by(**scope)
         .where(running)
         .values(
-            ended_ms=time_ns() // 1_000_000,
+            ended_at=bot_trades.instant(time_ns() // 1_000_000),
             end_reason=request.reason,
             retain_entries=request.retain_entries,
         )
@@ -359,9 +371,9 @@ async def reserve_command(
             environment=environment,
             account_id=account_id,
             bot_id=bot_id,
-            execution_id=str(command.execution_id),
+            execution_id=command.execution_id,
         )
-        .where(running, executions.c.started_ms < command.boundary_ms)
+        .where(running, executions.c.started_at < bot_trades.instant(command.boundary_ms))
         .with_for_update()
     )
     if not run.first():
@@ -398,9 +410,13 @@ async def reserve_resting(
         environment=environment,
         account_id=account_id,
         bot_id=bot_id,
-        execution_id=str(command.execution_id),
+        execution_id=command.execution_id,
     )
-    query = select(executions).filter_by(**scope).where(executions.c.started_ms < command.signal_ms)
+    query = (
+        select(executions)
+        .filter_by(**scope)
+        .where(executions.c.started_at < bot_trades.instant(command.signal_ms))
+    )
     if command.resting.action != "cancel":
         query = query.where(running)
     run = (await db.execute(query.with_for_update())).mappings().first()
@@ -412,7 +428,7 @@ async def reserve_resting(
             raise HTTPException(409, "Entry cancellation unavailable")
         original = await db.execute(
             select(resting_commands.commands).filter_by(
-                execution_id=str(command.execution_id),
+                execution_id=command.execution_id,
                 action="submit",
                 order_id=target,
                 entry=command.entry,

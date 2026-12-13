@@ -571,7 +571,7 @@ class DemoOrderTests(unittest.IsolatedAsyncioTestCase):
             listeners=set(), manual_closes=set(), demo_tasks={}, generation=1, closing=False
         )
         runtime.current_view.return_value = view
-        execution.start(Mock(runtime=runtime, run={"execution_id": "1"}, url="/run", stopped=False))
+        execution.start(Mock(runtime=runtime, run={"execution_id": 1}, url="/run", stopped=False))
         self.addCleanup(execution.task.cancel)
 
         async def wait_for_count(items, count):

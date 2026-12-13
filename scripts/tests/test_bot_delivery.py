@@ -53,7 +53,7 @@ class BotDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(supervisor.close)
         self.addAsyncCleanup(bridge.close)
         path = "/bots/demo/42/1"
-        confirmation = {"execution_id": "c01e6589-8411-41c5-b487-011b5e3fc68a"}
+        confirmation = {"request_id": "c01e6589-8411-41c5-b487-011b5e3fc68a"}
         account, loading, cancelled, upstream = self.dependencies(httpx, path, confirmation)
 
         def candle(index):
@@ -101,7 +101,9 @@ class BotDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 .json()
             )
             bridge.subscribe(socket, dict(joined, subscription="first"))
-            (await client.post(path + "/start", json=confirmation)).raise_for_status()
+            response = await client.post(path + "/start", json=confirmation)
+            run = response.raise_for_status().json()
+            self.assertEqual(run["execution_id"], 17)
             await loading.wait()
             change = await receive("bot")
             self.assertEqual(change["previous"], joined["cursor"])
@@ -142,7 +144,8 @@ class BotDeliveryTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual((await receive("deal"))["id"], "4")
             bridge.unsubscribe(socket)
-            (await client.post(path + "/stop", json=confirmation)).raise_for_status()
+            stop = {"execution_id": run["execution_id"]}
+            (await client.post(path + "/stop", json=stop)).raise_for_status()
             await cancelled.wait()
             for i in range(250):
                 await broker.xadd(key, dict(kind="balance", balance=str(i), version=str(i + 1)))
@@ -220,9 +223,13 @@ class BotDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     cancelled.set()
             if request.url.path == path + "/start":
-                history.append(dict(**confirmation, started_ms=149 * 60000, ended_ms=None))
+                self.assertEqual(json.loads(request.content), confirmation)
+                history.append(
+                    dict(**confirmation, execution_id=17, started_ms=149 * 60000, ended_ms=None)
+                )
                 return httpx.Response(200, json=history[0])
             if request.url.path == path + "/stop":
+                self.assertEqual(json.loads(request.content)["execution_id"], 17)
                 history[0]["ended_ms"] = 150 * 60000
                 return httpx.Response(200, json=history[0])
             self.assertEqual(request.method, "GET")

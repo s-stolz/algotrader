@@ -18,7 +18,8 @@ from workspace import Supervisor
 
 MINUTE = 60_000
 PRICES = [*range(121, 100, -1), *range(102, 116), *range(114, 98, -1), *range(100, 120)]
-CONFIRMATION = {"execution_id": "c01e6589-8411-41c5-b487-011b5e3fc68a"}
+CONFIRMATION = {"execution_id": 1}
+START = {"request_id": "c01e6589-8411-41c5-b487-011b5e3fc68a"}
 
 
 def candle(index):
@@ -93,6 +94,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.started_ms = 149 * MINUTE + 10
         self.lose_fill_response = False
+        self.execution_count = 0
         self.history: list[dict] = []
         self.history_end = 149
         self.path = "/bots/demo/42/1"
@@ -166,6 +168,8 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             self.snapshots.append(request)
         if request.method == "PATCH" and getattr(self, "slow_storage", False):
             await asyncio.sleep(0.025)
+        if request.url.path == self.path + "/stop" and not self.history:
+            return httpx.Response(404, json=dict(detail="Execution not found"))
         result = self.upstream(request)
         if request.url.path == self.path + "/resting" and hasattr(self, "release_reservation"):
             await self.release_reservation.wait()
@@ -178,7 +182,13 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         if request.url.path == self.path + "/stop" and getattr(self, "lose_stop", False):
             self.lose_stop = False
             self.history.insert(
-                0, dict(execution_id=str(uuid4()), ended_ms=None, retain_entries=False)
+                0,
+                dict(
+                    execution_id=len(self.history) + 2,
+                    request_id=str(uuid4()),
+                    ended_ms=None,
+                    retain_entries=False,
+                ),
             )
             return httpx.Response(503)
         if request.url.path == "/bots/demo/42" and getattr(self, "lose_history", False):
@@ -260,9 +270,15 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             ]
         elif path == self.path + "/start":
             if not self.history or self.history[0]["ended_ms"] is not None:
+                self.execution_count += 1
                 self.history.insert(
                     0,
-                    dict(**json.loads(request.content), started_ms=self.started_ms, ended_ms=None),
+                    dict(
+                        **json.loads(request.content),
+                        execution_id=self.execution_count,
+                        started_ms=self.started_ms,
+                        ended_ms=None,
+                    ),
                 )
             result = self.history[0]
         elif path == self.path + "/stop":
@@ -388,7 +404,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         file.write_text("invalid(")
         self.assertIn("mine.py:1:", reload()[0])
         start = self.path + "/start"
-        (await self.client.post(start, json=CONFIRMATION)).raise_for_status()
+        (await self.client.post(start, json=START)).raise_for_status()
 
         async def versions():
             catalog = (await self.client.get("/bots/catalog")).json()
@@ -406,7 +422,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
                 file.unlink()
                 self.assertEqual(reload(), [])
                 self.assertEqual(await versions(), [])
-            response = await self.client.post(start, json=dict(execution_id=str(uuid4())))
+            response = await self.client.post(start, json=dict(request_id=str(uuid4())))
             self.assertEqual(response.status_code, 409)
             self.assertIn("revision", response.json()["detail"])
 
@@ -420,7 +436,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
                     break
         self.assertEqual(bot["targets"], [dict(boundary_ms=150 * MINUTE, target=1)])
         (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
-        response = await self.client.post(start, json=dict(execution_id=str(uuid4())))
+        response = await self.client.post(start, json=dict(request_id=str(uuid4())))
         self.assertEqual(response.status_code, 409)
 
     async def test_private_order_review_keeps_parameter_labels(self):
@@ -459,7 +475,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             del draft["symbol"]
             review = await self.client.post("/bots/demo/42/preview", json=draft)
             self.assertEqual(review.status_code, preview, review.text)
-            result = await self.client.post(self.path + "/start", json=CONFIRMATION)
+            result = await self.client.post(self.path + "/start", json=START)
             self.assertEqual(result.status_code, start, result.text)
             self.assertEqual(len(self.history), int(timeframe == "M1"))
 
@@ -478,9 +494,10 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(started=started):
                 self.started_ms = started
-                confirmation = dict(execution_id=str(uuid4()))
+                confirmation = dict(request_id=str(uuid4()))
                 self.history.clear()
-                (await self.client.post(self.path + "/start", json=confirmation)).raise_for_status()
+                response = await self.client.post(self.path + "/start", json=confirmation)
+                run = response.raise_for_status().json()
                 for i in range(150, 221):
                     await self.events.put([(str(i) + "-0", candle(i))])
                 async with asyncio.timeout(5):
@@ -492,18 +509,78 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     bot["targets"], [*expected, dict(boundary_ms=220 * MINUTE, target=0)]
                 )
-                (await self.client.post(self.path + "/stop", json=confirmation)).raise_for_status()
+                stop = dict(execution_id=run["execution_id"])
+                (await self.client.post(self.path + "/stop", json=stop)).raise_for_status()
+
+    async def first_recorded_target(self):
+        await self.events.put([("150-0", candle(150))])
+        async with asyncio.timeout(5):
+            while True:
+                await asyncio.sleep(0.01)
+                bot = (await self.client.get("/bots/demo/42")).json()[0]
+                if bot["targets"]:
+                    break
+        self.assertEqual(bot["targets"], [dict(boundary_ms=150 * MINUTE, target=1)])
+        subscribers = [
+            call
+            for call in self.redis.xread.await_args_list
+            if call.args[0].get("candles:42:BTCUSD:M1") == "10-0"
+        ]
+        self.assertEqual(len(subscribers), 1)
+        return bot
+
+    async def test_rejected_stop_does_not_block_the_next_execution(self):
+        stop = self.path + "/stop"
+        start = self.path + "/start"
+        for _ in range(2):
+            self.assertEqual((await self.client.post(stop, json=CONFIRMATION)).status_code, 404)
+        for _ in range(2):
+            run = (await self.client.post(start, json=START)).raise_for_status().json()
+            self.assertEqual(run["execution_id"], 1)
+            self.assertIsNone(run["ended_ms"])
+        bot = await self.first_recorded_target()
+        self.assertEqual(len(bot["history"]), 1)
+        (await self.client.post(stop, json=CONFIRMATION)).raise_for_status()
+        replay = (await self.client.post(start, json=START)).raise_for_status().json()
+        self.assertEqual(replay["ended_ms"], 221 * MINUTE)
+
+    async def test_unavailable_storage_before_start_does_not_reserve_an_execution_id(self):
+        with patch.object(self, "upstream_response", return_value=httpx.Response(503)):
+            result = await self.client.post(self.path + "/stop", json=CONFIRMATION)
+            self.assertEqual(result.status_code, 503)
+        (await self.client.post(self.path + "/start", json=START)).raise_for_status()
+        await self.first_recorded_target()
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def test_confirmed_stop_suppresses_a_delayed_start_response(self):
+        upstream = self.upstream_response
+
+        async def stop_after_commit(request):
+            result = await upstream(request)
+            if request.url.path == self.path + "/start":
+                stopped = await self.client.post(self.path + "/stop", json=CONFIRMATION)
+                self.assertEqual(stopped.raise_for_status().json()["ended_ms"], 221 * MINUTE)
+            return result
+
+        with patch.object(self, "upstream_response", stop_after_commit):
+            (await self.client.post(self.path + "/start", json=START)).raise_for_status()
+        replay = (await self.client.post(self.path + "/start", json=START)).raise_for_status()
+        self.assertEqual(replay.json()["ended_ms"], 221 * MINUTE)
+        fresh = await self.client.post(self.path + "/start", json=dict(request_id=str(uuid4())))
+        self.assertEqual(fresh.raise_for_status().json()["execution_id"], 2)
+        await self.first_recorded_target()
+        (await self.client.post(self.path + "/stop", json=dict(execution_id=2))).raise_for_status()
 
     async def test_unattended_targets_at_next_open_and_stop(self):
         start = self.path + "/start"
         self.account["permission"] = "Monitoring only"
-        self.assertEqual((await self.client.post(start, json=CONFIRMATION)).status_code, 403)
+        self.assertEqual((await self.client.post(start, json=START)).status_code, 403)
         self.account["permission"] = "Trading"
         self.config["strategy_version"] = 1
-        self.assertEqual((await self.client.post(start, json=CONFIRMATION)).status_code, 409)
+        self.assertEqual((await self.client.post(start, json=START)).status_code, 409)
         self.config["strategy_version"] = 2
         for _ in range(2):
-            (await self.client.post(start, json=CONFIRMATION)).raise_for_status()
+            (await self.client.post(start, json=START)).raise_for_status()
         for i in range(150, 221):
             await self.events.put([(str(i) + "-0", candle(i))])
         async with asyncio.timeout(5):
@@ -613,7 +690,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.sent, self.fills, self.intents = [], [], []
         self.entry_result = None
         self.facts = asyncio.Queue()
-        confirmation = dict(CONFIRMATION, demo_orders=True)
+        confirmation = dict(START, demo_orders=True)
         (await self.client.post(self.path + "/start", json=confirmation)).raise_for_status()
         for i in range(500, 531):
             await self.events.put([(str(i) + "-0", candle(i))])
@@ -686,7 +763,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(bot["reason"], "Outside the UTC entry window")
         self.assertEqual(len(self.sent), 2)
-        (await self.client.post(self.path + "/stop", json=confirmation)).raise_for_status()
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
 
     async def test_rsi_preview_ignores_only_inactive_exit_parameters(self):
         draft = dict(
@@ -779,7 +856,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.sent, self.fills, self.intents = [], [], []
         self.entry_result = None
         self.facts = asyncio.Queue()
-        confirmation = dict(CONFIRMATION, demo_orders=True)
+        confirmation = dict(START, demo_orders=True)
         (await self.client.post(self.path + "/start", json=confirmation)).raise_for_status()
         for i in range(150, 156):
             await self.events.put([(str(i) + "-0", candle(i))])
@@ -876,7 +953,8 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.config["execution"]["max_entries_per_day"] = 3
         self.history.append(
             dict(
-                execution_id=str(uuid4()),
+                execution_id=len(self.history) + 2,
+                request_id=str(uuid4()),
                 ended_ms=100 * MINUTE,
                 trades=[
                     dict(status="cancelled", fills=[]),
@@ -953,7 +1031,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.fills = []
         self.facts = asyncio.Queue()
         start = self.path + "/start"
-        confirmation = dict(CONFIRMATION, demo_orders=True)
+        confirmation = dict(START, demo_orders=True)
         self.account["mode"] = "NETTED"
         self.assertEqual((await self.client.post(start, json=confirmation)).status_code, 409)
         self.account.update(mode="HEDGED", session="updated")
@@ -1138,7 +1216,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([x["boundary_ms"] for x in expected], [150 * MINUTE, 220 * MINUTE])
         self.assertEqual([x["boundary_ms"] for x in batch({})], [145 * MINUTE, 215 * MINUTE])
         self.config["execution"]["allowed_directions"] = "long_and_short"
-        (await self.client.post(self.path + "/start", json=CONFIRMATION)).raise_for_status()
+        (await self.client.post(self.path + "/start", json=START)).raise_for_status()
         for i in range(150, 221):
             await self.events.put([(str(i) + "-0", candle(i))])
         async with asyncio.timeout(5):
@@ -1161,7 +1239,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             fills=[],
         )
         self.history.append(
-            dict(**CONFIRMATION, started_ms=self.started_ms, ended_ms=None, trades=[trade])
+            dict(**CONFIRMATION, **START, started_ms=self.started_ms, ended_ms=None, trades=[trade])
         )
         deal = dict(
             time=150 * MINUTE,
@@ -1194,7 +1272,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.history[0]["end_reason"], "Service restart")
             await self.wait_for_demo(lambda: self.fills)
             self.assertEqual([fill["deal_id"] for fill in self.fills], ["55"])
-            old = (await self.client.post(self.path + "/start", json=CONFIRMATION)).json()
+            old = (await self.client.post(self.path + "/start", json=START)).json()
             self.assertIsNotNone(old["ended_ms"])
             self.assertEqual(self.sent, [])
 
@@ -1225,7 +1303,8 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.history.append(
                 dict(
-                    execution_id=str(uuid4()),
+                    execution_id=len(self.history) + 2,
+                    request_id=str(uuid4()),
                     started_ms=self.started_ms,
                     ended_ms=151 * MINUTE,
                     trades=[command],
@@ -1267,7 +1346,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_shutdown_stops_active_run(self):
         async with self.app.router.lifespan_context(self.app):
-            (await self.client.post(self.path + "/start", json=CONFIRMATION)).raise_for_status()
+            (await self.client.post(self.path + "/start", json=START)).raise_for_status()
         self.assertEqual(self.history[0]["end_reason"], "Service shutdown")
 
     async def test_shutdown_releases_unsent_close_before_storage_disconnects(self):
@@ -1322,7 +1401,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.intents, self.sent = [], []
         self.entry_result = None
         self.facts = asyncio.Queue()
-        request = dict(CONFIRMATION, demo_orders=True)
+        request = dict(START, demo_orders=True)
         (await self.client.post(self.path + "/start", json=request)).raise_for_status()
         await self.events.put([("150-0", candle(150))])
         await self.wait_for_demo(lambda: self.sent)
@@ -1341,7 +1420,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.intents, self.sent, self.fills = [], [], []
         self.entry_result = None
         self.facts = asyncio.Queue()
-        request = dict(CONFIRMATION, demo_orders=True)
+        request = dict(START, demo_orders=True)
         (await self.client.post(self.path + "/start", json=request)).raise_for_status()
         await self.events.put([("150-0", candle(150))])
         await self.wait_for_demo(lambda: self.sent)
@@ -2261,7 +2340,12 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             bot = next(row for row in self.bots[root] if row["id"] == int(number))
             if action == "start":
                 bot["history"].append(
-                    dict(**json.loads(request.content), started_ms=self.started_ms, ended_ms=None)
+                    dict(
+                        **json.loads(request.content),
+                        execution_id=int(number),
+                        started_ms=self.started_ms,
+                        ended_ms=None,
+                    )
                 )
                 if number == "3":
                     self.slow.set()
@@ -2324,10 +2408,12 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         resting_events, market_events = asyncio.Queue(), asyncio.Queue()
         self.queues["account-events:v1:demo:42"] = resting_events
         self.queues["account-events:v1:demo:23"] = market_events
-        runs = {path: dict(execution_id=str(uuid4())) for path in self.paths}
+        runs = {}
         for path in self.paths:
-            response = await client.post(path + "/start", json=dict(runs[path], demo_orders=True))
-            response.raise_for_status()
+            response = await client.post(
+                path + "/start", json=dict(request_id=str(uuid4()), demo_orders=True)
+            )
+            runs[path] = dict(execution_id=response.raise_for_status().json()["execution_id"])
         for account in ("42", "23"):
             self.queues[f"candles:{account}:BTCUSD:M1"].put_nowait([("150-0", candle(150))])
         await self.wait_for_demo(lambda: len(self.sent) == 2)
@@ -2377,12 +2463,15 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unattended_pairs_survive_another_stop_and_permission_change(self):
         client = self.pair_client()
-        confirmations = [dict(execution_id=str(uuid4())) for _ in self.paths]
+        confirmations = {}
 
         async def start(index):
-            (
-                await client.post(self.paths[index] + "/start", json=confirmations[index])
-            ).raise_for_status()
+            response = await client.post(
+                self.paths[index] + "/start", json=dict(request_id=str(uuid4()))
+            )
+            confirmations[index] = dict(
+                execution_id=response.raise_for_status().json()["execution_id"]
+            )
 
         async def targets(root, index, count):
             async with asyncio.timeout(4):
@@ -2552,6 +2641,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.history = [
             dict(
                 **CONFIRMATION,
+                **START,
                 started_ms=self.started_ms,
                 ended_ms=151 * MINUTE,
                 retain_entries=retained,
@@ -3763,9 +3853,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             v=1,
         )
         self.redis.hgetall.return_value.update(current=json.dumps(current), previous=None)
-        result = await self.client.post(
-            self.path + "/start", json=dict(CONFIRMATION, demo_orders=True)
-        )
+        result = await self.client.post(self.path + "/start", json=dict(START, demo_orders=True))
         self.assertEqual(result.status_code, 200, result.text)
         await self.events.put([("510-0", dict(current, t=str(self.opening)))])
         await self.wait_for_demo(lambda: len(self.sent) == 2)
@@ -4132,9 +4220,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_declared_native_tiers_block_start_before_recording_a_run(self):
         self.tier_setup(True)
-        result = await self.client.post(
-            self.path + "/start", json=dict(CONFIRMATION, demo_orders=True)
-        )
+        result = await self.client.post(self.path + "/start", json=dict(START, demo_orders=True))
         self.assertEqual(result.status_code, 409, result.text)
         self.assertIn("Native take-profit tiers", result.json()["detail"])
         self.assertFalse(self.history)
@@ -4143,7 +4229,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_dynamic_native_tiers_withhold_the_entire_entry_decision(self):
         self.tier_setup(False)
         (
-            await self.client.post(self.path + "/start", json=dict(CONFIRMATION, demo_orders=True))
+            await self.client.post(self.path + "/start", json=dict(START, demo_orders=True))
         ).raise_for_status()
         await self.advance_orders(150, 0)
         async with asyncio.timeout(4):
@@ -4283,7 +4369,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             time=149 * MINUTE,
         )
         self.account.update(orders=[row])
-        response = await self.client.post(self.path + "/start", json=CONFIRMATION)
+        response = await self.client.post(self.path + "/start", json=START)
         self.assertEqual(response.status_code, 403)
         self.assertIn("no pending orders", response.json()["detail"])
         self.assertFalse(self.history)
@@ -4650,7 +4736,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.refusal = None
         self.minute = 149
         (
-            await self.client.post(self.path + "/start", json=dict(CONFIRMATION, demo_orders=True))
+            await self.client.post(self.path + "/start", json=dict(START, demo_orders=True))
         ).raise_for_status()
         await self.advance_orders(150, 0 if blocked else 1)
         if blocked:

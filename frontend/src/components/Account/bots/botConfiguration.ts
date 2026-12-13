@@ -62,7 +62,7 @@ export interface BotExecution {
       time: number;
     }[];
   }[];
-  execution_id: string;
+  execution_id: number;
   started_ms: number;
   start_reason: string;
   ended_ms: number | null;

@@ -42,7 +42,7 @@ export async function setup(
   let pendingPreview: Promise<void> | undefined;
   const records: unknown[] = [];
   const history: {
-    execution_id: string;
+    execution_id: number;
     started_ms: number;
     ended_ms: number | null;
   }[] = [];
@@ -67,8 +67,12 @@ export async function setup(
     if (path.endsWith('/instruments'))
       return Response.json([{ id: '42', symbol: 'BTCUSD' }]);
     if (path.endsWith('/start')) {
+      const start = JSON.parse(String(init?.body));
+      expect(start.request_id).toEqual(expect.any(String));
+      expect(start).not.toHaveProperty('execution_id');
       history.unshift({
-        ...JSON.parse(String(init?.body)),
+        ...start,
+        execution_id: history.length + 1,
         started_ms: Date.now(),
         ended_ms: null,
       });

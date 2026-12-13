@@ -97,21 +97,23 @@ async function confirm() {
   if (!bot || pending.value || restriction(bot)) return;
   const stopping = running(bot);
   const key = selected.value;
-  const execution_id = stopping
-    ? bot.history![0].execution_id
-    : confirmation.value;
   busy.value.add(bot.id);
   try {
     const result = await botRequest<BotExecution>(
       key + '/' + bot.id + (stopping ? '/stop' : '/start'),
       stopping
-        ? { execution_id, retain_entries: !cancelEntries.value }
-        : { execution_id, demo_orders: bot.demo_orders },
+        ? {
+            execution_id: bot.history![0].execution_id,
+            retain_entries: !cancelEntries.value,
+          }
+        : { request_id: confirmation.value, demo_orders: bot.demo_orders },
     );
     if (key !== selected.value) return;
     bot.history = [
       stopping ? { ...bot.history![0], ...result } : result,
-      ...(bot.history ?? []).filter((r) => r.execution_id !== execution_id),
+      ...(bot.history ?? []).filter(
+        (r) => r.execution_id !== result.execution_id,
+      ),
     ];
     if (inspected.value === bot) {
       if (stopping) {

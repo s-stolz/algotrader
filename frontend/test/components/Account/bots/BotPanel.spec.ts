@@ -6,15 +6,13 @@ import { press } from './botFlowFixture';
 
 it('keeps the second Stop available while the first response is delayed', async () => {
   const delayed = deferred<Response>();
-  const calls: string[] = [];
+  const calls: number[] = [];
   const bots = ['BTCUSD', 'ETHUSD'].map((symbol, id) => ({
     id: id + 1,
     name: symbol,
     instrument_id: String(7 + id),
     configuration: { symbol, timeframe: 'M5', display_name: 'SMA crossover' },
-    history: [
-      { execution_id: 'run-' + symbol, started_ms: 100, ended_ms: null },
-    ],
+    history: [{ execution_id: id + 10, started_ms: 100, ended_ms: null }],
   }));
   const wrapper = await drawer(async (input, init) => {
     const path = String(input);
@@ -47,7 +45,7 @@ it('keeps the second Stop available while the first response is delayed', async 
     .querySelector<HTMLElement>('.base-step-modal .n-card-header__close')!
     .click();
   await flushPromises();
-  expect(calls).toEqual(['run-ETHUSD']);
+  expect(calls).toEqual([11]);
   expect(stops()[0].element.disabled).toBe(true);
   expect(stops()[1].element.disabled).toBe(false);
   delayed.resolve(Response.json({ ...bots[1].history[0], ended_ms: 200 }));
