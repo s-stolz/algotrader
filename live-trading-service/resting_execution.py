@@ -9,6 +9,7 @@ from decimal import Decimal
 from command_recovery import command_evidence, position_agrees
 from demo_execution import DemoExecution, require_current_entry
 from domain.orders import OrderAction, OrderCommand
+from domain.schedule import DAY_MS, MINUTE_MS
 from entry_protection import TIERS_UNAVAILABLE
 from entry_sizing import require_margin, size_entry
 from fastapi import HTTPException
@@ -233,7 +234,6 @@ class RestingExecution(DemoExecution):
     def __init__(self, directory, bot, account_id, recover, opening_deals=None):
         super().__init__(directory, bot, account_id, recover, opening_deals)
         self.settings = bot["configuration"]["execution"]
-        self.timed_exits = bot["configuration"]["strategy_id"] == "opening_range_breakout"
         self.resting_entries: list[Entry] = []
         self.queue = deque()
         self.outstanding: dict[str, dict] = {}
@@ -241,6 +241,7 @@ class RestingExecution(DemoExecution):
         self.cancellations: dict[str, dict] = {}
         self.consumed = set()
         self.boundary = 0
+        self.latest_open = 0
         self.decision_epoch = 0
 
     async def verify(self):
@@ -250,10 +251,11 @@ class RestingExecution(DemoExecution):
     def start(self, execution):
         super().start(execution)
         self.resting_url = execution.url + "/resting"
-        if self.timed_exits and not execution.stopped:
+        if not execution.stopped:
             execution.feed.traded.on_open = self.observe_open
 
     def observe_open(self, instant):
+        self.latest_open = max(self.latest_open, instant)
         for entry in self.resting_entries:
             if entry.exit_at is not None and instant >= entry.exit_at and entry.exit_open is None:
                 entry.exit_open = instant
@@ -513,6 +515,7 @@ class RestingExecution(DemoExecution):
             elif row and Decimal(row["price"]) == Decimal(desired["price"]):
                 await self.record(identity, dict(status="accepted", order_id=entry.broker_id))
                 entry.instruction = desired
+                entry.exit_at = self.exit_time(command)
                 entry.group = command.order.replace_group
                 entry.flat_only = command.order.only_when_flat
                 entry.amendment = None
@@ -523,6 +526,8 @@ class RestingExecution(DemoExecution):
             return
         entry.observe(book, self.instrument)
         for fill in entry.outcome["fills"]:
+            if self.limit:
+                self.count_opening_fill(fill)
             if not self.netting or entry.identity not in self.netting.relinquished:
                 self.owned.add(fill["position_id"])
         if entry.executed or entry.outcome["fills"]:
@@ -584,6 +589,8 @@ class RestingExecution(DemoExecution):
                 await self.place(replacement.command, replacement.signal, members)
 
     def lost_eligibility(self, entry):
+        if entry.active and self.daily_limit_reached(max(self.latest_open, self.boundary)):
+            return True
         return (
             entry.active
             and entry.flat_only
@@ -671,11 +678,7 @@ class RestingExecution(DemoExecution):
 
     def specification(self, command):
         order = command.order.resolve_ticks(self.tick)
-        if (
-            order.market
-            or order.reduce_only
-            or (order.strategy_exit_at_ms and not self.timed_exits)
-        ):
+        if order.market or order.reduce_only:
             raise ValueError("This demo requires limit or stop entries")
         side = order.side.value.upper()
         direction = self.settings["allowed_directions"]
@@ -686,9 +689,13 @@ class RestingExecution(DemoExecution):
             expiry = (
                 command.effective_at_ms + order.lifetime_bars * self.execution.feed.traded.duration
             )
+        if self.schedule:
+            start = self.boundary - self.boundary % DAY_MS
+            cutoff = start + self.schedule.last_entry_minute_utc * MINUTE_MS
+            expiry = min(expiry, cutoff) if expiry is not None else cutoff
         if expiry is not None and expiry <= self.boundary:
             return None
-        spec = dict(
+        spec: dict[str, str | int] = dict(
             kind="LIMIT" if order.order_type == "limit" else "STOP",
             price=price(order.price),
             **levels(order.protection, self.settings),
@@ -711,11 +718,7 @@ class RestingExecution(DemoExecution):
             group=command.order.replace_group,
             oco_group=command.order.oco_group,
             flat_only=command.order.only_when_flat,
-            exit_at=(
-                command.order.strategy_exit_at_ms
-                if self.settings["take_profit"]["mode"] == "strategy"
-                else None
-            ),
+            exit_at=self.exit_time(command),
         )
         prepared = await self.prepare_resting(entry, command.effective_at_ms, spec)
         if not prepared:
@@ -732,7 +735,18 @@ class RestingExecution(DemoExecution):
             entry.outcome.update(result)
         self.account_changed()
 
+    def exit_time(self, command):
+        times = []
+        if self.settings["take_profit"]["mode"] == "strategy" and command.order.strategy_exit_at_ms:
+            times.append(command.order.strategy_exit_at_ms)
+        if self.schedule:
+            times.append(self.schedule.exit_timestamp(command.effective_at_ms))
+        return min(times, default=None)
+
     def can_place(self, command, signal):
+        if reason := self.entry_restriction(command.effective_at_ms):
+            self.execution.status(reason)
+            return False
         return (
             self.eligible()
             and self.decision_epoch == self.epoch
@@ -927,6 +941,28 @@ class RestingExecution(DemoExecution):
                 response.cancel()
                 await asyncio.gather(response, return_exceptions=True)
 
+    def committed_quantity(self, entry):
+        if not self.settings.get("max_position_quantity"):
+            return Decimal(0)
+        positions = {
+            row["id"]: Decimal(row["quantity"])
+            for row in self.positions()
+            if row["side"] == entry.side
+        }
+        total = sum(positions.values(), Decimal(0))
+        for prior in self.resting_entries:
+            if prior is entry or prior.side != entry.side:
+                continue
+            if prior.active or prior.missing_fills:
+                total += Decimal(prior.quantity) - prior.filled
+            for fill in prior.outcome["fills"]:
+                key = fill["position_id"]
+                if key not in positions and not self.reconciled_close(
+                    self.runtime.book, key, prior.side
+                ):
+                    total += Decimal(fill["quantity"])
+        return total
+
     async def prepare_resting(self, entry, boundary, instruction):
         try:
             require_current_entry(boundary)
@@ -936,7 +972,9 @@ class RestingExecution(DemoExecution):
             command = self.command(boundary, entry.side)
             market = await self.broker(dict(command, sizing_check="market"), check=True)
             market.update(conversion=conversion, ask=instruction["price"], bid=instruction["price"])
-            quantity, required = size_entry(self.settings, 0, entry.side, market, view)
+            quantity, required = size_entry(
+                self.settings, 0, entry.side, market, view, committed=self.committed_quantity(entry)
+            )
             if entry.quantity and Decimal(entry.quantity) != Decimal(quantity):
                 raise ValueError("The resting quantity no longer matches broker limits")
             command.update(quantity=quantity, sizing_check="margin")

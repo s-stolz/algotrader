@@ -439,6 +439,14 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post(start, json=dict(request_id=str(uuid4())))
         self.assertEqual(response.status_code, 409)
 
+    async def test_private_fixed_units_dispatch_on_a_verified_market(self):
+        self.archive("sma_crossover")
+        self.config.update(strategy_id="mine", strategy_version=1, execution_mode="targets")
+        await self.open_demo()
+        self.assertEqual(self.sent[0]["quantity"], "0.05")
+        self.assertEqual(self.sent[0]["side"], "BUY")
+        self.assertEqual(self.sent[0]["instrument_id"], "7")
+
     async def test_private_order_review_keeps_parameter_labels(self):
         self.archive("opening_range_breakout")
         draft = dict(
@@ -3957,7 +3965,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.outcomes[identity]["fills"][0]["deal_id"], "55")
         self.assertEqual(len(self.sent), 3)
 
-    async def open_range(self):
+    async def open_range(self, *, private=False, schedule=None):
         self.tier_setup(False)
         self.config.update(
             strategy_id="opening_range_breakout",
@@ -3965,6 +3973,11 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             parameters=dict(start_time="08:00", end_time="08:30", close_time="15:00"),
         )
         self.config["execution"]["allowed_directions"] = "long_and_short"
+        if schedule:
+            self.config["execution"].update(daily_schedule=schedule, allowed_directions="long_only")
+        if private:
+            self.archive("opening_range_breakout")
+            self.config.update(strategy_id="mine", strategy_version=1)
         archive = json.loads(Path(__file__).with_name("opening_range.json").read_text())
         self.bid, self.ask = "42028.0", "42028.1"
         self.day = archive["utc_midnight"]
@@ -4000,7 +4013,8 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         result = await self.client.post(self.path + "/start", json=dict(START, demo_orders=True))
         self.assertEqual(result.status_code, 200, result.text)
         await self.events.put([("510-0", dict(current, t=str(self.opening)))])
-        await self.wait_for_demo(lambda: len(self.sent) == 2)
+        expected = 1 if schedule else 2
+        await self.wait_for_demo(lambda: len(self.sent) == expected)
         self.orders = [
             dict(
                 kind="order",
@@ -4057,8 +4071,104 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(self.sent), 2)
 
-    async def submit_range_close(self):
-        await self.open_range()
+    async def test_range_schedule_expires_entries_and_closes_outside_long_only_window(self):
+        await self.open_range(
+            schedule=dict(
+                entry_start_minute_utc=510, last_entry_minute_utc=540, exit_minute_utc=555
+            )
+        )
+        self.assertEqual(self.sent[0]["side"], "BUY")
+        self.assertEqual(self.sent[0]["resting"]["expiry"], self.day + 540 * MINUTE)
+        self.fills = []
+        stamp = str(self.day + 530 * MINUTE)
+        buy = dict(instrumentId="7", side="BUY", quantity="0.05", price="42122.1", time=stamp)
+        await self.facts.put(
+            [
+                dict(kind="removeOrder", id="10", status="filled", time=stamp),
+                dict(buy, kind="deal", id="55", orderId="10", positionId="35"),
+                dict(buy, kind="position", id="35", stopLoss="41968.3"),
+            ]
+        )
+        await self.range_open(self.day + 555 * MINUTE)
+        await self.wait_for_demo(lambda: len(self.sent) >= 2)
+        self.assertEqual((self.sent[1]["side"], self.sent[1]["close_id"]), ("SELL", "35"))
+
+    async def test_position_limit_accepts_exact_target_and_preserves_reversals(self):
+        self.config["execution"]["max_position_quantity"] = "0.05"
+        await self.replay_demo(full_close=False)
+
+    async def test_position_limit_blocks_excess_target_before_reservation(self):
+        self.config["execution"].update(
+            sizing=dict(mode="units", value="0.05", leverage="1"),
+            stop_loss=dict(mode="none"),
+            take_profit=dict(mode="none"),
+            max_position_quantity="0.049999999999999999999",
+        )
+        self.sent, self.intents = [], []
+        self.facts = asyncio.Queue()
+        request = dict(START, demo_orders=True)
+        (await self.client.post(self.path + "/start", json=request)).raise_for_status()
+        await self.events.put([("150-0", candle(150))])
+        await self.expect_entry_refusal("Entry exceeds the maximum position quantity")
+
+    async def test_position_limit_includes_same_side_pending_orders(self):
+        self.config["execution"]["max_position_quantity"] = "0.09"
+        await self.open_entries(group=True)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0]["quantity"], "0.05")
+
+    async def test_daily_order_limit_cancels_the_remainder_after_a_partial_fill(self):
+        self.config["execution"]["max_entries_per_day"] = 1
+        await self.open_entries()
+        fill = dict(
+            instrumentId="7", side="BUY", quantity="0.02", price="101.75", time=str(151 * MINUTE)
+        )
+        await self.facts.put(
+            [
+                dict(fill, kind="deal", id="55", orderId="10", positionId="35"),
+                dict(fill, kind="position", id="35"),
+                dict(fill, kind="order", id="10", quantity="0.03"),
+            ]
+        )
+        await self.wait_for_demo(lambda: len(self.sent) >= 2)
+        self.assertEqual(
+            self.sent[1]["resting"], dict(action="cancel", target="10", remaining="0.03")
+        )
+
+    async def test_daily_order_limit_counts_saved_fills_before_dispatch(self):
+        self.config["execution"]["max_entries_per_day"] = 1
+        self.history.append(
+            dict(
+                execution_id=2,
+                request_id=str(uuid4()),
+                ended_ms=100 * MINUTE,
+                trades=[dict(fills=[dict(deal_id="1", time=1)])],
+            )
+        )
+        await self.open_entries(blocked=True)
+        await self.expect_entry_refusal("Daily entry limit reached")
+
+    async def test_resting_entry_before_schedule_is_consumed_without_submission(self):
+        self.config["execution"]["daily_schedule"] = dict(
+            entry_start_minute_utc=155, last_entry_minute_utc=165, exit_minute_utc=170
+        )
+        await self.open_entries(blocked=True)
+        await self.expect_entry_refusal("Outside the UTC entry window")
+
+    async def expect_entry_refusal(self, reason):
+        async with asyncio.timeout(3):
+            while True:
+                [bot] = (await self.client.get("/bots/demo/42")).json()
+                if bot.get("reason") == reason:
+                    break
+                await asyncio.sleep(0.01)
+        self.assertFalse(self.sent or self.intents)
+
+    async def test_private_range_cancels_the_sibling_and_exits_at_cutoff(self):
+        await self.submit_range_close(private=True)
+
+    async def submit_range_close(self, **options):
+        await self.open_range(**options)
         self.fills = []
         stamp = str(self.day + 31_828_394)
         buy = dict(instrumentId="7", side="BUY", quantity="0.05", price="42122.1", time=stamp)

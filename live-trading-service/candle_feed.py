@@ -279,7 +279,9 @@ class CandleFeed:
         self.redis = redis
         self.strategy = strategy
         config = bot["configuration"]
-        self.requires_full_range = config.get("strategy_id") == "opening_range_breakout"
+        self.requires_full_range = any(
+            item.indicator_id == "opening_range" for item in strategy.indicator_requirements
+        )
         self.timeframe = config["timeframe"]
         self.instrument = bot["instrument_id"]
         self.traded = MinuteSource(

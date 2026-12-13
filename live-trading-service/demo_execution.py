@@ -64,12 +64,10 @@ def supported(bot):
     return (
         (default_market or route in VERIFIED_ROUTES)
         and (
-            (config.get("execution_mode") == "targets" and size.get("mode") == "strategy")
-            or (
-                (config["strategy_id"], config["strategy_version"])
-                in (("sma_crossover", 2), ("rsi_momentum", 1), ("macd_ema", 4))
+            (
+                config.get("execution_mode", "targets") == "targets"
                 and (
-                    size.get("mode") in ("units", "exposure", "equity_exposure")
+                    size.get("mode") in ("strategy", "units", "exposure", "equity_exposure")
                     or (
                         size.get("mode") in ("risk", "equity_risk")
                         and settings["stop_loss"]["mode"] != "none"
@@ -78,14 +76,8 @@ def supported(bot):
             )
             or (
                 config.get("execution_mode") == "orders"
-                and not settings.get("daily_schedule")
-                and not settings.get("max_entries_per_day")
                 and size.get("mode") == "units"
                 and Decimal(size["leverage"]) == 1
-                and (
-                    config["strategy_id"] != "opening_range_breakout"
-                    or config["strategy_version"] == 2
-                )
                 and all(
                     settings[k]["mode"] in ("strategy", "none")
                     for k in ("stop_loss", "take_profit")
@@ -96,7 +88,6 @@ def supported(bot):
             settings[k]["mode"] in ("strategy", "none", "distance", "ticks")
             for k in ("stop_loss", "take_profit")
         )
-        and not settings.get("max_position_quantity")
     )
 
 
@@ -298,13 +289,16 @@ class DemoExecution:
         day = fill["time"] // DAY_MS
         self.opening_deals.setdefault(day, set()).add(fill["deal_id"])
 
+    def daily_limit_reached(self, boundary):
+        return self.limit and len(self.opening_deals.get(boundary // DAY_MS, ())) >= self.limit
+
     def entry_restriction(self, boundary):
         if self.schedule:
             if boundary % DAY_MS == 0:
                 return "Entry expired at the UTC day boundary"
             if not self.schedule.allows_entry(boundary):
                 return "Outside the UTC entry window"
-        if self.limit and len(self.opening_deals.get(boundary // DAY_MS, ())) >= self.limit:
+        if self.daily_limit_reached(boundary):
             return "Daily entry limit reached"
         return ""
 

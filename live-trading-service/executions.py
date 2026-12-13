@@ -57,6 +57,10 @@ def revision(config, demo_orders=False):
             entry,
         )
         validate_session_timeframes(strategy, config["timeframe"], 0)
+        if demo_orders:
+            mode = "orders" if strategy.order_model is not None else "targets"
+            if mode != entry.execution_mode or mode != config.get("execution_mode", "targets"):
+                raise HTTPException(409, "Check the saved strategy execution mode")
         if demo_orders and strategy.metadata.get("requires_native_take_profit_tiers"):
             raise HTTPException(409, TIERS_UNAVAILABLE)
         return strategy

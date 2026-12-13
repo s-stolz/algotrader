@@ -13,7 +13,9 @@ def require_margin(view, required):
         raise ValueError("Insufficient free margin for this entry")
 
 
-def size_entry(settings, target, side, market, valuation, stop_distance=None):
+def size_entry(
+    settings, target, side, market, valuation, stop_distance=None, *, committed=Decimal(0)
+):
     size = settings["sizing"]
     equity = Decimal(valuation["equity"])
     if equity <= 0:
@@ -55,6 +57,9 @@ def size_entry(settings, target, side, market, valuation, stop_distance=None):
         quantity = (requested // Fraction(step)) * step
         if quantity < minimum:
             raise ValueError("Entry below the broker minimum quantity")
+        limit = settings.get("max_position_quantity")
+        if limit is not None and quantity + committed > Decimal(limit):
+            raise ValueError("Entry exceeds the maximum position quantity")
         required = Fraction(quantity) * unit_cost / Fraction(leverage)
         require_margin(valuation, required)
         return format(quantity, "f"), required

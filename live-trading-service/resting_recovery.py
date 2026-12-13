@@ -53,7 +53,8 @@ def resume_observation(directory, url, runtime, account_id, bot, run, snapshot):
     async def readback(environment, account, refresh=False):
         await snapshot(environment, account, boundary)
 
-    observer = RestingExecution(directory, bot, account_id, readback)
+    opening_deals = runtime.stopped_commands.opening_deals.setdefault(bot["id"], {})
+    observer = RestingExecution(directory, bot, account_id, readback, opening_deals)
     observer.boundary = run["ended_ms"]
     observer.resting_entries = entries
     observer.consumed.update(entry.signal for entry in entries if entry.outcome.get("consumed"))
