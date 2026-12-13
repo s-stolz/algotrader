@@ -268,3 +268,121 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertCountEqual(trade["fills"], [fill, extra])
             self.assertEqual((await client.post("/bot-recovery")).json(), [])
             (await client.post(path + "/2/start", json=other)).raise_for_status()
+
+    async def test_resting_intent_and_partial_outcome_are_scoped_to_the_original_run(self):
+        session = InMemoryAsyncSession()
+        self.addCleanup(session.close)
+        main.app.dependency_overrides[main.get_db] = lambda: session
+        self.addCleanup(main.app.dependency_overrides.pop, main.get_db)
+        path = "/bots/demo/42"
+        draft = {"name": "First", "instrument_id": "7", "configuration": {}}
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=main.app), base_url="http://db"
+        ) as client:
+            (await client.post(path, json=draft)).raise_for_status()
+            start = {"execution_id": "c01e6589-8411-41c5-b487-011b5e3fc68a"}
+            run = (await client.post(path + "/1/start", json=start)).json()
+            url = path + "/1/resting"
+            command: dict = dict(
+                **start,
+                command_id="a01e6589-8411-41c5-b487-011b5e3fc68a",
+                boundary_ms=run["started_ms"] + 1,
+                signal_ms=run["started_ms"] + 1,
+                entry="buy",
+                side="BUY",
+                quantity="0.05",
+                resting=dict(
+                    action="submit",
+                    kind="LIMIT",
+                    price="101.750000000000000001",
+                    stop="90.12345678901234567",
+                    profit="130.20",
+                    expiry=run["started_ms"] + 60001,
+                ),
+            )
+            (await client.post(url, json=command)).raise_for_status()
+            self.assertEqual((await client.post(url, json=command)).status_code, 409)
+            result: dict = dict(
+                status="partial",
+                order_id="9007199254740993",
+                remaining="0.03",
+                fills=[
+                    dict(
+                        deal_id="9007199254740994",
+                        order_id="9007199254740993",
+                        position_id="9007199254740995",
+                        price="101.749999999999999999",
+                        quantity="0.02",
+                        time=run["started_ms"] + 2,
+                    )
+                ],
+            )
+            patch = url + "/" + str(command["command_id"])
+            self.assertEqual(
+                (await client.patch(patch.replace("42", "43"), json=result)).status_code, 404
+            )
+            (await client.patch(patch, json=result)).raise_for_status()
+            trade = (await client.get(path)).json()[0]["history"][0]["trades"][0]
+            self.assertEqual(trade, {**command, **result})
+            (await client.patch(patch, json=result)).raise_for_status()
+            fill = result["fills"][0]
+            for changes in (
+                dict(fills=[]),
+                dict(fills=[dict(fill, price="101.75")]),
+                dict(fills=[dict(fill, order_id="11")]),
+                dict(fills=[dict(fill, time=fill["time"] + 1)]),
+                dict(fills=[dict(fill, position_id="11")]),
+                dict(fills=[dict(fill, quantity="0.03")]),
+                dict(fills=[fill, dict(fill, deal_id="2", quantity="0.04")]),
+            ):
+                with self.subTest(changes=changes):
+                    response = await client.patch(patch, json=dict(result, **changes))
+                    self.assertEqual(response.status_code, 409)
+            other: dict = dict(
+                command, command_id="b01e6589-8411-41c5-b487-011b5e3fc68a", entry="ask"
+            )
+            (await client.post(url, json=other)).raise_for_status()
+            conflict = await client.patch(url + "/" + other["command_id"], json=result)
+            self.assertEqual(conflict.status_code, 409)
+            market: dict = dict(
+                start,
+                command_id="d01e6589-8411-41c5-b487-011b5e3fc68a",
+                boundary_ms=command["boundary_ms"],
+                side="BUY",
+                quantity="0.05",
+            )
+            market_url = path + "/1/commands"
+            (await client.post(market_url, json=market)).raise_for_status()
+            conflict = await client.patch(
+                market_url + "/" + market["command_id"], json=dict(fill=fill)
+            )
+            self.assertEqual(conflict.status_code, 409)
+            (await client.post(path + "/1/stop", json=start)).raise_for_status()
+            delayed = dict(fill, deal_id="2", quantity="0.03", time=fill["time"] + 4)
+            final = dict(
+                result, status="filled", remaining="0", fills=[delayed, fill], consumed=True
+            )
+            (await client.patch(patch, json=final)).raise_for_status()
+            trades = (await client.get(path)).json()[0]["history"][0]["trades"]
+            resting = [trade for trade in trades if "resting" in trade]
+            self.assertEqual(resting[0], {**command, **final, "fills": [fill, delayed]})
+            self.assertEqual(resting[1], {**other, "status": "pending", "fills": []})
+            second = "/bots/demo/43"
+            (await client.post(second, json=draft)).raise_for_status()
+            next_run = dict(execution_id="e01e6589-8411-41c5-b487-011b5e3fc68a")
+            run = (await client.post(second + "/2/start", json=next_run)).raise_for_status().json()
+            reused: dict = dict(
+                command,
+                **next_run,
+                command_id="f01e6589-8411-41c5-b487-011b5e3fc68a",
+                boundary_ms=run["started_ms"] + 1,
+                signal_ms=run["started_ms"] + 1,
+            )
+            other_url = second + "/2/resting"
+            (await client.post(other_url, json=reused)).raise_for_status()
+            (
+                await client.patch(other_url + "/" + reused["command_id"], json=result)
+            ).raise_for_status()
+            self.assertEqual(
+                (await client.get(second)).json()[0]["history"][0]["trades"], [{**reused, **result}]
+            )

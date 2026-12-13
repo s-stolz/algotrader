@@ -143,6 +143,8 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         return result
 
     async def upstream_response(self, request):
+        if request.url.path == "/accounts/demo/42" and hasattr(self, "snapshots"):
+            self.snapshots.append(request)
         if request.method == "PATCH" and getattr(self, "slow_storage", False):
             await asyncio.sleep(0.025)
         return self.upstream(request)
@@ -256,29 +258,44 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             result = dict(status="pending", orderId="81")
         elif path == "/accounts/actions/readback":
             result = dict(status="confirmed")
-        elif path == self.path + "/commands":
+        elif path in (self.path + "/resting", self.path + "/commands"):
             self.intents.append(json.loads(request.content))
             result = dict(status="pending")
+        elif path.startswith(self.path + "/resting/"):
+            self.outcomes[path.split("/")[-1]] = json.loads(request.content)
+            result = {}
         elif path.startswith(self.path + "/commands/"):
             result = self.save_outcome(request)
         elif path == "/accounts/demo-orders":
-            self.assertEqual(request.method, "POST")
-            self.assertEqual(request.headers["X-Account-Id"], "42")
-            self.assertEqual(json.loads(request.content)["account_id"], "42")
-            if request.url.params.get("check"):
-                result = dict(tick_size="0.01")
-            else:
-                command = json.loads(request.content)
-                self.assertEqual(self.intents[-1]["command_id"], command["command_id"])
-                if command["close_id"] and self.blocked_close is not None:
-                    self.blocked_attempts.append(command)
-                    return self.blocked_close
-                self.sent.append(command)
-                result = dict(status="pending", order_id=str(9 + len(self.sent)))
-                if len(self.sent) == 1 and self.entry_result:
-                    return self.refusal or httpx.Response(200, json=self.entry_result)
+            return self.demo_result(request)
         else:
             self.fail(str(request.url))
+        return httpx.Response(200, json=result)
+
+    def demo_result(self, request):
+        self.assertEqual(request.method, "POST")
+        self.assertEqual(request.headers["X-Account-Id"], "42")
+        self.assertEqual(json.loads(request.content)["account_id"], "42")
+        if request.url.params.get("check"):
+            result = dict(tick_size="0.01")
+        else:
+            command = json.loads(request.content)
+            self.assertEqual(self.intents[-1]["command_id"], command["command_id"])
+            if command["close_id"] and self.blocked_close is not None:
+                self.blocked_attempts.append(command)
+                return self.blocked_close
+            self.sent.append(command)
+            result = dict(status="pending", order_id=str(9 + len(self.sent)))
+            if command.get("resting", {}).get("action") == "update" and not getattr(
+                self, "accept_update", False
+            ):
+                result = dict(status="rejected", reason="Price changed")
+            if command.get("resting", {}).get("action") == "protect" and getattr(
+                self, "unknown_protection", False
+            ):
+                result = dict(status="unknown")
+            if len(self.sent) == 1 and self.entry_result:
+                return self.refusal or httpx.Response(200, json=self.entry_result)
         return httpx.Response(200, json=result)
 
     def archive(self, example):
@@ -1809,3 +1826,742 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         await self.wait_for_demo(lambda: len(self.sent) == 2)
         self.assertEqual(self.sent[1]["close_id"], "35")
         (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def test_confirmed_resting_entries_follow_events_without_snapshot_polling(self):
+        await self.open_entries()
+        self.snapshots = []
+        loop = asyncio.get_running_loop()
+        now = loop.time
+        row = dict(
+            instrumentId="7", side="BUY", quantity="0.02", time=str(151 * MINUTE), price="101.75"
+        )
+        with patch.object(loop, "time", side_effect=lambda: now() + 11):
+            await self.facts.put(
+                [
+                    dict(row, kind="deal", id="55", orderId="10", positionId="35"),
+                    dict(row, kind="position", id="35"),
+                    dict(row, kind="order", id="10", quantity="0.03"),
+                ]
+            )
+            await self.wait_for_demo(
+                lambda: self.snapshots
+                or self.outcomes[self.sent[0]["command_id"]]["status"] == "partial"
+            )
+            self.assertFalse(self.snapshots)
+        with patch.object(loop, "time", side_effect=lambda: now() + 22):
+            await self.cancelled()
+            await self.wait_for_demo(
+                lambda: self.snapshots
+                or self.outcomes[self.sent[0]["command_id"]]["status"] == "cancelled"
+            )
+            self.assertFalse(self.snapshots)
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def test_resting_entry_rejection_then_fill_during_replacement(self):
+        await self.open_entries()
+        first = self.sent[0]
+        self.assertEqual(
+            first["resting"],
+            dict(action="submit", kind="LIMIT", price="101.75", expiry=180 * MINUTE),
+        )
+        await self.advance_orders(155, 2)
+        self.assertEqual(self.sent[1]["resting"]["action"], "update")
+        await self.wait_for_demo(
+            lambda: any(r["status"] == "rejected" for r in self.outcomes.values())
+        )
+        await self.advance_orders(160, 3)
+        self.assertEqual(self.sent[2]["resting"]["action"], "cancel")
+        row = dict(
+            instrumentId="7", side="BUY", quantity="0.02", time=str(160 * MINUTE), price="101.75"
+        )
+        await self.facts.put(
+            [
+                dict(row, kind="deal", id="55", orderId="10", positionId="35"),
+                dict(row, kind="position", id="35"),
+                dict(row, kind="order", id="10", quantity="0.03"),
+            ]
+        )
+
+        def outcome():
+            return self.outcomes[first["command_id"]]
+
+        await self.wait_for_demo(lambda: outcome()["status"] == "partial")
+        self.assertEqual(outcome()["remaining"], "0.03")
+        self.assertEqual(outcome()["fills"][0]["position_id"], "35")
+        await self.cancelled()
+        await self.advance_orders(165, 4)
+        self.assertEqual(
+            [o["resting"]["action"] for o in self.sent], ["submit", "update", "cancel", "protect"]
+        )
+        self.assertEqual(self.sent[-1]["resting"]["target"], "35")
+        await self.confirm_resting_protection(row, "pending")
+        self.assertEqual(outcome()["status"], "cancelled")
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def test_resting_fill_before_acknowledgement_keeps_late_deal_after_stop(self):
+        await self.open_entries(replace=True, unknown=True, missed=True)
+        identity = self.sent[0]["command_id"]
+        await self.facts.put(
+            [
+                dict(
+                    kind="removeOrder",
+                    id="10",
+                    clientOrderId=identity,
+                    status="filled",
+                    executedQuantity="0.05",
+                    time=str(151 * MINUTE),
+                )
+            ]
+        )
+        await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "filled")
+        self.assertEqual(self.outcomes[identity]["remaining"], "0")
+        self.assertEqual(self.outcomes[identity]["fills"], [])
+        await self.check_delayed_resting_deal(identity, "0.05")
+
+    async def test_resting_expiry_retains_execution_despite_stale_removal(self):
+        await self.open_entries(replace=True)
+        identity = self.sent[0]["command_id"]
+        removal = dict(kind="removeOrder", id="10", status="expired")
+        await self.facts.put(
+            [
+                dict(removal, executedQuantity="0.02", time=str(152 * MINUTE)),
+                dict(removal, executedQuantity="0.01", time=str(151 * MINUTE)),
+                dict(
+                    kind="deal",
+                    id="54",
+                    orderId="10",
+                    positionId="34",
+                    instrumentId="7",
+                    side="BUY",
+                    quantity="0.01",
+                    price="101.75",
+                    time=str(151 * MINUTE),
+                ),
+                dict(kind="removePosition", id="34", time=str(153 * MINUTE)),
+            ]
+        )
+        await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "expired")
+        await self.check_delayed_resting_deal(identity, "0.01")
+
+    async def check_delayed_resting_deal(self, identity, quantity):
+        await self.advance_orders(155, 1)
+        await self.wait_for_demo(self.events.empty)
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+        row = dict(
+            instrumentId="7", side="BUY", quantity=quantity, price="101.75", time=str(151 * MINUTE)
+        )
+        await self.facts.put([dict(row, kind="deal", id="56", orderId="10", positionId="35")])
+        await self.wait_for_demo(
+            lambda: any(f["deal_id"] == "56" for f in self.outcomes[identity]["fills"])
+        )
+        self.assertEqual(self.outcomes[identity]["fills"][-1]["quantity"], quantity)
+        self.assertEqual(len(self.sent), 1)
+
+    async def test_resting_quantity_drop_survives_cancellation_before_deal_delivery(self):
+        await self.open_entries(replace=True)
+        await self.advance_orders(155, 2)
+        identity = self.sent[0]["command_id"]
+        row = dict(
+            instrumentId="7", side="BUY", quantity="0.03", price="101.75", time=str(156 * MINUTE)
+        )
+        await self.facts.put(
+            [
+                dict(row, kind="order", id="10"),
+                dict(kind="removeOrder", id="10", status="cancelled", time=str(157 * MINUTE)),
+            ]
+        )
+        await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "cancelled")
+        self.assertEqual(self.outcomes[identity]["fills"], [])
+        self.assertEqual(len(self.sent), 2)
+        await self.advance_orders(160, 2)
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+        await self.facts.put(
+            [dict(row, kind="deal", id="55", orderId="10", positionId="35", quantity="0.02")]
+        )
+        await self.wait_for_demo(lambda: self.outcomes[identity]["fills"])
+        self.assertEqual(len(self.sent), 2)
+
+    async def test_resting_cancellation_before_deal_prevents_replacement_and_keeps_late_fill(self):
+        await self.open_entries(replace=True)
+        await self.advance_orders(155, 2)
+        await self.facts.put(
+            [
+                dict(
+                    kind="removeOrder",
+                    id="10",
+                    status="cancelled",
+                    executedQuantity="0.02",
+                    time=str(156 * MINUTE),
+                )
+            ]
+        )
+        identity = self.sent[0]["command_id"]
+        await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "cancelled")
+        self.assertEqual(len(self.sent), 2)
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+        row = dict(
+            instrumentId="7", side="BUY", quantity="0.02", time=str(155 * MINUTE), price="101.75"
+        )
+        await self.facts.put(
+            [
+                dict(row, kind="deal", id="55", orderId="10", positionId="35"),
+                dict(row, kind="position", id="35"),
+            ]
+        )
+        await self.wait_for_demo(lambda: self.outcomes[identity]["fills"])
+        self.assertEqual(self.outcomes[identity]["fills"][0]["quantity"], "0.02")
+        self.assertEqual(len(self.sent), 2)
+
+    async def check_cancelled_successor(self, replace):
+        await self.open_entries(replace=replace, cancel=True)
+        await self.advance_orders(155, 2)
+        original, cancellation = (o["command_id"] for o in self.sent)
+        self.assertEqual(self.sent[1]["resting"]["target"], "10")
+        await self.cancelled()
+        await self.wait_for_demo(lambda: self.outcomes[cancellation]["status"] == "cancelled")
+        self.assertEqual(self.outcomes[original]["status"], "cancelled")
+        await self.advance_orders(160, 3)
+        self.assertEqual([intent["entry"] for intent in self.intents], ["buy", "buy", "other"])
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def test_strategy_cancel_withdraws_type_changing_resting_update(self):
+        await self.check_cancelled_successor(False)
+
+    async def test_strategy_cancel_withdraws_replace_group_successor_by_new_key(self):
+        await self.check_cancelled_successor(True)
+
+    async def check_latest_successor(self, replace):
+        await self.open_entries(replace=replace, revise=True)
+        await self.advance_orders(155, 2)
+        await self.cancelled()
+        await self.wait_for_demo(lambda: len(self.sent) >= 3)
+        self.assertEqual(self.intents[2]["entry"], "latest" if replace else "buy")
+        self.assertEqual(
+            self.sent[2]["resting"], dict(action="submit", kind="STOP", price="106.25")
+        )
+        self.assertEqual(self.intents[2]["signal_ms"], (155 if replace else 150) * MINUTE)
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def test_resting_update_revises_the_queued_successor(self):
+        await self.check_latest_successor(False)
+
+    async def test_replace_group_keeps_only_the_last_queued_successor(self):
+        await self.check_latest_successor(True)
+
+    async def test_replacement_waits_for_cancellation_and_expires_at_original_boundary(self):
+        await self.open_entries()
+        await self.advance_orders(155, 2)
+        await self.advance_orders(160, 3)
+        self.assertEqual(
+            [o["resting"]["action"] for o in self.sent], ["submit", "update", "cancel"]
+        )
+        await self.cancelled()
+        await self.wait_for_demo(lambda: len(self.sent) == 4)
+        replacement = self.sent[-1]
+        self.assertEqual(
+            replacement["resting"],
+            dict(action="submit", kind="STOP", price="105.25", expiry=180 * MINUTE),
+        )
+        await self.facts.put(
+            [dict(kind="removeOrder", id="13", time=str(180 * MINUTE), status="expired")]
+        )
+        await self.wait_for_demo(
+            lambda: self.outcomes[replacement["command_id"]]["status"] == "expired"
+        )
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def cancelled(self):
+        await self.facts.put(
+            [dict(kind="removeOrder", id="10", time=str(160 * MINUTE + 10), status="cancelled")]
+        )
+
+    async def manual_cancel_entry(self):
+        self.missed_close = True
+        with patch("workspace.time") as clock:
+            clock.time_ns.return_value = (149 * MINUTE + 200) * 1_000_000
+            result = await self.client.post(
+                "/actions",
+                json=dict(
+                    accountId="42",
+                    environment="demo",
+                    commandId=str(uuid4()),
+                    action="cancel",
+                    targetId="10",
+                    instrumentId="7",
+                    side="BUY",
+                    remaining="0.05",
+                    quantity=None,
+                ),
+            )
+        self.assertEqual(result.raise_for_status().json()["status"], "confirmed")
+
+    async def test_manual_cancel_during_resting_acknowledgement_prevents_sibling(self):
+        self.delayed = asyncio.Event()
+        await self.open_entries(group=True)
+        await self.manual_cancel_entry()
+        self.delayed.set()
+        await self.wait_for_demo(
+            lambda: self.outcomes.get(self.sent[0]["command_id"], {}).get("consumed")
+        )
+        self.assertEqual(len(self.sent), 1)
+        await self.advance_orders(155, 2)
+        self.assertEqual(self.intents[1]["entry"], "independent")
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def test_manual_cancel_consumes_only_the_original_signal(self):
+        await self.open_entries(group=True)
+        await self.advance_orders(155, 3)
+        row = dict(
+            kind="order",
+            instrumentId="7",
+            price="101.75",
+            side="BUY",
+            quantity="0.05",
+            time=str(155 * MINUTE),
+        )
+        await self.facts.put([dict(row, id="11"), dict(row, id="12")])
+        await self.wait_for_demo(
+            lambda: self.outcomes[self.sent[2]["command_id"]]["status"] == "accepted"
+        )
+        await self.manual_cancel_entry()
+        await self.wait_for_demo(lambda: len(self.sent) >= 4)
+        self.assertEqual(self.sent[3]["resting"]["target"], "11")
+        await self.cancelled()
+        await self.advance_orders(160, 4)
+        await self.wait_for_demo(
+            lambda: self.outcomes[self.sent[0]["command_id"]]["status"] == "cancelled"
+        )
+        self.assertTrue(self.outcomes[self.sent[1]["command_id"]]["consumed"])
+        self.assertEqual(len(self.sent), 4)
+        self.assertFalse(self.outcomes[self.sent[2]["command_id"]].get("consumed"))
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def confirm_resting_protection(self, row, status):
+        identity = self.sent[-1]["command_id"]
+        await self.wait_for_demo(lambda: identity in self.outcomes)
+        initial = self.outcomes[identity]
+        self.assertEqual(initial["status"], status)
+        await self.facts.put(
+            [dict(row, kind="position", id="35", stopLoss="99.750", time=str(166 * MINUTE))]
+        )
+        await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "accepted")
+        self.assertEqual(self.outcomes[identity].get("order_id"), initial.get("order_id"))
+
+    async def test_unknown_resting_entry_recovers_from_active_snapshot_before_history(self):
+        await self.open_entries(group=True, unknown=True, missed=True)
+        identity = self.sent[0]["command_id"]
+        self.account.update(
+            time=151 * MINUTE,
+            orderHistory=[],
+            orders=[
+                dict(
+                    id="10",
+                    clientOrderId=identity,
+                    instrumentId="7",
+                    symbol="BTCUSD",
+                    price="101.75",
+                    side="BUY",
+                    quantity="0.05",
+                    time=150 * MINUTE,
+                )
+            ],
+        )
+        (
+            await self.client.get("/account?refresh=true&environment=demo&account_id=42")
+        ).raise_for_status()
+        await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "accepted")
+        self.assertEqual(self.outcomes[identity]["order_id"], "10")
+        await self.manual_cancel_entry()
+        await self.wait_for_demo(lambda: self.outcomes[identity].get("consumed"))
+        self.assertEqual(len(self.sent), 1)
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def test_unknown_resting_entry_binds_by_client_id_then_blocks_flat_only_entry(self):
+        self.unknown_protection = True
+        await self.open_entries(group=True, unknown=True)
+        self.assertEqual(len(self.sent), 1)
+        row = dict(
+            instrumentId="7", side="BUY", quantity="0.05", time=str(151 * MINUTE), price="101.75"
+        )
+        await self.facts.put(
+            [
+                dict(row, kind="deal", id="55", orderId="10", positionId="35"),
+                dict(row, kind="position", id="35"),
+                dict(kind="removeOrder", id="10", time=str(151 * MINUTE)),
+            ]
+        )
+        await self.wait_for_demo(
+            lambda: self.outcomes[self.sent[0]["command_id"]]["status"] == "filled"
+        )
+        await self.advance_orders(165, 2)
+        self.assertEqual(self.sent[1]["resting"]["action"], "protect")
+        await self.confirm_resting_protection(row, "unknown")
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def test_missed_position_removal_allows_fresh_entry_after_reconciled_close(self):
+        await self.open_entries(replace=True)
+        refresh = "/account?refresh=true&environment=demo&account_id=42"
+        row = dict(
+            id="35",
+            instrumentId="7",
+            symbol="BTCUSD",
+            side="BUY",
+            quantity="0.05",
+            price="101.75",
+            time=151 * MINUTE,
+        )
+        opening = dict(row, id="55", positionId="35", orderId="10")
+        self.account.update(time=152 * MINUTE, positions=[row], deals=[opening])
+        (await self.client.get(refresh)).raise_for_status()
+        await self.wait_for_demo(
+            lambda: self.outcomes[self.sent[0]["command_id"]]["status"] == "filled"
+        )
+
+        partial = dict(
+            opening, id="56", side="SELL", orderId="11", quantity="0.02", time=153 * MINUTE
+        )
+        self.account.update(time=154 * MINUTE, positions=[], deals=[partial, opening])
+        (await self.client.get(refresh)).raise_for_status()
+        await self.advance_orders(156, 1)
+        await self.wait_for_demo(self.events.empty)
+        self.assertEqual(len(self.sent), 1)
+
+        final = dict(partial, id="57", orderId="12", quantity="0.03", time=157 * MINUTE)
+        self.account.update(time=158 * MINUTE, deals=[final, partial, opening])
+        (await self.client.get(refresh)).raise_for_status()
+        await self.advance_orders(160, 2)
+        self.assertEqual(self.intents[1]["entry"], "other")
+        self.assertEqual(self.sent[1]["boundary_ms"], 160 * MINUTE)
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def test_replace_group_cancels_the_old_identity_and_flat_only_rechecks_exposure(self):
+        await self.open_entries(replace=True)
+        await self.advance_orders(155, 2)
+        self.assertEqual(
+            self.sent[1]["resting"], dict(action="cancel", target="10", remaining="0.05")
+        )
+        await self.cancelled()
+        await self.wait_for_demo(lambda: len(self.sent) == 3)
+        self.assertEqual(self.intents[2]["entry"], "successor")
+        row = dict(
+            instrumentId="7", side="BUY", quantity="0.05", price="101.75", time=str(161 * MINUTE)
+        )
+        await self.facts.put([dict(row, kind="order", id="12")])
+        await self.advance_orders(160, 4)
+        await self.facts.put(
+            [
+                dict(row, kind="order", id="13"),
+                dict(row, kind="deal", id="56", orderId="12", positionId="35"),
+                dict(row, kind="position", id="35"),
+                dict(kind="removeOrder", id="12", time=row["time"]),
+            ]
+        )
+        await self.wait_for_demo(lambda: len(self.sent) >= 5)
+        self.assertEqual(
+            self.sent[4]["resting"], dict(action="cancel", target="13", remaining="0.05")
+        )
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def replace_amended_group(self):
+        self.accept_update = True
+        await self.open_entries(merge=True)
+        await self.advance_orders(155, 2)
+        row = dict(
+            kind="order",
+            instrumentId="7",
+            side="BUY",
+            quantity="0.05",
+            price="101.75",
+            time=str(156 * MINUTE),
+        )
+        await self.facts.put([dict(row, id="11")])
+        await self.wait_for_demo(
+            lambda: self.outcomes[self.sent[1]["command_id"]]["status"] == "accepted"
+        )
+        await self.advance_orders(160, 3)
+        await self.facts.put([dict(row, id="10", price="101.25", time=str(161 * MINUTE))])
+        await self.wait_for_demo(
+            lambda: self.outcomes[self.sent[2]["command_id"]]["status"] == "accepted"
+        )
+        await self.advance_orders(165, 4)
+        await self.cancelled()
+        await self.wait_for_demo(lambda: len(self.sent) >= 5)
+        self.assertEqual([o["resting"]["action"] for o in self.sent[3:]], ["cancel", "cancel"])
+        self.assertEqual({o["resting"]["target"] for o in self.sent[3:]}, {"10", "11"})
+        await self.wait_for_demo(
+            lambda: self.outcomes[self.sent[0]["command_id"]]["status"] == "cancelled"
+        )
+        self.assertEqual(len(self.sent), 5)
+
+    async def test_replacement_waits_for_every_amended_group_member(self):
+        await self.replace_amended_group()
+        await self.facts.put(
+            [dict(kind="removeOrder", id="11", time=str(166 * MINUTE), status="cancelled")]
+        )
+        await self.wait_for_demo(lambda: len(self.sent) == 6)
+        self.assertEqual(self.intents[5]["entry"], "successor")
+        self.assertEqual(self.sent[5]["resting"]["action"], "submit")
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def test_replacement_aborts_when_second_group_member_partially_fills(self):
+        await self.replace_amended_group()
+        await self.facts.put(
+            [
+                dict(
+                    kind="removeOrder",
+                    id="11",
+                    time=str(166 * MINUTE),
+                    status="cancelled",
+                    executedQuantity="0.02",
+                )
+            ]
+        )
+        await self.wait_for_demo(
+            lambda: self.outcomes[self.sent[1]["command_id"]]["status"] == "cancelled"
+        )
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+        self.assertEqual(len(self.sent), 5)
+
+    async def test_resting_expiry_leaves_unconfirmed_amendment_unknown(self):
+        self.accept_update = True
+        await self.open_entries()
+        await self.advance_orders(155, 2)
+        original, amendment = (order["command_id"] for order in self.sent)
+        self.assertEqual(self.outcomes[amendment]["status"], "pending")
+        await self.facts.put(
+            [dict(kind="removeOrder", id="10", time=str(180 * MINUTE), status="expired")]
+        )
+        await self.wait_for_demo(lambda: self.outcomes[original]["status"] == "expired")
+        self.assertEqual(self.outcomes[amendment], dict(status="unknown", order_id="10"))
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def test_resting_amendment_changes_replacement_group_and_flat_eligibility(self):
+        self.accept_update = True
+        await self.open_entries(amend=True)
+        await self.advance_orders(155, 2)
+        row = dict(
+            instrumentId="7", side="BUY", quantity="0.05", price="101.25", time=str(156 * MINUTE)
+        )
+        await self.facts.put([dict(row, kind="order", id="10")])
+        await self.wait_for_demo(
+            lambda: self.outcomes[self.sent[1]["command_id"]]["status"] == "accepted"
+        )
+        await self.advance_orders(160, 3)
+        self.assertEqual(self.sent[2]["resting"]["action"], "submit")
+        await self.facts.put(
+            [
+                dict(row, kind="deal", id="55", orderId="12", positionId="35"),
+                dict(row, kind="position", id="35"),
+            ]
+        )
+        await self.wait_for_demo(lambda: len(self.sent) >= 4)
+        self.assertEqual(
+            self.sent[3]["resting"], dict(action="cancel", target="10", remaining="0.05")
+        )
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def open_entries(
+        self,
+        group=False,
+        unknown=False,
+        replace=False,
+        amend=False,
+        missed=False,
+        merge=False,
+        cancel=False,
+        revise=False,
+    ):
+        self.config.update(
+            strategy_id="resting_test",
+            strategy_version=1,
+            execution_mode="orders",
+            parameters=dict(
+                group=group, replace=replace, amend=amend, merge=merge, cancel=cancel, revise=revise
+            ),
+        )
+        self.config["execution"].update(
+            sizing=dict(mode="units", value="0.05", leverage="1"),
+            stop_loss=dict(mode="strategy"),
+            take_profit=dict(mode="none"),
+        )
+        self.intents = []
+        self.sent = []
+        self.outcomes = {}
+        self.facts = asyncio.Queue()
+        self.entry_result = dict(status="unknown") if unknown else None
+        self.refusal = None
+        self.minute = 149
+        (
+            await self.client.post(self.path + "/start", json=dict(CONFIRMATION, demo_orders=True))
+        ).raise_for_status()
+        await self.advance_orders(150, 1)
+        if unknown:
+            self.assertEqual(self.outcomes[self.sent[0]["command_id"]]["status"], "unknown")
+        if missed:
+            return
+        await self.facts.put(
+            [
+                dict(
+                    kind="order",
+                    clientOrderId=self.sent[0]["command_id"],
+                    id="10",
+                    instrumentId="7",
+                    price="101.75",
+                    side="BUY",
+                    quantity="0.05",
+                    time=str(150 * MINUTE),
+                )
+            ]
+        )
+        if hasattr(self, "delayed"):
+            await self.wait_for_demo(
+                lambda: any(
+                    call.args[1].get("kind") == "order" for call in self.redis.xadd.await_args_list
+                )
+            )
+            return
+        await self.wait_for_demo(
+            lambda: self.outcomes[self.sent[0]["command_id"]]["status"] == "accepted"
+        )
+
+    async def advance_orders(self, minute, count):
+        for i in range(self.minute + 1, minute + 1):
+            await self.events.put([(str(i) + "-0", candle(i))])
+        self.minute = minute
+        await self.wait_for_demo(lambda: len(self.sent) >= count)
+
+
+def replacement_strategy(replace, revise):
+    from domain.enums import OrderSide
+    from domain.orders import LimitOrder, OrderAction, OrderCommand, StopMarketOrder
+
+    def instructions(boundary, *_):
+        if boundary == 150 * MINUTE:
+            original = LimitOrder("buy", OrderSide.BUY, 101.75, 1, replace_group="slot")
+            return [OrderCommand(boundary, OrderAction.SUBMIT, "buy", original)]
+        if boundary == 155 * MINUTE:
+            key = "successor" if replace else "buy"
+            action = OrderAction.SUBMIT if replace else OrderAction.UPDATE
+            order = StopMarketOrder(key, OrderSide.BUY, 105.25, 1, replace_group="slot")
+            initial = OrderCommand(boundary, action, key, order)
+            if revise:
+                final = "latest" if replace else key
+                latest = StopMarketOrder(final, OrderSide.BUY, 106.25, 1, replace_group="slot")
+                return [initial, OrderCommand(boundary, action, final, latest)]
+            return [
+                initial,
+                OrderCommand(boundary, OrderAction.CANCEL, key),
+                OrderCommand(boundary, OrderAction.UPDATE, key, order),
+            ]
+        if boundary == 160 * MINUTE:
+            other = LimitOrder("other", OrderSide.BUY, 101.75, 1)
+            return [OrderCommand(boundary, OrderAction.SUBMIT, "other", other)]
+        return []
+
+    return instructions
+
+
+@register_strategy("resting_test", execution_mode="orders", provides=("stop_loss",))
+def resting_strategy(
+    *,
+    group: bool = False,
+    replace: bool = False,
+    amend: bool = False,
+    merge: bool = False,
+    cancel: bool = False,
+    revise: bool = False,
+):
+    from domain.enums import OrderSide
+    from domain.orders import (
+        LimitOrder,
+        OrderAction,
+        OrderCommand,
+        OrderProtection,
+        StopMarketOrder,
+    )
+    from strategies.base import BarStrategyModel, StrategyDefinition
+    from strategies.orders import OrderStrategyModel
+
+    def instructions(boundary, *_):
+        def entry(model, price):
+            return model(
+                "buy", OrderSide.BUY, price, 1, only_when_flat=True, expires_at_ms=180 * MINUTE
+            )
+
+        amendments = {
+            150: ("buy", False, "slot"),
+            155: ("buy", True, "new"),
+            160: ("other", False, "slot"),
+        }
+        merged_group = {
+            150: ("buy", False, "original"),
+            155: ("other", False, "merged"),
+            160: ("buy", True, "merged"),
+            165: ("successor", False, "merged"),
+        }
+        plan = merged_group if merge else amendments
+        if (merge or amend) and boundary // MINUTE in plan:
+            key, update, replace_group = plan[boundary // MINUTE]
+            order = LimitOrder(
+                key,
+                OrderSide.BUY,
+                101.25 if update else 101.75,
+                1,
+                only_when_flat=amend and update,
+                replace_group=replace_group,
+            )
+            action = OrderAction.UPDATE if update else OrderAction.SUBMIT
+            return [OrderCommand(boundary, action, key, order)]
+        if replace and boundary in (150 * MINUTE, 155 * MINUTE, 160 * MINUTE):
+            key = {150: "buy", 155: "successor", 160: "other"}[boundary // MINUTE]
+            order = LimitOrder(
+                key,
+                OrderSide.BUY,
+                101.75,
+                1,
+                only_when_flat=True,
+                replace_group=None if key == "other" else "slot",
+            )
+            return [OrderCommand(boundary, OrderAction.SUBMIT, key, order)]
+        if group and boundary in (150 * MINUTE, 155 * MINUTE):
+            keys = ["buy", "sibling"] if boundary == 150 * MINUTE else ["independent"]
+            return [
+                OrderCommand(
+                    boundary,
+                    OrderAction.SUBMIT,
+                    key,
+                    LimitOrder(key, OrderSide.BUY, 101.75, 1, only_when_flat=True),
+                )
+                for key in keys
+            ]
+        if boundary == 150 * MINUTE:
+            return [OrderCommand(boundary, OrderAction.SUBMIT, "buy", entry(LimitOrder, 101.75))]
+        if boundary == 155 * MINUTE:
+            return [OrderCommand(boundary, OrderAction.UPDATE, "buy", entry(LimitOrder, 101.25))]
+        if boundary == 160 * MINUTE:
+            return [
+                OrderCommand(boundary, OrderAction.UPDATE, "buy", entry(StopMarketOrder, 105.25))
+            ]
+        if boundary == 165 * MINUTE:
+            return [
+                OrderCommand(boundary, OrderAction.UPDATE, "buy", entry(LimitOrder, 101.25)),
+                OrderCommand(
+                    boundary,
+                    OrderAction.PROTECT,
+                    "buy",
+                    protection=OrderProtection(stop_price=99.75),
+                ),
+            ]
+        return []
+
+    decide = replacement_strategy(replace, revise) if cancel or revise else instructions
+    model = BarStrategyModel((), ())
+    return StrategyDefinition(
+        "resting_test",
+        (),
+        model.build_signals,
+        model.build_positions,
+        order_model=OrderStrategyModel(
+            lambda _, times: [c for t in times for c in decide(t)], decide
+        ),
+    )

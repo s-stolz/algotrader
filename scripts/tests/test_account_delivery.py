@@ -321,7 +321,14 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
                             stopLoss="99.68",
                             takeProfit="104.24",
                         ),
-                        dict(kind="removeOrder", id="5", time="1750000000000"),
+                        dict(
+                            kind="removeOrder",
+                            id="5",
+                            time="1750000000000",
+                            status="filled",
+                            executedQuantity="1.23",
+                            clientOrderId="command-42",
+                        ),
                         dict(kind="removePosition", id="6", time="1750000000000"),
                     ],
                 )
@@ -346,6 +353,58 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
                         dict(kind="removePosition", id="6"),
                     ],
                 )
+                deal.ClearField("position")
+                deal.order.ClearField("clientOrderId")
+                samples = [(broker_rows[-4], 350), (broker_rows[-2], 300)]
+                for order_id, status, volume, expected in (
+                    (15, model.ORDER_STATUS_EXPIRED, 0, dict(status="expired")),
+                    (
+                        16,
+                        model.ORDER_STATUS_EXPIRED,
+                        123,
+                        dict(status="expired", executedQuantity="1.23"),
+                    ),
+                    (
+                        18,
+                        model.ORDER_STATUS_FILLED,
+                        246,
+                        dict(status="filled", executedQuantity="2.46"),
+                    ),
+                    (86, model.ORDER_STATUS_REJECTED, 0, dict(status="rejected")),
+                    (87, model.ORDER_STATUS_CANCELLED, 0, dict(status="cancelled")),
+                    (
+                        88,
+                        model.ORDER_STATUS_CANCELLED,
+                        123,
+                        dict(status="cancelled", executedQuantity="1.23"),
+                    ),
+                ):
+                    deal.order.orderId = order_id
+                    deal.order.orderStatus = status
+                    deal.order.executedVolume = volume
+                    publisher.receive(deal, SymbolCache())
+                    self.assertEqual((await receive("removeOrder"))["id"], str(order_id))
+                    fact = (await broker.xrevrange(publisher.key, count=1))[0][1]
+                    self.assertEqual(
+                        fact,
+                        dict(
+                            kind="removeOrder", id=str(order_id), time="1750000000000", **expected
+                        ),
+                    )
+                    change = (await supervisor.workspace.xrevrange(bridge.key, count=1))[0][1]
+                    self.assertEqual(change, dict(kind="removeOrder", id=str(order_id)))
+                    samples.append((fact, 280 if volume else 230))
+                for fields, budget in samples:
+                    packed = Connection().pack_command(
+                        "XADD",
+                        publisher.key,
+                        "MAXLEN",
+                        "~",
+                        "17",
+                        "*",
+                        *chain.from_iterable(fields.items()),
+                    )
+                    self.assertLessEqual(sum(map(len, packed)), budget)
                 intervention = dict(
                     commandId="c07962e3-1d9a-4586-be7c-dba86233102c",
                     environment="demo",
@@ -387,8 +446,10 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 state.update(
                     balance="53", balanceVersion=3, time=1750700000000, historyFrom=1750095200000
                 )
+                state["orders"] = [dict(row, id="17", symbol="BTCUSD", time=1750700000000)]
                 await receive("gap")
                 restored = (await client.get("/account?refresh=true")).json()
+                self.assertEqual(restored["orders"], state["orders"])
                 self.assertEqual(restored["actions"], unresolved)
                 self.assertEqual(restored["balance"], "53")
                 self.assertEqual(len(restored["deals"]), 2)

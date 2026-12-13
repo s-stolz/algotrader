@@ -77,7 +77,19 @@ def order_fact(order, symbols) -> Fact:
         model.ProtoOAOrderStatus.Name(order.orderStatus) != "ORDER_STATUS_ACCEPTED"
         or remaining <= 0
     ):
-        return {"kind": "removeOrder", "id": str(order.orderId), "time": str(timestamp)}
+        fact = {"kind": "removeOrder", "id": str(order.orderId), "time": str(timestamp)}
+        status = (
+            model.ProtoOAOrderStatus.Name(order.orderStatus).removeprefix("ORDER_STATUS_").lower()
+        )
+        if status == "accepted" and order.executedVolume:
+            status = "filled"
+        if status in {"cancelled", "expired", "filled", "rejected"}:
+            fact["status"] = status
+        if order.executedVolume:
+            fact["executedQuantity"] = str(amount(order.executedVolume, 2))
+        if order.clientOrderId:
+            fact["clientOrderId"] = order.clientOrderId
+        return fact
     fact = row(
         "order",
         symbols,

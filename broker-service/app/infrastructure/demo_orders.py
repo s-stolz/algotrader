@@ -1,4 +1,4 @@
-"""Guard market orders with the account's own current spot subscription."""
+"""Guard demo orders with the account's own current spot subscription."""
 
 import time
 from decimal import Decimal
@@ -52,6 +52,99 @@ class Quotes:
         return prices[0] <= prices[1]
 
 
+class Resting(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["submit", "update", "cancel", "protect"]
+    kind: Literal["LIMIT", "STOP"] | None = None
+    price: str | None = None
+    expiry: int | None = None
+    target: Identity | None = None
+    remaining: Units | None = None
+    stop: str | None = None
+    profit: str | None = None
+
+    def review(self, command):
+        return Intervention.model_validate(
+            dict(
+                accountId=command.account_id,
+                instrumentId=command.instrument_id,
+                environment="demo",
+                commandId=command.command_id,
+                targetId=self.target,
+                side=command.side,
+                action="close" if self.action == "protect" else "cancel",
+                remaining=self.remaining,
+                quantity=None,
+            )
+        )
+
+    def fields(self, digits):
+        fields = {}
+        for name, value in (("stopLoss", self.stop), ("takeProfit", self.profit)):
+            if value is not None:
+                fields[name] = checked_price(value, digits)
+        if self.action == "protect":
+            return fields
+        if not self.kind or self.price is None:
+            raise ValueError("Missing entry price or type")
+        fields["limitPrice" if self.kind == "LIMIT" else "stopPrice"] = checked_price(
+            self.price, digits
+        )
+        if self.expiry is not None:
+            if self.expiry <= time.time_ns() // 1_000_000:
+                raise ValueError("Entry expired")
+            fields["expirationTimestamp"] = self.expiry
+        return fields
+
+    async def request(self, command, send, digits):
+        account = int(command.account_id)
+        if self.action == "submit":
+            if not self.kind:
+                raise ValueError("Missing order type")
+            return api.ProtoOANewOrderReq(
+                ctidTraderAccountId=account,
+                symbolId=int(command.instrument_id),
+                volume=int(Decimal(command.quantity) * 100),
+                orderType=model.ProtoOAOrderType.Value(self.kind),
+                tradeSide=model.ProtoOATradeSide.Value(command.side),
+                clientOrderId=str(command.command_id),
+                timeInForce=model.ProtoOATimeInForce.Value(
+                    "GOOD_TILL_DATE" if self.expiry else "GOOD_TILL_CANCEL"
+                ),
+                **self.fields(digits),
+            )
+        review = self.review(command)
+        book = await send(api.ProtoOAReconcileReq(ctidTraderAccountId=account))
+        if not isinstance(book, api.ProtoOAReconcileRes) or book.ctidTraderAccountId != account:
+            raise ValueError("Account unavailable")
+        review.verify_target(book)
+        target = int(review.target_id)
+        if self.action == "cancel":
+            return api.ProtoOACancelOrderReq(ctidTraderAccountId=account, orderId=target)
+        if self.action == "protect":
+            return api.ProtoOAAmendPositionSLTPReq(
+                ctidTraderAccountId=account, positionId=target, **self.fields(digits)
+            )
+        return api.ProtoOAAmendOrderReq(
+            ctidTraderAccountId=account,
+            orderId=target,
+            volume=int(Decimal(command.quantity) * 100),
+            **self.fields(digits),
+        )
+
+
+def checked_price(value, digits):
+    price = Decimal(value)
+    if (
+        not price.is_finite()
+        or price <= 0
+        or price.scaleb(digits) % 1
+        or Decimal(str(float(price))) != price
+    ):
+        raise ValueError("Price cannot be represented at the instrument tick size")
+    return float(price)
+
+
 class DemoOrder(BaseModel):
     model_config = ConfigDict(extra="forbid")
     command_id: UUID
@@ -61,6 +154,7 @@ class DemoOrder(BaseModel):
     quantity: Units
     side: Literal["BUY", "SELL"]
     close_id: Identity | None = None
+    resting: Resting | None = None
     stop_distance: Distance | None = None
     target_distance: Distance | None = None
 
@@ -80,6 +174,8 @@ class DemoOrder(BaseModel):
         )
 
     def references_row_in(self, event):
+        if self.resting and self.resting.target:
+            return self.resting.review(self).references_row_in(event)
         return bool(self.close_id and self.close().references_row_in(event))
 
     async def verify(self, send, quotes, session):
@@ -122,6 +218,10 @@ class DemoOrder(BaseModel):
         return symbol.digits
 
     async def submit(self, send, quotes, session):
+        if self.resting and self.close_id:
+            raise ValueError("Conflicting demo actions")
+        if self.resting and self.resting.action == "cancel":
+            return await self.resting.review(self).submit(send)
         digits = await self.verify(send, quotes, session)
         send = partial(send, dispatch_ready=lambda: quotes.ready(self, session, digits))
         if self.close_id:
@@ -129,23 +229,32 @@ class DemoOrder(BaseModel):
             if "orderId" in result:
                 result["order_id"] = result.pop("orderId")
             return result
-        request = api.ProtoOANewOrderReq(
-            ctidTraderAccountId=int(self.account_id),
-            symbolId=int(self.instrument_id),
-            orderType=model.ProtoOAOrderType.Value("MARKET"),
-            tradeSide=model.ProtoOATradeSide.Value(self.side),
-            volume=int(Decimal(self.quantity) * 100),
-            clientOrderId=str(self.command_id),
-        )
+        if self.resting:
+            request = await self.resting.request(self, send, digits)
+        else:
+            request = api.ProtoOANewOrderReq(
+                ctidTraderAccountId=int(self.account_id),
+                symbolId=int(self.instrument_id),
+                orderType=model.ProtoOAOrderType.Value("MARKET"),
+                tradeSide=model.ProtoOATradeSide.Value(self.side),
+                volume=int(Decimal(self.quantity) * 100),
+                clientOrderId=str(self.command_id),
+            )
         if self.stop_distance is not None:
             request.relativeStopLoss = relative_distance(self.stop_distance, digits)
         if self.target_distance is not None:
             request.relativeTakeProfit = relative_distance(self.target_distance, digits)
         result = await send(request, command_id=str(self.command_id))
+        return self.acknowledgement(result)
+
+    def acknowledgement(self, result):
         if isinstance(result, api.ProtoOAExecutionEvent) and result.ctidTraderAccountId == int(
             self.account_id
         ):
-            if model.ProtoOAExecutionType.Name(result.executionType) == "ORDER_REJECTED":
+            if model.ProtoOAExecutionType.Name(result.executionType) in {
+                "ORDER_REJECTED",
+                "ORDER_CANCEL_REJECTED",
+            }:
                 return dict(status="rejected", reason=result.errorCode)
             if result.order.orderId:
                 return dict(status="pending", order_id=str(result.order.orderId))

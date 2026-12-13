@@ -4,7 +4,7 @@ from time import time_ns
 from typing import Annotated, Literal
 from uuid import UUID
 
-from app import bot_trades
+from app import bot_trades, resting_commands
 from app.database import get_db
 from app.models import json_document, metadata
 from fastapi import APIRouter, Depends, HTTPException, Path
@@ -73,6 +73,7 @@ async def list_bots(environment: Environment, account_id: AccountId, db: Databas
                 {column.name: row[column.name] for column in history_columns}
             )
     await bot_trades.attach_trades(db, saved)
+    await resting_commands.attach(db, saved)
     return list(saved.values())
 
 
@@ -325,3 +326,41 @@ async def record_outcome(
     account = dict(environment=environment, account_id=account_id)
     eligible = select(executions.c.execution_id).filter_by(**account, bot_id=bot_id)
     return await bot_trades.record(db, account, eligible, command_id, outcome)
+
+
+@router.post("/{bot_id}/resting")
+async def reserve_resting(
+    environment: Environment,
+    account_id: AccountId,
+    bot_id: int,
+    command: resting_commands.Intent,
+    db: Database,
+):
+    scope = dict(
+        environment=environment,
+        account_id=account_id,
+        bot_id=bot_id,
+        execution_id=str(command.execution_id),
+    )
+    query = select(executions).filter_by(**scope).where(executions.c.started_ms < command.signal_ms)
+    if command.resting.action != "cancel":
+        query = query.where(running)
+    if not (await db.execute(query.with_for_update())).first():
+        raise HTTPException(409, "Execution no longer eligible")
+    await resting_commands.reserve(db, command)
+    return dict(status="pending")
+
+
+@router.patch("/{bot_id}/resting/{command_id}")
+async def record_resting(
+    environment: Environment,
+    account_id: AccountId,
+    bot_id: int,
+    command_id: UUID,
+    outcome: resting_commands.Outcome,
+    db: Database,
+):
+    account = dict(environment=environment, account_id=account_id)
+    eligible = select(executions.c.execution_id).filter_by(**account, bot_id=bot_id)
+    await resting_commands.record(db, account, eligible, command_id, outcome)
+    return dict(status=outcome.status)

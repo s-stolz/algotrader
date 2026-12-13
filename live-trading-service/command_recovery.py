@@ -351,7 +351,7 @@ async def recover_account(directory, supervisor, snapshot, environment, account_
                     for run in bot.get("history", [])
                     if run["ended_ms"] is not None and run["execution_id"] not in local_runs
                     for trade in run.get("trades", [])
-                    if unresolved(trade) or correctable(trade)
+                    if "resting" not in trade and (unresolved(trade) or correctable(trade))
                 }
             if not pending:
                 return

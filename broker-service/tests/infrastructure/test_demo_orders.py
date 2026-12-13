@@ -144,3 +144,68 @@ class DemoOrdersTests(unittest.IsolatedAsyncioTestCase):
             await command.submit(send, quotes, "session"),
             dict(status="rejected", reason="NO_MONEY"),
         )
+
+    async def test_resting_prices_expiry_and_amendment_use_reviewed_row(self):
+        now = time.time_ns() // 1_000_000
+        quotes = Quotes()
+        quotes.observe(
+            api.ProtoOASpotEvent(
+                ctidTraderAccountId=42, symbolId=7, bid=10100000, ask=10200000, timestamp=now
+            ),
+            "session",
+        )
+        sent = []
+        book = api.ProtoOAReconcileRes(ctidTraderAccountId=42)
+        row = book.order.add(orderId=19, limitPrice=101.75)
+        row.tradeData.symbolId, row.tradeData.tradeSide, row.tradeData.volume = 7, 1, 5
+
+        async def send(request, **kwargs):
+            if isinstance(request, api.ProtoOASymbolByIdReq):
+                symbols = api.ProtoOASymbolByIdRes(ctidTraderAccountId=42)
+                symbols.symbol.add(symbolId=7, digits=2, minVolume=5, maxVolume=100, stepVolume=5)
+                return symbols
+            if isinstance(request, api.ProtoOAReconcileReq):
+                return book
+            sent.append(request)
+            event = api.ProtoOAExecutionEvent(ctidTraderAccountId=42, executionType=2)
+            event.order.orderId = 19
+            return event
+
+        async def submit(**instruction):
+            command = DemoOrder.model_validate(
+                dict(
+                    account_id="42",
+                    instrument_id="7",
+                    side="BUY",
+                    quantity="0.05",
+                    command_id=uuid4(),
+                    boundary_ms=now,
+                    resting=instruction,
+                )
+            )
+            return await command.submit(send, quotes, "session")
+
+        await submit(action="submit", kind="LIMIT", price="101.75", expiry=now + 60000)
+        self.assertEqual((sent[-1].limitPrice, sent[-1].expirationTimestamp), (101.75, now + 60000))
+        await submit(action="submit", kind="STOP", price="102.01")
+        self.assertEqual(sent[-1].stopPrice, 102.01)
+        with self.assertRaises(ValueError):
+            await submit(action="submit", kind="STOP", price="102.001")
+        await submit(action="update", kind="LIMIT", price="101.50", target="19", remaining="0.05")
+        self.assertIsInstance(sent[-1], api.ProtoOAAmendOrderReq)
+        self.assertEqual(sent[-1].limitPrice, 101.50)
+        await submit(action="cancel", target="19", remaining="0.05")
+        self.assertIsInstance(sent[-1], api.ProtoOACancelOrderReq)
+        book.ClearField("order")
+        with self.assertRaises(ValueError):
+            await submit(
+                action="update", kind="LIMIT", price="101.25", target="19", remaining="0.05"
+            )
+        position = book.position.add(positionId=31)
+        position.tradeData.symbolId, position.tradeData.tradeSide, position.tradeData.volume = (
+            7,
+            1,
+            5,
+        )
+        await submit(action="protect", target="31", remaining="0.05", stop="98.25")
+        self.assertEqual((sent[-1].positionId, sent[-1].stopLoss), (31, 98.25))

@@ -228,6 +228,25 @@ it('reviews one external row, cancels locally and keeps an uncertain close locke
     if (url === '/api/broker/connections')
       return Response.json([{ ...routes[0], account_id: state.accountId }]);
     if (url.startsWith('/api/live/account')) return Response.json(state);
+    if (url === '/api/live/bots/demo/42')
+      return Response.json([
+        {
+          name: 'Opening',
+          history: [
+            {
+              ended_ms: null,
+              trades: [
+                {
+                  order_id: '5',
+                  resting: { action: 'submit', kind: 'LIMIT' },
+                  status: 'partial',
+                  fills: [],
+                },
+              ],
+            },
+          ],
+        },
+      ]);
     const intent = JSON.parse(String(options.body));
     requests.push(intent);
     if (intent.action === 'cancel') return delayed.promise;
@@ -299,10 +318,15 @@ it('reviews one external row, cancels locally and keeps an uncertain close locke
   await wrapper
     .get('[data-section="Pending orders"] .n-menu-item-content')
     .trigger('click');
+  await flushPromises();
+  expect(wrapper.text()).toContain('Opening · Run 1');
+  expect(wrapper.text()).toContain('Buy limit');
+  expect(wrapper.text()).toContain('partially filled');
   const cancel = wrapper.get('[aria-label="Cancel 5"]');
   expectPinnedAction(cancel.element);
   await cancel.trigger('click');
   await flushPromises();
+  expect(dialog().textContent).toContain('O-5 · Buy limit');
   await click('Confirm cancellation');
   expect(requests[1]).toMatchObject({
     action: 'cancel',

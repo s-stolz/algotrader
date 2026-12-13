@@ -28,6 +28,9 @@ class Evidence:
     disputed_deals: dict[str, set[tuple[str | None, str | None]]] = field(default_factory=dict)
     streamed_deals: set[str] = field(default_factory=set)
     terminal: set[tuple[str, str]] = field(default_factory=set)
+    order_clients: dict[str, str] = field(default_factory=dict)
+    order_outcomes: dict[str, str] = field(default_factory=dict)
+    executed_orders: dict[str, Decimal] = field(default_factory=dict)
     observed: dict[tuple[str, str], dict] = field(default_factory=dict)
     updated: dict[tuple[str, str], int] = field(default_factory=dict)
 
@@ -36,6 +39,9 @@ class Book:
     def __init__(self, snapshot: dict, confirmed: dict[str, dict], evidence: Evidence):
         self.terminal = evidence.terminal
         self.view = deepcopy(snapshot)
+        # Keep the last active quantity even when removal arrives in the same batch.
+        self.order_remaining = {row["id"]: Decimal(row["quantity"]) for row in self.view["orders"]}
+        self.index_order_history(evidence)
         self.snapshot_time = snapshot["time"]
         baseline = self.view.pop("valuation", None)
         self.estimate = Valuation(self.view, baseline) if baseline else None
@@ -72,7 +78,8 @@ class Book:
         self.streamed = evidence.streamed_deals.intersection(self.deals)
         # Only an explicit history row can settle an earlier dispute. Compare
         # any overlapping stream evidence before accepting that history.
-        for identity in {deal["id"] for deal in self.view["deals"]}:
+        self.snapshot_deals = {deal["id"] for deal in self.view["deals"]}
+        for identity in self.snapshot_deals:
             self.disputes.pop(identity, None)
             if identity not in self.streamed:
                 self.deals.pop(identity, None)
@@ -82,6 +89,19 @@ class Book:
         self.view["deals"] = sorted(
             self.deals.values(), key=lambda row: row["time"] or 0, reverse=True
         )
+
+    def index_order_history(self, evidence):
+        self.order_clients = evidence.order_clients
+        self.order_outcomes = evidence.order_outcomes
+        self.executed_orders = evidence.executed_orders
+        for order in self.view.get("orderHistory", []):
+            status = order["status"].removeprefix("ORDER_STATUS_").lower()
+            self.observe_order(dict(order, kind="history", status=status))
+
+        # Reconciliation reads active orders after history, so a new order may only appear here.
+        for row in self.view["orders"]:
+            if client := row.get("clientOrderId"):
+                self.order_clients[client] = row["id"]
 
     def has_same_quote_inputs(self, baseline: dict | None) -> bool:
         if not baseline or not self.estimate:
@@ -213,6 +233,7 @@ class Book:
         timestamp = int(fact.get("time", 0))
         if not timestamp:
             raise ContinuityError
+        self.observe_order(fact)
         if kind.startswith("remove"):
             # A terminal ID cannot be revived by a late update, even in the same millisecond.
             self.terminal.add(key)
@@ -247,6 +268,30 @@ class Book:
         change = {"kind": kind, **row}
         row.update({k: fact[k] for k in ("clientOrderId",) if k in fact})
         return change
+
+    def observe_order(self, fact):
+        kind = fact["kind"]
+        if kind not in {"order", "removeOrder", "history"}:
+            return
+        identity = fact["id"]
+        if client := fact.get("clientOrderId"):
+            self.order_clients[client] = identity
+        if kind == "order":
+            remaining = Decimal(fact["quantity"])
+            self.order_remaining[identity] = min(
+                self.order_remaining.get(identity, remaining), remaining
+            )
+            return
+        status = fact.get("status")
+        if (
+            status in {"expired", "cancelled", "filled", "rejected"}
+            and self.order_outcomes.get(identity) != "filled"
+        ):
+            self.order_outcomes[identity] = status
+        if (quantity := Decimal(fact.get("executedQuantity", "0"))) > 0:
+            self.executed_orders[identity] = max(
+                self.executed_orders.get(identity, Decimal(0)), quantity
+            )
 
     def activity(self, fact: dict[str, str]) -> dict:
         return dict(
@@ -328,6 +373,7 @@ class Runtime:
         self.confirmed: dict[str, dict] = {}
         self.evidence = Evidence()
         self.listeners: set[Callable[[], None]] = set()
+        self.manual_cancels: set[str] = set()
         self.stopped_commands = StoppedCommands(self)
         self.demo_tasks: dict[asyncio.Task, asyncio.Event] = {}
         self.closing = False
@@ -381,6 +427,20 @@ class Runtime:
             if reason:
                 message.admission.set_result(reason)
                 return
+            if record["action"] == "cancel":
+                self.manual_cancels.add(record["targetId"])
+                for listener in self.listeners:
+                    listener()
+        self.track_close(message)
+        if self.book and not self.loading:
+            fields = ("commandId", "action", "targetId", "status", "reason")
+            change = {k: record[k] for k in fields if k in record}
+            self.enqueue(Publication(self.generation, [{"kind": "action", **change}]))
+        if message.admission:
+            message.admission.set_result(None)
+
+    def track_close(self, message):
+        record = message.record
         if record["action"] == "close":
             target = record["targetId"]
             if message.admission:
@@ -394,13 +454,6 @@ class Runtime:
                 and self.manual_closes[target][0] == record["commandId"]
             ):
                 del self.manual_closes[target]
-        if self.book and not self.loading:
-            fields = ("commandId", "action", "targetId", "status", "reason")
-            change = {k: record[k] for k in fields if k in record}
-            self.enqueue(Publication(self.generation, [{"kind": "action", **change}]))
-
-        if message.admission:
-            message.admission.set_result(None)
 
     def blocked_reason(self, record: dict) -> str | None:
         if not self.book or self.loading:

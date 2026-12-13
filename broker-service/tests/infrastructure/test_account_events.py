@@ -56,7 +56,7 @@ class AccountEventsTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertLessEqual(sum(map(len, encoded)), 352)
         self.assertEqual(
-            removal.args[1], {"kind": "removeOrder", "id": "5", "time": "1750000000001"}
+            removal.args[1], dict(kind="removeOrder", id="5", time="1750000000001", status="filled")
         )
         event.order.clientOrderId = "command-42"
         event.deal.moneyDigits = 3
@@ -74,10 +74,10 @@ class AccountEventsTests(unittest.IsolatedAsyncioTestCase):
             [call.args[1] for call in redis.xadd.await_args_list[4:]],
             [
                 correlated,
-                removal.args[1],
+                dict(removal.args[1], clientOrderId="command-42"),
                 dict(correlated, grossProfit="4.56", swap="-0.12"),
                 dict(kind="balance", balance="42.00", version="2"),
-                removal.args[1],
+                dict(removal.args[1], clientOrderId="command-42"),
                 dict(kind="checkpoint"),
             ],
         )

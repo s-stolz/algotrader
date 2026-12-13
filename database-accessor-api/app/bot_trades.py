@@ -68,6 +68,7 @@ fills = Table(
     Column("account_id", BigInteger, primary_key=True),
     Column("deal_id", BigInteger, primary_key=True),
     Column("command_id", Uuid, ForeignKey(commands.c.command_id)),
+    Column("resting_command_id", Uuid, ForeignKey("resting_commands.command_id")),
     Column("position_id", BigInteger),
     Column("quantity", number),
     Column("price", number),

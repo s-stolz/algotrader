@@ -54,8 +54,40 @@ const timestamp = new Intl.DateTimeFormat(undefined, {
               :key="trade.command_id"
               class="trade"
             >
-              {{ trade.close_id ? 'Close' : trade.side }} {{ trade.quantity }} ·
-              {{ trade.status }}
+              <template v-if="trade.resting">
+                {{ trade.resting.action }} {{ trade.resting.kind }}
+                {{ trade.side }}
+                {{
+                  trade.resting.action === 'protect' ||
+                  trade.resting.action === 'cancel'
+                    ? trade.resting.remaining
+                    : trade.quantity
+                }}
+                <template v-if="trade.resting.price"
+                  >@ {{ trade.resting.price }}</template
+                >
+                ·
+                {{
+                  trade.status === 'partial' ? 'partially filled' : trade.status
+                }}
+                <small v-if="trade.resting.action === 'protect'"
+                  >Position {{ trade.resting.target }}</small
+                >
+                <small v-else-if="trade.order_id">
+                  Order {{ trade.order_id }}
+                  <template v-if="trade.remaining && trade.remaining !== '0'"
+                    >· {{ trade.remaining }} remaining</template
+                  >
+                </small>
+                <small v-if="trade.resting.expiry"
+                  >Expiry · {{ timestamp.format(trade.resting.expiry) }}</small
+                >
+              </template>
+              <template v-else>
+                {{ trade.close_id ? 'Close' : trade.side }}
+                {{ trade.quantity }} ·
+                {{ trade.status }}
+              </template>
               <small v-if="trade.reason">{{ trade.reason }}</small>
               <small
                 v-for="fill in trade.fills"

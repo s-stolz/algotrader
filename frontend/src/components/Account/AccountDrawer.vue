@@ -70,17 +70,19 @@ const rows = computed(() => {
   if (section.value === 'Pending orders') return account.value.orders;
   return account.value.deals;
 });
-const origins = ref(new Map<string, string>());
+const pendingOrders = computed(() => section.value === 'Pending orders');
+type Origin = { name: string; manager: string; kind?: string; status?: string };
+const origins = ref(new Map<string, Origin>());
 watch(
-  [viewed, botRevision, expanded, section, () => account.value?.positions],
+  [viewed, botRevision, expanded, section, rows],
   async (_, __, cleanup) => {
     origins.value = new Map();
     const key = viewed.value;
     if (
       !key ||
       !expanded.value ||
-      section.value !== 'Positions' ||
-      !account.value?.positions.length
+      !['Positions', 'Pending orders'].includes(section.value) ||
+      !rows.value.length
     )
       return;
     let current = true;
@@ -92,15 +94,26 @@ watch(
       runs.forEach((run, index) => {
         for (const trade of run.trades ?? []) {
           if (trade.close_id) continue;
+          const origin = bot.name + ' · Run ' + (runs.length - index);
+          if (pendingOrders.value) {
+            if (trade.order_id && trade.resting?.action === 'submit') {
+              const status =
+                trade.status === 'partial' ? 'partially filled' : trade.status;
+              origins.value.set(trade.order_id, {
+                name: origin,
+                manager: run.ended_ms === null ? bot.name : 'Manual',
+                kind: trade.resting.kind?.toLowerCase(),
+                status,
+              });
+            }
+            continue;
+          }
           for (const fill of trade.fills) {
             const managed = bot.managed_positions?.includes(fill.position_id);
-            origins.value.set(
-              fill.position_id,
-              bot.name +
-                ' · Run ' +
-                (runs.length - index) +
-                (managed ? ' · Managed' : ' · Unmanaged'),
-            );
+            origins.value.set(fill.position_id, {
+              name: origin,
+              manager: managed ? 'Managed' : 'Unmanaged',
+            });
           }
         }
       });
@@ -276,10 +289,13 @@ if (log.consumesSpace) open('Trades');
             >
               <thead
                 ><tr
-                  ><th>Instrument</th><th>Side</th><th>Units</th><th>Price</th
+                  ><th>Instrument</th
+                  ><th>{{ pendingOrders ? 'Order type' : 'Side' }}</th
+                  ><th>Units</th><th>Price</th
                   ><template v-if="section === 'Positions'"
                     ><th>Stop-loss</th><th>Take-profit</th></template
-                  ><th>Time</th><th>ID</th
+                  ><th>{{ pendingOrders ? 'Origin' : 'Time' }}</th
+                  ><th>{{ pendingOrders ? 'Managed by' : 'ID' }}</th
                   ><th
                     v-if="section !== 'Deals'"
                     class="action-cell"
@@ -291,26 +307,46 @@ if (log.consumesSpace) open('Trades');
                   v-for="row in rows"
                   :key="row.id"
                   ><td
-                    >{{ row.symbol }}<small>{{ row.instrumentId }}</small>
-                    <small
-                      v-if="section === 'Positions' && origins.has(row.id)"
-                      >{{ origins.get(row.id) }}</small
+                    >{{ row.symbol
+                    }}<small>{{
+                      pendingOrders ? 'O-' + row.id : row.instrumentId
+                    }}</small>
+                    <small v-if="!pendingOrders && origins.has(row.id)"
+                      >{{ origins.get(row.id)?.name }} ·
+                      {{ origins.get(row.id)?.manager }}</small
                     ></td
                   >
-                  <td>{{ row.side }}</td
-                  ><td>{{ row.quantity }}</td
-                  ><td>{{ row.price ?? '—' }}</td
-                  ><template v-if="section === 'Positions'"
-                    ><td>{{ row.stopLoss ?? '—' }}</td
-                    ><td>{{ row.takeProfit ?? '—' }}</td></template
-                  ><td>{{ utc(row.time) }}</td
-                  ><td>{{ row.id }}</td>
+                  <td v-if="pendingOrders"
+                    >{{ row.side === 'BUY' ? 'Buy' : 'Sell' }}
+                    {{ origins.get(row.id)?.kind }}
+                    <small>{{ origins.get(row.id)?.status }}</small></td
+                  >
+                  <td v-else>{{ row.side }}</td>
+                  <td>{{ row.quantity }}</td>
+                  <td>{{ row.price ?? '—' }}</td>
+                  <template v-if="section === 'Positions'">
+                    <td>{{ row.stopLoss ?? '—' }}</td>
+                    <td>{{ row.takeProfit ?? '—' }}</td>
+                  </template>
+                  <td>{{
+                    pendingOrders
+                      ? (origins.get(row.id)?.name ?? 'Unattributed')
+                      : utc(row.time)
+                  }}</td>
+                  <td>{{
+                    pendingOrders
+                      ? (origins.get(row.id)?.manager ?? '—')
+                      : row.id
+                  }}</td>
                   <td
                     v-if="section !== 'Deals'"
                     class="action-cell"
                   >
                     <RowAction
                       :row="row"
+                      :order-kind="
+                        pendingOrders ? origins.get(row.id)?.kind : undefined
+                      "
                       :account="account"
                       :action="action"
                       :disabled="

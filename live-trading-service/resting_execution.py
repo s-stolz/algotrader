@@ -1,0 +1,630 @@
+"""Manage resting entries from confirmed broker rows and account-scoped deals."""
+
+import time
+from collections import deque
+from copy import deepcopy
+from dataclasses import dataclass, field
+from decimal import Decimal
+
+from command_recovery import position_agrees
+from demo_execution import DemoExecution
+from domain.orders import OrderAction, OrderCommand
+from fastapi import HTTPException
+
+TERMINAL = {"cancelled", "expired", "filled", "rejected"}
+
+
+def price(value):
+    return format(Decimal(str(value)), "f")
+
+
+def levels(protection, settings):
+    if not protection:
+        return {}
+    if any(
+        (
+            protection.stop_loss_pct,
+            protection.take_profit_pct,
+            protection.stop_loss_distance,
+            protection.take_profit_distance,
+        )
+    ):
+        raise ValueError("This demo entry requires absolute protection prices")
+    result = {}
+    if protection.stop_price and settings["stop_loss"]["mode"] == "strategy":
+        result["stop"] = price(protection.stop_price)
+    if protection.take_profits and settings["take_profit"]["mode"] == "strategy":
+        tier = protection.take_profits[0]
+        if len(protection.take_profits) != 1 or tier.fraction != 1:
+            raise ValueError("Native take-profit tiers require broker verification")
+        result["profit"] = price(tier.price)
+    return result
+
+
+@dataclass
+class Protection:
+    position: str
+    side: str
+    fields: dict
+    order_id: str | None
+
+    def matches(self, row, instrument):
+        return (
+            row["id"] == self.position
+            and row["instrumentId"] == instrument
+            and row["side"] == self.side
+            and all(
+                row.get(field) is not None and Decimal(row[field]) == Decimal(self.fields[key])
+                for key, field in (("stop", "stopLoss"), ("profit", "takeProfit"))
+                if key in self.fields
+            )
+        )
+
+
+@dataclass
+class Replacement:
+    command: OrderCommand
+    signal: int
+    members: tuple["Entry", ...]
+
+
+@dataclass
+class Entry:
+    key: str
+    signal: int
+    side: str
+    instruction: dict
+    quantity: str = ""
+    executed: Decimal = Decimal(0)
+    group: str | None = None
+    flat_only: bool = False
+    cancel_at: int | None = None
+    last_cancel: int | None = None
+    identity: str = ""
+    outcome: dict = field(default_factory=lambda: dict(status="pending", fills=[]))
+    saved: dict = field(default_factory=dict)
+    replacement: Replacement | None = None
+    cancellation: str | None = None
+    amendment: tuple[str, dict, OrderCommand] | None = None
+
+    @property
+    def active(self):
+        return self.outcome["status"] not in TERMINAL
+
+    @property
+    def broker_id(self):
+        return self.outcome.get("order_id")
+
+    @property
+    def filled(self):
+        return sum((Decimal(fill["quantity"]) for fill in self.outcome["fills"]), Decimal(0))
+
+    @property
+    def missing_fills(self):
+        return self.filled < self.executed
+
+    def track_execution(self, book):
+        order_id = self.broker_id or book.order_clients.get(self.identity)
+        if not order_id:
+            return
+        quantity = Decimal(self.quantity)
+        self.executed = max(
+            self.executed,
+            book.executed_orders.get(order_id, Decimal(0)),
+            quantity - book.order_remaining.get(order_id, quantity),
+        )
+        if book.order_outcomes.get(order_id) == "filled":
+            self.executed = quantity
+
+    def observe(self, book, instrument):
+        if not self.broker_id and self.identity in book.order_clients:
+            self.outcome["order_id"] = book.order_clients[self.identity]
+        fills = self.outcome["fills"]
+        seen = {f["deal_id"] for f in fills}
+        for deal in reversed(book.view["deals"]):
+            if deal["id"] in seen or not self.matches(deal, instrument):
+                continue
+            self.outcome["order_id"] = deal["orderId"]
+            fills.append(
+                dict(
+                    deal_id=deal["id"],
+                    position_id=deal["positionId"],
+                    order_id=deal["orderId"],
+                    quantity=deal["quantity"],
+                    price=deal["price"],
+                    time=deal["time"],
+                )
+            )
+        row = self.row(book)
+        status = book.order_outcomes.get(self.broker_id)
+        self.track_execution(book)
+        if fills and self.filled >= Decimal(self.quantity):
+            status = "filled"
+        if status:
+            self.outcome.update(status=status, remaining="0")
+        elif row and self.active:
+            self.outcome.update(
+                status="partial" if fills else "accepted", remaining=row["quantity"]
+            )
+        return row
+
+    def matches(self, deal, instrument):
+        if not deal.get("orderId") or not deal.get("positionId"):
+            return False
+        if deal["instrumentId"] != instrument or deal["side"] != self.side:
+            return False
+        if self.broker_id:
+            return self.broker_id == deal["orderId"]
+        return self.identity == deal.get("clientOrderId")
+
+    def row(self, book):
+        return next((r for r in book.view["orders"] if r["id"] == self.broker_id), None)
+
+
+class RestingExecution(DemoExecution):
+    def __init__(self, directory, bot, account_id, recover):
+        super().__init__(directory, bot, account_id, recover)
+        self.settings = bot["configuration"]["execution"]
+        self.resting_entries: list[Entry] = []
+        self.queue = deque()
+        self.outstanding: dict[str, dict] = {}
+        self.protections: dict[str, Protection] = {}
+        self.consumed = set()
+        self.boundary = 0
+
+    async def verify(self):
+        result = await self.broker(self.command(time.time_ns() // 1_000_000, "BUY"), check=True)
+        self.tick = float(result["tick_size"])
+
+    def start(self, execution):
+        super().start(execution)
+        self.url = execution.url + "/resting"
+
+    def pending(self):
+        return bool(self.outstanding or self.protections) or any(
+            e.active or e.missing_fills for e in self.resting_entries
+        )
+
+    def needs_readback(self):
+        book = self.runtime.book
+        if self.protections or not book:
+            return True
+        for entry in self.resting_entries:
+            if entry.missing_fills:
+                return True
+            if not entry.active:
+                continue
+            if (
+                entry.outcome["status"] in {"pending", "unknown"}
+                or entry.amendment
+                or entry.cancellation
+                or entry.broker_id in self.runtime.manual_cancels
+                or not entry.row(book)
+            ):
+                return True
+            if entry.filled + Decimal(entry.outcome["remaining"]) != Decimal(entry.quantity):
+                return True
+        return False
+
+    def management_issue(self):
+        rows = self.positions()
+        for entry in self.resting_entries:
+            totals: dict[str, Decimal] = {}
+            for fill in entry.outcome["fills"]:
+                key = fill["position_id"]
+                totals[key] = totals.get(key, Decimal(0)) + Decimal(fill["quantity"])
+            for key, total in totals.items():
+                if not position_agrees(dict(side=entry.side), self.instrument, rows, key, total):
+                    return "Waiting for a matching broker position"
+        return ""
+
+    def decide(self, target):
+        self.boundary = target.boundary_ms
+        self.queue.extend(target.commands)
+        self.wake.set()
+
+    def account_changed(self):
+        for entry in self.resting_entries:
+            book = self.runtime.book
+            if book:
+                entry.track_execution(book)
+            if entry.broker_id in self.runtime.manual_cancels or (
+                book and book.order_clients.get(entry.identity) in self.runtime.manual_cancels
+            ):
+                self.consumed.add(entry.signal)
+        self.wake.set()
+
+    def reconciled_close(self, book, position, side):
+        key = "positions", position
+        if key in book.terminal:
+            return True
+        # History and active rows must cover the same exposure. A streamed deal
+        # can arrive before its position, even while a refresh is in flight.
+        deals = [d for d in book.view["deals"] if d.get("positionId") == position]
+        if not deals or any(
+            d["id"] not in book.snapshot_deals
+            or d["instrumentId"] != self.instrument
+            or d["side"] not in {"BUY", "SELL"}
+            or not d.get("orderId")
+            or not d["time"]
+            or d["time"] > book.snapshot_time
+            for d in deals
+        ):
+            return False
+        remaining = Decimal(0)
+        for deal in sorted(deals, key=lambda d: (d["time"], d["side"] != side)):
+            quantity = Decimal(deal["quantity"])
+            remaining += quantity if deal["side"] == side else -quantity
+            if quantity <= 0 or remaining < 0:
+                return False
+        return remaining == 0 and book.updated.get(key, 0) <= max(d["time"] for d in deals)
+
+    def flat(self):
+        book = self.runtime.book
+        if not book or self.positions():
+            return False
+        for entry in self.resting_entries:
+            if entry.missing_fills:
+                return False
+            positions = {
+                deal["positionId"]
+                for deal in book.view["deals"]
+                if entry.matches(deal, self.instrument)
+            }
+            if any(fill["deal_id"] in book.disputes for fill in entry.outcome["fills"]):
+                return False
+            if any(not self.reconciled_close(book, position, entry.side) for position in positions):
+                return False
+        return True
+
+    async def reconcile(self):
+        for identity, result in list(self.outstanding.items()):
+            await self.record(identity, result)
+        if not self.runtime.current_view():
+            return
+        for entry in list(self.resting_entries):
+            await self.observe(entry)
+        await self.observe_protections()
+        for entry in list(self.resting_entries):
+            await self.cleanup(entry)
+        while self.queue and self.eligible():
+            command = self.queue.popleft()
+            try:
+                await self.apply(command)
+            except ValueError as exc:
+                self.execution.status(str(exc))
+
+    async def observe(self, entry):
+        await self.read_entry(entry)
+        if entry.cancellation and not entry.active:
+            await self.record(
+                entry.cancellation, dict(status=entry.outcome["status"], order_id=entry.broker_id)
+            )
+            entry.cancellation = None
+        if entry.amendment and self.runtime.book:
+            identity, desired, command = entry.amendment
+            row = entry.row(self.runtime.book)
+            if not entry.active or ("orders", entry.broker_id) in self.runtime.book.terminal:
+                await self.record(identity, dict(status="unknown", order_id=entry.broker_id))
+                entry.amendment = None
+            elif row and Decimal(row["price"]) == Decimal(desired["price"]):
+                await self.record(identity, dict(status="accepted", order_id=entry.broker_id))
+                entry.instruction = desired
+                entry.group = command.order.replace_group
+                entry.flat_only = command.order.only_when_flat
+                entry.amendment = None
+
+    async def read_entry(self, entry):
+        book = self.runtime.book
+        if not book:
+            return
+        entry.observe(book, self.instrument)
+        for fill in entry.outcome["fills"]:
+            self.owned.add(fill["position_id"])
+        if entry.executed or entry.outcome["fills"]:
+            entry.replacement = None
+        if entry.broker_id in self.runtime.manual_cancels:
+            self.consumed.add(entry.signal)
+        if entry.signal in self.consumed:
+            entry.outcome["consumed"] = True
+        if entry.saved != entry.outcome:
+            saved = deepcopy(entry.outcome)
+            await self.record(entry.identity, saved)
+            entry.saved = saved
+
+    async def cleanup(self, entry):
+        manual = entry.signal in self.consumed
+        if manual or self.execution.stopped or self.lost_eligibility(entry):
+            entry.replacement = None
+            if entry.active and entry.broker_id not in self.runtime.manual_cancels:
+                await self.cancel(entry, self.boundary)
+        elif entry.cancel_at and entry.active:
+            await self.cancel(entry, entry.cancel_at)
+        elif entry.replacement and not entry.active:
+            replacement = entry.replacement
+            members = replacement.members
+            intact = all(member.replacement is replacement for member in members)
+            if intact and any(member.active for member in members):
+                return
+            for member in members:
+                if member.replacement is replacement:
+                    member.replacement = None
+            if intact and all(self.can_replace(member) for member in members):
+                await self.place(replacement.command, replacement.signal, members)
+
+    def lost_eligibility(self, entry):
+        return (
+            entry.active
+            and entry.flat_only
+            and not entry.missing_fills
+            and not entry.outcome["fills"]
+            and not self.flat()
+        )
+
+    def can_replace(self, entry):
+        book = self.runtime.book
+        return (
+            book
+            and entry.signal not in self.consumed
+            and entry.broker_id not in self.runtime.manual_cancels
+            and entry.outcome["status"] == "cancelled"
+            and book.order_outcomes.get(entry.broker_id, "cancelled") == "cancelled"
+            and not entry.outcome["fills"]
+            and not entry.missing_fills
+            and entry.broker_id not in book.executed_orders
+            and not any(entry.matches(deal, self.instrument) for deal in book.view["deals"])
+        )
+
+    async def apply(self, command):
+        key = command.order_id
+        if command.action == OrderAction.PROTECT:
+            await self.protect(command)
+            return
+        successor = next(
+            (
+                e.replacement
+                for e in self.resting_entries
+                if e.replacement and e.replacement.command.order_id == key
+            ),
+            None,
+        )
+        if successor:
+            self.revise_successor(successor, command)
+            return
+        entry = next((e for e in reversed(self.resting_entries) if e.key == key and e.active), None)
+        if command.action == OrderAction.SUBMIT:
+            if not any(e.key == key for e in self.resting_entries):
+                await self.submit_entry(command)
+        elif entry and command.action == OrderAction.CANCEL:
+            await self.cancel(entry, command.effective_at_ms)
+        elif entry and not entry.cancellation and not entry.cancel_at and not entry.amendment:
+            await self.update(entry, command)
+
+    def revise_successor(self, successor, command):
+        if command.action == OrderAction.CANCEL:
+            for member in successor.members:
+                if member.replacement is successor:
+                    member.replacement = None
+        elif command.action == OrderAction.UPDATE and self.specification(command):
+            successor.command = command
+
+    async def submit_entry(self, command):
+        boundary = command.effective_at_ms
+        if not self.can_place(command, boundary) or not self.specification(command):
+            return
+        group = command.order.replace_group
+        members = tuple(e for e in self.resting_entries if group and self.in_group(e, group))
+        if not members:
+            await self.place(command, boundary)
+            return
+        if not all(self.available_for_replacement(e) for e in members):
+            return
+        replacement = Replacement(command, boundary, members)
+        for member in members:
+            member.replacement = replacement
+            if member.active:
+                await self.cancel(member, boundary)
+
+    def in_group(self, entry, group):
+        if entry.replacement:
+            return entry.replacement.command.order.replace_group == group
+        return entry.active and entry.group == group
+
+    def available_for_replacement(self, entry):
+        if entry.signal in self.consumed:
+            return False
+        pending = entry.replacement
+        if not pending:
+            return not entry.cancellation and not entry.cancel_at
+        return all(member.replacement is pending for member in pending.members)
+
+    def specification(self, command):
+        order = command.order.resolve_ticks(self.tick)
+        if order.market or order.reduce_only or order.oco_group or order.strategy_exit_at_ms:
+            raise ValueError("This demo requires independent limit or stop entries")
+        side = order.side.value.upper()
+        direction = self.settings["allowed_directions"]
+        if direction == ("long_only" if side == "SELL" else "short_only"):
+            return None
+        expiry = order.expires_at_ms
+        if order.lifetime_bars:
+            expiry = (
+                command.effective_at_ms + order.lifetime_bars * self.execution.feed.traded.duration
+            )
+        if expiry is not None and expiry <= self.boundary:
+            return None
+        spec = dict(
+            kind="LIMIT" if order.order_type == "limit" else "STOP",
+            price=price(order.price),
+            **levels(order.protection, self.settings),
+        )
+        if expiry is not None:
+            spec["expiry"] = expiry
+        return spec
+
+    async def place(self, command, signal, members=()):
+        if not self.can_place(command, signal):
+            return
+        spec = self.specification(command)
+        if not spec:
+            return
+        entry = Entry(
+            command.order_id,
+            signal,
+            command.order.side.value.upper(),
+            spec,
+            self.quantity,
+            group=command.order.replace_group,
+            flat_only=command.order.only_when_flat,
+        )
+        identity, result = await self.send(
+            entry,
+            command.effective_at_ms,
+            dict(action="submit", **spec),
+            lambda: self.can_place(command, signal)
+            and all(self.can_replace(member) for member in members),
+        )
+        entry.identity = identity
+        entry.outcome.update(result)
+        self.resting_entries.append(entry)
+        self.account_changed()
+
+    def can_place(self, command, signal):
+        return (
+            self.eligible()
+            and signal not in self.consumed
+            and command.effective_at_ms == self.boundary
+            and not any(e.outcome["status"] == "unknown" for e in self.resting_entries)
+            and (not command.order.only_when_flat or self.flat())
+        )
+
+    async def update(self, entry, command):
+        spec = self.specification(command)
+        if (
+            not spec
+            or not self.can_place(command, entry.signal)
+            or entry.outcome["fills"]
+            or entry.missing_fills
+        ):
+            return
+        if (
+            spec["kind"] != entry.instruction["kind"]
+            or command.order.side.value.upper() != entry.side
+            or any(spec.get(k) != entry.instruction.get(k) for k in ("expiry", "stop", "profit"))
+        ):
+            entry.replacement = Replacement(command, entry.signal, (entry,))
+            await self.cancel(entry, command.effective_at_ms)
+            return
+        await self.change(
+            entry, command.effective_at_ms, dict(action="update", **spec), amendment=(spec, command)
+        )
+
+    async def cancel(self, entry, boundary):
+        if entry.cancellation or entry.last_cancel == boundary:
+            return
+        if not self.runtime.current_view() or not entry.row(self.runtime.book):
+            entry.cancel_at = boundary
+            return
+        entry.cancel_at = None
+        entry.last_cancel = boundary
+        await self.change(entry, boundary, dict(action="cancel"))
+
+    async def change(self, entry, boundary, instruction, amendment=None):
+        if not self.runtime.current_view() or not (row := entry.row(self.runtime.book)):
+            return
+        instruction.update(target=row["id"], remaining=row["quantity"])
+
+        def eligible():
+            return (
+                self.runtime.current_view()
+                and entry.row(self.runtime.book) == row
+                and entry.broker_id not in self.runtime.manual_cancels
+                and (
+                    instruction["action"] == "cancel"
+                    or amendment is not None
+                    and self.can_place(amendment[1], entry.signal)
+                    and not entry.missing_fills
+                )
+            )
+
+        identity, result = await self.send(entry, boundary, instruction, eligible)
+        result.pop("orderId", None)
+        result["order_id"] = entry.broker_id
+        if result["status"] == "rejected":
+            entry.replacement = None
+        elif amendment:
+            entry.amendment = (identity, *amendment)
+            self.wake.set()
+        else:
+            entry.cancellation = identity
+        await self.record(identity, result)
+
+    async def protect(self, command):
+        fields = levels(command.protection.resolve_ticks(self.tick), self.settings)
+        if not fields:
+            return
+        for row in self.positions():
+            entry = Entry(row["id"], command.effective_at_ms, row["side"], {})
+            instruction = dict(
+                action="protect", target=row["id"], remaining=row["quantity"], **fields
+            )
+            identity, result = await self.send(
+                entry,
+                command.effective_at_ms,
+                instruction,
+                lambda row=row: self.eligible() and row in self.positions(),
+            )
+            if result["status"] in {"pending", "unknown"}:
+                self.protections[identity] = Protection(
+                    row["id"], row["side"], fields, result.get("order_id")
+                )
+                self.wake.set()
+            await self.record(identity, result)
+
+    async def observe_protections(self):
+        for identity, request in list(self.protections.items()):
+            if any(request.matches(row, self.instrument) for row in self.positions()):
+                status = "accepted"
+            elif (
+                self.runtime.book and ("positions", request.position) in self.runtime.book.terminal
+            ):
+                status = "unknown"
+            else:
+                continue
+            await self.record(identity, dict(status=status, order_id=request.order_id))
+            del self.protections[identity]
+
+    async def send(self, entry, boundary, instruction, eligible):
+        command = dict(self.command(boundary, entry.side), resting=instruction)
+        identity = str(command["command_id"])
+        intent = {
+            k: v for k, v in command.items() if k not in ("account_id", "instrument_id", "close_id")
+        }
+        intent.update(
+            execution_id=self.execution.run["execution_id"], entry=entry.key, signal_ms=entry.signal
+        )
+        generation = self.runtime.generation
+        await self.directory.request("POST", self.url, json=intent)
+        if generation != self.runtime.generation or not eligible():
+            result = dict(status="rejected", reason="Account or management changed")
+        else:
+            try:
+                result = await self.broker(command)
+            except HTTPException as exc:
+                result = dict(
+                    status="rejected" if exc.status_code == 409 else "unknown",
+                    reason=str(exc.detail),
+                )
+        if result["status"] == "rejected":
+            self.execution.status(result.get("reason", "Broker rejected order"))
+        elif result["status"] == "unknown":
+            self.execution.status("Checking broker outcome")
+        else:
+            self.execution.status("")
+        return identity, result
+
+    async def record(self, identity, result):
+        self.outstanding[identity] = result
+        await self.directory.request("PATCH", self.url + "/" + identity, json=result)
+        del self.outstanding[identity]
+        self.execution.notify()

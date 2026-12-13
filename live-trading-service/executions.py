@@ -112,7 +112,7 @@ class Execution:
         consumed = self.run["started_ms"]
         while not self.stopped:
             try:
-                if self.demo and self.demo.rebuilding:
+                if self.demo and self.feed.strategy.order_model is None and self.demo.rebuilding:
                     consumed, decisions = await self.feed.rebuild_target(consumed)
                     self.demo.rebuilding = False
                     self.demo.recover_targets(consumed, decisions)
@@ -142,7 +142,7 @@ class Execution:
                     )
             except Exception:
                 logger.warning("Missing candle continuity for Bot %s", self.bot_id, exc_info=True)
-                if self.demo:
+                if self.demo and self.feed.strategy.order_model is None:
                     self.demo.rebuilding = True
                     self.demo.interrupt()
                 self.status("Waiting for candle history and a continuous feed")

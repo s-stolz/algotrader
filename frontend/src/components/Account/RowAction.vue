@@ -13,6 +13,7 @@ const props = defineProps<{
   row: Activity;
   action: Review['action'];
   disabled: boolean;
+  orderKind?: string;
 }>();
 const emit = defineEmits<{ submit: [review: Review] }>();
 const review = ref<Review | null>(null);
@@ -100,7 +101,11 @@ function confirm() {
     >
     <div class="review-line"
       ><b>{{ row.symbol }}</b
-      ><span>{{ row.id }} · {{ row.side }}</span
+      ><span v-if="cancel"
+        >O-{{ row.id }} · {{ row.side === 'BUY' ? 'Buy' : 'Sell' }}
+        {{ orderKind }}</span
+      >
+      <span v-else>{{ row.id }} · {{ row.side }}</span
       ><span>{{ row.quantity }} units</span></div
     >
     <n-form-item

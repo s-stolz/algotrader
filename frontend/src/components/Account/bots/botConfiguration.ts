@@ -38,6 +38,16 @@ export interface BotExecution {
     reason?: string;
     quantity: string;
     close_id?: string;
+    order_id?: string;
+    remaining?: string;
+    resting?: {
+      action: 'submit' | 'update' | 'cancel' | 'protect';
+      kind?: 'LIMIT' | 'STOP';
+      price?: string;
+      target?: string;
+      remaining?: string;
+      expiry?: number;
+    };
     fills: {
       deal_id: string;
       position_id: string;
@@ -74,6 +84,7 @@ export interface Bot {
     additional_inputs?: string[];
     strategy_id: string;
     strategy_version: number;
+    execution_mode?: string;
     display_name: string;
     parameter_labels?: Record<string, string>;
     parameters: ReturnType<typeof defaults>;

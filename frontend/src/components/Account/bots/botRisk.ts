@@ -31,7 +31,10 @@ export function riskRows(risk: Bot['configuration']['execution']) {
   ];
 }
 
-export function demoNotice(risk: Bot['configuration']['execution']) {
+export function demoNotice(configuration: Bot['configuration']) {
+  if (configuration.execution_mode === 'orders')
+    return 'Places demo limit and stop orders on a hedged account.';
+  const risk = configuration.execution;
   const notes = ['Places demo market orders on this hedged account.'];
   if (risk.stop_loss.mode === 'none')
     notes.push('No stop-loss will be attached.');

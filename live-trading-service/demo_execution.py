@@ -38,9 +38,21 @@ def supported(bot):
         bot.get("environment") == "demo"
         and config["symbol"] == "BTCUSD"
         and config["timeframe"] == "M5"
-        and (config["strategy_id"], config["strategy_version"])
-        in (("sma_crossover", 2), ("rsi_momentum", 1))
         and size.get("mode") == "units"
+        and (
+            (
+                (config["strategy_id"], config["strategy_version"])
+                in (("sma_crossover", 2), ("rsi_momentum", 1))
+            )
+            or (
+                config.get("execution_mode") == "orders"
+                and config["strategy_id"] != "opening_range_breakout"
+                and all(
+                    settings[k]["mode"] in ("strategy", "none")
+                    for k in ("stop_loss", "take_profit")
+                )
+            )
+        )
         and Decimal(size["leverage"]) == 1
         and all(
             settings[k]["mode"] in ("strategy", "none", "distance", "ticks")
@@ -58,7 +70,14 @@ async def prepare_demo(enabled, directory, bot, view, account):
         return None
     if view["mode"] != "HEDGED" or not supported(dict(bot, environment=view["environment"])):
         raise HTTPException(409, "Choose a supported hedged demo setup")
-    demo = DemoExecution(directory, bot, view["accountId"], account)
+    from resting_execution import RestingExecution
+
+    adapter = (
+        RestingExecution
+        if bot["configuration"].get("execution_mode") == "orders"
+        else DemoExecution
+    )
+    demo = adapter(directory, bot, view["accountId"], account)
     await demo.verify()
     return demo
 
@@ -207,12 +226,17 @@ class DemoExecution:
             and not self.owned.intersection(self.runtime.manual_closes)
         )
 
+    def needs_readback(self):
+        return self.pending()
+
     async def run(self):
         timer = ReadbackTimer()
         try:
             while not self.execution.stopped or self.pending() or self.reserved_close:
                 try:
-                    refresh = self.pending() or self.awaiting_positions or self.management_issue()
+                    refresh = (
+                        self.needs_readback() or self.awaiting_positions or self.management_issue()
+                    )
                     due = await timer.due(self.wake, bool(refresh or self.reserved_close))
                     await self.save_outcomes()
                     if self.reserved_close and (self.execution.stopped or self.runtime.closing):

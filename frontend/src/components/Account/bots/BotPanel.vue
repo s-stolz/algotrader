@@ -430,7 +430,7 @@ async function rename() {
           "
           class="flow-hint"
         >
-          {{ demoNotice(inspected.configuration.execution) }}
+          {{ demoNotice(inspected.configuration) }}
         </p>
         <BotConfigurationSummary
           :account="account"
