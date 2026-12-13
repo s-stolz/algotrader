@@ -34,8 +34,9 @@ export async function setup(
   demoOrders = false,
   pendingList?: Promise<void>,
   startRestriction?: string,
+  environment: 'demo' | 'live' = 'demo',
 ) {
-  const account = { ...defaultAccount };
+  const account = { ...defaultAccount, environment };
   const orders: { instrumentId: string }[] = [];
   const active = { ...strategy };
   const strategies = [active];
@@ -52,7 +53,7 @@ export async function setup(
         accountId: '2048',
         cursor: '1-0',
         permission: 'Trading',
-        environment: 'demo',
+        environment,
         time: Date.now(),
         positions: [],
         orders,
@@ -92,7 +93,7 @@ export async function setup(
       );
       const bot = {
         required_inputs,
-        demo_orders: demoOrders,
+        [environment + '_orders']: demoOrders,
         start_restriction: startRestriction,
         name,
         instrument_id,
@@ -119,7 +120,7 @@ export async function setup(
     source_type,
     broker_provider: 'ctrader' as const,
     broker_account_id: '2048',
-    broker_environment: 'demo' as const,
+    broker_environment: environment,
     broker_symbol_id: 42,
     symbol: 'BTCUSD',
     exchange: 'FX',

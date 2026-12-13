@@ -1,4 +1,4 @@
-"""Translate completed strategy signals into demo market orders."""
+"""Translate completed strategy signals into account-bound market orders."""
 
 import asyncio
 import logging
@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 ENTRY_WINDOW_MS = 30_000
 # No account and instrument have demonstrated ownership and protection continuity yet.
+VERIFIED_ROUTES: frozenset[tuple[str, str, str, str]] = frozenset()
 VERIFIED_NETTED: frozenset[tuple[str, str]] = frozenset()
 NETTED_UNAVAILABLE = (
     "Netted orders are unavailable until ownership and protection continuity are verified."
@@ -51,10 +52,17 @@ def supported(bot):
     config = bot["configuration"]
     settings = config["execution"]
     size = settings.get("sizing", {})
+    route = (
+        bot.get("environment"),
+        bot.get("account_id"),
+        bot.get("instrument_id"),
+        config["symbol"],
+    )
+    default_market = (
+        route[0] == "demo" and config["symbol"] == "BTCUSD" and config["timeframe"] == "M5"
+    )
     return (
-        bot.get("environment") == "demo"
-        and config["symbol"] == "BTCUSD"
-        and config["timeframe"] == "M5"
+        (default_market or route in VERIFIED_ROUTES)
         and (
             (config.get("execution_mode") == "targets" and size.get("mode") == "strategy")
             or (
@@ -99,13 +107,17 @@ def netted_verified(account, instrument):
 async def prepare_demo(enabled, directory, bot, view, account, opening_deals):
     if not enabled:
         return None
+    if (bot.get("environment", view["environment"]), bot.get("account_id", view["accountId"])) != (
+        view["environment"],
+        view["accountId"],
+    ):
+        raise HTTPException(403, "Trading Account unavailable")
+    bot = dict(bot, environment=view["environment"], account_id=view["accountId"])
     netted = view["mode"] == "NETTED"
     if netted and not netted_verified(view["accountId"], bot["instrument_id"]):
         raise HTTPException(409, NETTED_UNAVAILABLE)
-    if view["mode"] not in ("HEDGED", "NETTED") or not supported(
-        dict(bot, environment=view["environment"])
-    ):
-        raise HTTPException(409, "Choose a supported hedged demo setup")
+    if view["mode"] not in ("HEDGED", "NETTED") or not supported(bot):
+        raise HTTPException(409, "Choose a supported trading account and instrument")
     from resting_execution import RestingExecution
 
     adapter = (
@@ -126,6 +138,8 @@ class DemoExecution:
         self.directory = directory
         self.account = account_id
         self.instrument = bot["instrument_id"]
+        self.environment = bot.get("environment", "demo")
+        self.symbol = bot["configuration"].get("symbol", "BTCUSD")
         self.settings = bot["configuration"]["execution"]
         self.schedule = DailyTradingSchedule.from_payload(self.settings.get("daily_schedule"))
         self.limit = self.settings.get("max_entries_per_day")
@@ -169,10 +183,12 @@ class DemoExecution:
     async def broker(self, command, check=False):
         return await self.directory.request(
             "POST",
-            self.directory.broker_url + "/accounts/demo-orders",
+            self.directory.broker_url + f"/accounts/{self.environment}-orders",
             params={"check": "true"} if check else {},
             headers={"X-Account-Id": self.account},
-            json=dict(command, netted=True) if self.netting else command,
+            json=dict(
+                command, environment=self.environment, symbol=self.symbol, netted=bool(self.netting)
+            ),
         )
 
     async def verify(self):
@@ -407,9 +423,9 @@ class DemoExecution:
 
     async def ensure_account_view(self, refresh: bool) -> bool:
         if refresh:
-            await self.recover("demo", self.account, refresh=True)
+            await self.recover(self.environment, self.account, refresh=True)
         if not self.runtime.book:
-            await self.recover("demo", self.account)
+            await self.recover(self.environment, self.account)
         # A loading book wakes us on delivery or invalidation. Another immediate
         # readback would supersede the account refresh that installed it.
         return self.runtime.current_view() is not None
@@ -569,12 +585,13 @@ class DemoExecution:
     def capture_valuation(self):
         view = self.runtime.current_view()
         require_margin(view, Decimal(0))
-        conversion = Decimal(1)
-        if view["currency"] != "USD":
-            estimate = self.runtime.book.estimate
-            if not estimate:
-                raise ValueError("Entry expired. Currency conversion unavailable")
+        estimate = self.runtime.book.estimate
+        if estimate:
             conversion = estimate.entry_conversion(self.instrument)
+        elif (self.environment, self.symbol, view["currency"]) == ("demo", "BTCUSD", "USD"):
+            conversion = Decimal(1)
+        else:
+            raise ValueError("Entry expired. Currency conversion unavailable")
         return self.runtime.generation, dict(view), conversion
 
     async def prepare_entry(self, command):

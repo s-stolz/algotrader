@@ -5,7 +5,7 @@ import BaseDataTable from '@/components/Common/BaseDataTable.vue';
 import BaseStepModal from '@/components/Common/BaseStepModal.vue';
 import BaseSelect from '@/components/Common/BaseSelect.vue';
 import { useModalStore } from '@/stores/modalStore';
-import { demoNotice, modeRestriction, recordingNotice } from './botRisk';
+import * as risk from './botRisk';
 import { reviewAfterRefresh } from './stopEntries';
 import StopReview from './StopReview.vue';
 import StatusTag from '../StatusTag.vue';
@@ -14,6 +14,8 @@ import BotFlow from './BotFlow.vue';
 import BotConfigurationSummary from './BotConfigurationSummary.vue';
 import {
   accountKey,
+  confirmedStart,
+  running,
   identity,
   botRequest,
   botWarnings,
@@ -55,9 +57,6 @@ const cancelEntries = ref(true);
 const notice = ref('');
 const confirmation = ref('');
 const reload = ref(0);
-function running(bot: Bot) {
-  return bot.history?.[0]?.ended_ms === null;
-}
 function restriction(bot: Bot) {
   if (running(bot)) return '';
   if (bot.start_restriction) return bot.start_restriction;
@@ -73,7 +72,7 @@ function restriction(bot: Bot) {
   if (selected.value !== props.viewed) return 'Account not connected';
   if (props.permission !== 'Trading')
     return props.permission || 'Trading permission unavailable';
-  const reason = modeRestriction(bot, account.value?.mode, props.activity);
+  const reason = risk.modeRestriction(bot, account.value?.mode, props.activity);
   if (reason) return reason;
   if (['W1', 'MN1'].includes(bot.configuration.timeframe))
     return 'Recording supports strategies on intraday and daily bars.';
@@ -106,7 +105,7 @@ async function confirm() {
             execution_id: bot.history![0].execution_id,
             retain_entries: !cancelEntries.value,
           }
-        : { request_id: confirmation.value, demo_orders: bot.demo_orders },
+        : confirmedStart(bot, confirmation.value),
     );
     if (key !== selected.value) return;
     bot.history = [
@@ -428,12 +427,12 @@ async function rename() {
         <p
           v-if="
             !running(inspected) &&
-            inspected.demo_orders &&
+            risk.placesOrders(inspected) &&
             !restriction(inspected)
           "
           class="flow-hint"
         >
-          {{ demoNotice(inspected.configuration, account.mode) }}
+          {{ risk.orderNotice(inspected, account.mode) }}
         </p>
         <BotConfigurationSummary
           :account="account"
@@ -452,9 +451,9 @@ async function rename() {
           ><b>Start unavailable</b> · {{ restriction(inspected) }}</p
         >
         <p
-          v-else-if="!running(inspected) && !inspected.demo_orders"
+          v-else-if="!running(inspected) && !risk.placesOrders(inspected)"
           class="bot-source"
-          >{{ recordingNotice(inspected.configuration.execution) }}</p
+          >{{ risk.recordingNotice(inspected.configuration.execution) }}</p
         >
       </template>
     </main>

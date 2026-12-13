@@ -59,7 +59,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.clock = self.enterContext(patch("demo_execution.time"))
         self.clock.time_ns.return_value = 150 * MINUTE * 1_000_000
-        self.account = dict(
+        self.account: dict = dict(
             accountId="42",
             environment="demo",
             mode="HEDGED",
@@ -2461,6 +2461,88 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((partial["price"], partial["quantity"]), ("101.75", "0.02"))
         self.assertEqual(len(self.sent), 2)
 
+    async def test_verified_pairs_require_matching_confirmation_and_convert_each_entry(self):
+        async def route(request):
+            path = request.url.path
+            if path == "/accounts/live/23":
+                return httpx.Response(
+                    200,
+                    json=dict(
+                        self.account,
+                        accountId="23",
+                        environment="live",
+                        valuation=dict(costs="0", digits=2, routes={"7": ["9"]}),
+                    ),
+                )
+            if path in ("/accounts/demo-orders", "/accounts/live-orders"):
+                order = json.loads(request.content)
+                self.assertEqual(path, f"/accounts/{order['environment']}-orders")
+                return self.demo_result(request, order["account_id"])
+            if path.endswith("/commands"):
+                intent = json.loads(request.content)
+                self.assertEqual(path, self.paths[intent["execution_id"] - 1] + "/commands")
+                self.intents.append(intent)
+                return httpx.Response(200, json=dict(status="pending"))
+            if "/commands/" in path:
+                return httpx.Response(200, json=self.save_outcome(request))
+            return await self.pair_response(request)
+
+        client = self.pair_client(
+            [
+                ("demo", "42", "BTCUSD", "7"),
+                ("demo", "42", "GBPEUR", "8"),
+                ("live", "23", "BTCUSD", "7"),
+            ],
+            route,
+        )
+        self.resume.set()
+        self.entry_result = None
+        self.intents, self.sent = [], []
+        self.config["execution"].update(
+            sizing=dict(mode="exposure", value="10", leverage="1"),
+            stop_loss=dict(mode="none"),
+            take_profit=dict(mode="none"),
+        )
+        self.account.update(
+            symbols={"7": "BTCUSD", "8": "GBPEUR"},
+            valuation=dict(costs="0", digits=2, routes={"7": [], "8": ["-9"]}),
+        )
+        self.enterContext(patch("valuation.now_ms", return_value=150 * MINUTE))
+        self.redis.xrevrange.return_value = [("1-0", dict(b="1.25", a="1.26", t=str(150 * MINUTE)))]
+        for account in ("demo:42", "live:23"):
+            self.queues[f"account-quotes:v1:{account}:7"] = asyncio.Queue()
+            self.queues[f"account-quotes:v1:{account}:8"] = asyncio.Queue()
+            self.queues[f"account-quotes:v1:{account}:9"] = asyncio.Queue()
+        live = self.paths[2] + "/start"
+        self.assertEqual(
+            (await client.post(live, json=dict(START, live_orders=True))).status_code, 409
+        )
+        routes = {("demo", "42", "8", "GBPEUR"), ("live", "23", "7", "BTCUSD")}
+        self.enterContext(patch("demo_execution.VERIFIED_ROUTES", routes))
+        self.assertEqual(
+            (await client.post(live, json=dict(START, demo_orders=True))).status_code, 403
+        )
+        [bot] = (await client.get("/bots/live/23")).raise_for_status().json()
+        self.assertTrue(bot["live_orders"])
+        self.assertNotIn("demo_orders", bot)
+        for path, (environment, account, symbol, instrument) in zip(
+            self.paths, self.markets, strict=True
+        ):
+            result = await client.post(
+                path + "/start", json={"request_id": str(uuid4()), environment + "_orders": True}
+            )
+            result.raise_for_status()
+        for environment, account, symbol, instrument in self.markets:
+            self.queues[f"candles:{account}:{symbol}:M1"].put_nowait([("150-0", candle(150))])
+        await self.wait_for_demo(lambda: len(self.sent) == 3)
+        self.assertCountEqual(
+            [
+                (m["environment"], m["account_id"], m["instrument_id"], m["quantity"])
+                for m in self.sent
+            ],
+            [("demo", "42", "7", "0.10"), ("demo", "42", "8", "0.12"), ("live", "23", "7", "0.07")],
+        )
+
     async def test_unattended_pairs_survive_another_stop_and_permission_change(self):
         client = self.pair_client()
         confirmations = {}
@@ -2660,6 +2742,68 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.account.update(time=152 * MINUTE, orders=[self.active_entry])
         return submit["command_id"]
+
+    async def test_live_resting_restart_tracks_retained_fill_on_original_account(self):
+        identity = await self.restart_entries(retained=True)
+        self.account.update(environment="live", accountId="23")
+        self.path = "/bots/live/23/1"
+
+        async def broker(request):
+            path = request.url.path
+            if path == "/bot-recovery":
+                return httpx.Response(200, json=[dict(environment="live", account_id="23")])
+            if path == "/bots/live/23":
+                return httpx.Response(
+                    200,
+                    json=[
+                        dict(
+                            id=1,
+                            instrument_id="7",
+                            environment="live",
+                            account_id="23",
+                            configuration=self.config,
+                            history=self.history,
+                        )
+                    ],
+                )
+            if path == "/accounts/live/23":
+                return httpx.Response(200, json=self.account)
+            if path == "/manual-actions/cancellations":
+                self.assertEqual(request.url.params["environment"], "live")
+                self.assertEqual(request.url.params["accountId"], "23")
+                return httpx.Response(200, json=[])
+            self.assertTrue(path.startswith(self.path + "/resting/"), path)
+            return self.trading(request)
+
+        app = create_app(
+            "http://broker",
+            httpx.MockTransport(broker),
+            Supervisor(self.redis, self.redis),
+            database_url="http://db",
+        )
+        async with app.router.lifespan_context(app):
+            await self.wait_for_demo(
+                lambda: self.outcomes.get(identity, {}).get("status") == "accepted"
+            )
+            await self.facts.put(
+                [
+                    dict(
+                        kind="deal",
+                        id="55",
+                        orderId="10",
+                        positionId="35",
+                        instrumentId="7",
+                        side="BUY",
+                        quantity="0.05",
+                        time=str(159 * MINUTE),
+                        price="101.75",
+                    ),
+                    dict(kind="removeOrder", id="10", time=str(159 * MINUTE)),
+                ]
+            )
+            await self.wait_for_demo(lambda: self.outcomes[identity]["fills"])
+            self.assertEqual(self.outcomes[identity]["fills"][0]["deal_id"], "55")
+            self.assertEqual(self.sent, [])
 
     async def test_resting_restart_resolves_unknown_then_cancels_once_and_keeps_late_fill(self):
         identity = await self.restart_entries()

@@ -380,8 +380,7 @@ async def recover_account(
                     run["execution_id"]: (bot, run)
                     for bot in bots
                     for run in bot.get("history", [])
-                    if environment == "demo"
-                    and run["ended_ms"] is not None
+                    if run["ended_ms"] is not None
                     and run["execution_id"] not in local_runs
                     and any(
                         t.get("resting", {}).get("action") == "submit"
@@ -398,7 +397,15 @@ async def recover_account(
             view = await snapshot(environment, account_id, boundary, restore_cancels=bool(resting))
             runtime = supervisor.runtimes[route]
             for identity, (bot, run) in list(resting.items()):
-                observe_resting(directory, url, runtime, account_id, bot, run, snapshot)
+                observe_resting(
+                    directory,
+                    url,
+                    runtime,
+                    account_id,
+                    dict(bot, environment=environment),
+                    run,
+                    snapshot,
+                )
                 del resting[identity]
             for identity, (bot_id, instrument, command) in list(pending.items()):
                 path = f"{url}/{bot_id}/commands"

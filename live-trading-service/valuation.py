@@ -55,7 +55,15 @@ class Valuation:
 
     def quotes_expired(self) -> bool:
         now = now_ms()
-        return any(not fresh(timestamp, now) for _, _, timestamp in self.quotes.values())
+        instruments = {row["instrumentId"] for row in self.view["positions"]}
+        required = instruments | {
+            leg.removeprefix("-")
+            for instrument in instruments
+            for leg in self.routes.get(instrument, [])
+        }
+        return any(
+            key not in self.quotes or not fresh(self.quotes[key][2], now) for key in required
+        )
 
     def current(self) -> dict:
         result = {key: self.view[key] for key in FIELDS}

@@ -31,12 +31,20 @@ export function riskRows(risk: Bot['configuration']['execution']) {
   ];
 }
 
-export function demoNotice(configuration: Bot['configuration'], mode?: string) {
+export function placesOrders(bot: Bot) {
+  return bot.demo_orders || bot.live_orders;
+}
+
+export function orderNotice(bot: Bot, mode?: string) {
+  const { configuration } = bot;
+  const environment = bot.live_orders ? 'live' : 'demo';
   const account = mode === 'netted' ? 'netted' : 'hedged';
   if (configuration.execution_mode === 'orders')
-    return `Places demo limit and stop orders on this ${account} account.`;
+    return `Places ${environment} limit and stop orders on this ${account} account.`;
   const risk = configuration.execution;
-  const notes = [`Places demo market orders on this ${account} account.`];
+  const notes = [
+    `Places ${environment} market orders on this ${account} account.`,
+  ];
   if (risk.stop_loss.mode === 'none')
     notes.push('No stop-loss will be attached.');
   if (risk.take_profit.mode === 'none')
@@ -68,14 +76,14 @@ export function modeRestriction(
       )
     )
       return bot.configuration.symbol + ' must be flat with no pending orders.';
-    if (bot.demo_orders && !bot.netted_verified)
+    if (placesOrders(bot) && !bot.netted_verified)
       return (
         'Netted orders are unavailable until ownership and ' +
         'protection continuity are verified.'
       );
     return '';
   }
-  if (bot.demo_orders && mode !== 'hedged')
-    return 'Demo orders require a hedged account.';
+  if (placesOrders(bot) && mode !== 'hedged')
+    return 'Bot orders require a hedged account.';
   return '';
 }

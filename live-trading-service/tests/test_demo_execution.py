@@ -338,6 +338,12 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.sent)
         self.run_state.status.assert_called_with("Insufficient free margin for this entry")
 
+    async def test_expired_quote_for_an_unused_route_does_not_block_another_pair(self):
+        self.estimate.mark("8", dict(b="1", a="2", t=str(NOW - MINUTE_MS)))
+        self.runtime.current_view = lambda: {**self.view, **self.estimate.current()}
+        await self.decide()
+        self.assertEqual([order["instrument_id"] for order in self.sent], ["7"])
+
     async def test_stale_entry_never_replays_when_the_estimate_recovers(self):
         self.view.update(stale=True)
         await self.decide()

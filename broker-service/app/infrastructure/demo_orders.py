@@ -1,4 +1,4 @@
-"""Guard demo orders with the account's own current spot subscription."""
+"""Guard Bot orders with the account's own current spot subscription."""
 
 import time
 from decimal import Decimal
@@ -19,6 +19,19 @@ def relative_distance(value: str, digits: int) -> int:
     if not 0 < units < 2**63 or units % 10 ** (5 - digits):
         raise ValueError("Protection must match the instrument tick size")
     return int(units)
+
+
+# Additional routes require independent broker qualification for this exact instrument.
+VERIFIED_ROUTES: frozenset[tuple[str, str, str, str]] = frozenset()
+
+
+def verified_route(environment, account, instrument, symbol):
+    return (environment == "demo" and symbol == "BTCUSD") or (
+        environment,
+        account,
+        instrument,
+        symbol,
+    ) in VERIFIED_ROUTES
 
 
 class Quotes:
@@ -68,7 +81,7 @@ class Resting(BaseModel):
             dict(
                 accountId=command.account_id,
                 instrumentId=command.instrument_id,
-                environment="demo",
+                environment=command.environment,
                 commandId=command.command_id,
                 targetId=self.target,
                 side=command.side,
@@ -147,6 +160,8 @@ def checked_price(value, digits):
 
 class DemoOrder(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    environment: Literal["demo", "live"] = "demo"
+    symbol: str = "BTCUSD"
     command_id: UUID
     account_id: Identity
     instrument_id: Identity
@@ -165,7 +180,7 @@ class DemoOrder(BaseModel):
             dict(
                 accountId=self.account_id,
                 instrumentId=self.instrument_id,
-                environment="demo",
+                environment=self.environment,
                 commandId=self.command_id,
                 targetId=self.close_id,
                 action="close",
@@ -231,7 +246,7 @@ class DemoOrder(BaseModel):
                 api.ProtoOASymbolByIdReq(ctidTraderAccountId=account, symbolId=[instrument])
             )
         except (RuntimeError, TimeoutError) as exc:
-            raise ValueError("Could not verify the demo instrument and session") from exc
+            raise ValueError("Could not verify the instrument and session") from exc
         if (
             not isinstance(response, api.ProtoOASymbolByIdRes)
             or response.ctidTraderAccountId != account
@@ -271,7 +286,7 @@ class DemoOrder(BaseModel):
         if self.sizing_check:
             raise ValueError("Sizing checks cannot place orders")
         if self.resting and self.close_id:
-            raise ValueError("Conflicting demo actions")
+            raise ValueError("Conflicting Bot actions")
         if self.resting and self.resting.action == "cancel":
             return await self.resting.review(self).submit(send)
         digits = await self.verify(send, quotes, session)

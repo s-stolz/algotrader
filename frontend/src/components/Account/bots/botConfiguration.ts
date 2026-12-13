@@ -75,6 +75,7 @@ interface Source {
 }
 export interface Bot {
   demo_orders?: boolean;
+  live_orders?: boolean;
   netted_verified?: boolean;
   start_restriction?: string;
   managed_positions?: string[];
@@ -100,6 +101,18 @@ export interface Bot {
     execution: Execution;
   };
 }
+export function running(bot: Bot) {
+  return bot.history?.[0]?.ended_ms === null;
+}
+
+export function confirmedStart(bot: Bot, requestId: string) {
+  return {
+    request_id: requestId,
+    demo_orders: bot.demo_orders,
+    live_orders: bot.live_orders,
+  };
+}
+
 export function accountKey(a: Account) {
   return a.environment + '/' + a.account_id;
 }

@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Any, Awaitable, Callable
 
 from app.infrastructure.ctrader_symbol_cache import SymbolCache
+from app.infrastructure.demo_orders import verified_route
 from ctrader_open_api.messages import OpenApiMessages_pb2 as api
 from ctrader_open_api.messages import OpenApiModelMessages_pb2 as model
 from google.protobuf.message import Message
@@ -92,7 +93,7 @@ def deal_evidence(deal):
 
 
 async def read_history(
-    account: int, now: int, history_from: int | None, read, *, demo: bool
+    account: int, now: int, history_from: int | None, read
 ) -> tuple[int, dict, dict[int, Any]]:
     week = 7 * 86400000
     start = now - week
@@ -111,12 +112,11 @@ async def read_history(
                 raise RuntimeError("Conflicting broker deal history")
             deals[deal.dealId] = deal
     # An order and its fills may fall on opposite sides of a page boundary.
-    if demo:
-        async for page in history_pages(
-            account, start, now, read, api.ProtoOAOrderListReq, api.ProtoOAOrderListRes
-        ):
-            for order in page.order:
-                remember_order(orders, order)
+    async for page in history_pages(
+        account, start, now, read, api.ProtoOAOrderListReq, api.ProtoOAOrderListRes
+    ):
+        for order in page.order:
+            remember_order(orders, order)
     return start, {key: deal for key, deal in deals.items() if deal.filledVolume > 0}, orders
 
 
@@ -202,9 +202,7 @@ async def read_snapshot(
         api.ProtoOAAssetListReq(ctidTraderAccountId=account), api.ProtoOAAssetListRes
     )
     now = time.time_ns() // 1_000_000
-    start, deals, history = await read_history(
-        account, now, history_from, read, demo=environment == "demo"
-    )
+    start, deals, history = await read_history(account, now, history_from, read)
     clients = {key: order.clientOrderId for key, order in history.items() if order.clientOrderId}
     trader = (
         await read(api.ProtoOATraderReq(ctidTraderAccountId=account), api.ProtoOATraderRes)
@@ -224,8 +222,12 @@ async def read_snapshot(
     unrealized = amount(sum(v.netUnrealizedPnL for v in pnl.positionUnrealizedPnL), pnl.moneyDigits)
     gross = amount(sum(v.grossUnrealizedPnL for v in pnl.positionUnrealizedPnL), pnl.moneyDigits)
     instruments = {p.tradeData.symbolId for p in book.position}
-    if environment == "demo" and (market := symbols.get_by_name("BTCUSD")) and market.enabled:
-        instruments.add(market.symbol_id)
+    instruments.update(
+        market.symbol_id
+        for market in symbols.get_all_descriptors()
+        if market.enabled
+        and verified_route(environment, str(account), str(market.symbol_id), market.symbol_name)
+    )
     routes = await conversion_routes(account, symbols, instruments, trader.depositAssetId, read)
     equity = balance + unrealized
     margin = used_margin(book.position, trader, digits)

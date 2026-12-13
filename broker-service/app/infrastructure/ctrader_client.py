@@ -34,7 +34,7 @@ from app.infrastructure.ctrader_mappers import (
 )
 from app.infrastructure.ctrader_protocol import CommandNotSentError, CtraderProtocol, QueuedCommand
 from app.infrastructure.ctrader_symbol_cache import SymbolCache
-from app.infrastructure.demo_orders import DemoOrder, Quotes
+from app.infrastructure.demo_orders import DemoOrder, Quotes, verified_route
 from app.infrastructure.manual_actions import Intervention
 from app.infrastructure.stream_registry import (
     TickSubscription,
@@ -268,11 +268,14 @@ class CtraderClient(BrokerPort, MarketDataPort):
         cache = self._symbol_cache_for(int(command.account_id))
         descriptor = cache.get_by_id(int(command.instrument_id))
         return (
-            self._credentials.host_type == "demo"
+            self._credentials.host_type == command.environment
+            and verified_route(
+                command.environment, command.account_id, command.instrument_id, command.symbol
+            )
             and descriptor is not None
-            and descriptor.symbol_name == "BTCUSD"
+            and descriptor.symbol_name == command.symbol
             and descriptor.enabled is True
-            and cache.get_by_name("BTCUSD") == descriptor
+            and cache.get_by_name(command.symbol) == descriptor
         )
 
     def _review_current(self, review: object | None) -> bool:
@@ -286,7 +289,7 @@ class CtraderClient(BrokerPort, MarketDataPort):
     async def demo_order(self, command: DemoOrder, eligible: Callable[[], bool], check: bool):
         account = int(command.account_id)
         if not self._demo_instrument_available(command):
-            raise ValueError("Demo instrument unavailable")
+            raise ValueError("Bot instrument unavailable")
         session = self._transport_session(account)
         review = object()
         self._reviewed_rows[review] = command

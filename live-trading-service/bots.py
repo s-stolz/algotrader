@@ -39,9 +39,10 @@ class BotDirectory:
                 response = await client.request(method, url, **kwargs)
                 if response.status_code == 404:
                     raise HTTPException(404, "Bot or broker instrument unavailable")
-                if url == f"{self.broker_url}/accounts/demo-orders" and demo_order_not_sent(
-                    response
-                ):
+                if url in (
+                    f"{self.broker_url}/accounts/demo-orders",
+                    f"{self.broker_url}/accounts/live-orders",
+                ) and demo_order_not_sent(response):
                     detail = response.json()["detail"]
                     if kwargs["json"].get("close_id") and response.status_code != 422:
                         raise CloseDeferred(409, detail)
@@ -111,6 +112,7 @@ def bot_router(directory: BotDirectory, executions: Executions):
     async def preview(draft: Draft, account_id: AccountId, environment: Environment):
         bot = await directory.preview(draft, account_id, environment)
         bot["environment"] = environment
+        bot["account_id"] = account_id
         describe_demo(bot)
         return bot
 

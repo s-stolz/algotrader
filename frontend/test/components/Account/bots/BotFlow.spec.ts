@@ -158,9 +158,10 @@ it('blocks review until the exact leverage reaches 1', async () => {
   expect(document.querySelector('.flow-facts')?.textContent).toContain('0.1e1');
 });
 
-const scenarios = ['cancel', 'retain', 'netted'];
+const scenarios = ['cancel', 'retain', 'netted', 'live'];
 it.each(scenarios)('Start and Stop with %s', async (scenario) => {
   const retain = scenario === 'retain';
+  const environment = scenario === 'live' ? 'live' : 'demo';
   const send = vi.spyOn(wsService, 'send').mockResolvedValue(undefined);
   const on = vi.spyOn(wsService, 'on');
   let finishList!: () => void;
@@ -172,6 +173,8 @@ it.each(scenarios)('Start and Stop with %s', async (scenario) => {
     [],
     true,
     pendingList,
+    undefined,
+    environment,
   );
   if (scenario === 'netted') Object.assign(account, { netted_verified: true });
   await edit('Bot name', 'Morning');
@@ -236,10 +239,14 @@ it.each(scenarios)('Start and Stop with %s', async (scenario) => {
   await flushPromises();
   expect(records[0]).toMatchObject({ history: [] });
   await start();
-  expect(document.body.textContent).toContain('Places demo market orders');
+  expect(document.body.textContent).toContain(
+    `Places ${environment} market orders`,
+  );
   finishList();
   await flushPromises();
-  expect(document.body.textContent).toContain('Places demo market orders');
+  expect(document.body.textContent).toContain(
+    `Places ${environment} market orders`,
+  );
   await workspace('gap');
   account.mode = 'netted';
   orders.push({ instrumentId: '23' });
@@ -278,7 +285,9 @@ it.each(scenarios)('Start and Stop with %s', async (scenario) => {
   expect(records[0]).toMatchObject({ history: [] });
   await workspace('ready');
   await press('Confirm Start');
-  expect(records[0]).toMatchObject({ history: [{ demo_orders: true }] });
+  expect(records[0]).toMatchObject({
+    history: [{ [environment + '_orders']: true }],
+  });
   expect(drawer.text()).toContain('Running');
   const current = records[0] as { history: object[] };
   Object.assign(current, {

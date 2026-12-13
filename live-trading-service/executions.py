@@ -26,6 +26,15 @@ class Confirmation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: UUID
     demo_orders: bool = False
+    live_orders: bool = Field(default=False, strict=True)
+
+
+def confirmed_dispatch(confirmation, environment):
+    demo_orders = confirmation.pop("demo_orders", False)
+    live_orders = confirmation.pop("live_orders", False)
+    if (demo_orders and environment != "demo") or (live_orders and environment != "live"):
+        raise HTTPException(403, "Confirm orders for the selected environment")
+    return demo_orders or live_orders
 
 
 class StopConfirmation(BaseModel):
@@ -177,7 +186,7 @@ class Execution:
 
 def describe_demo(bot):
     if supported(bot):
-        bot["demo_orders"] = True
+        bot[f"{bot['environment']}_orders"] = True
         if netted_verified(bot.get("account_id"), bot["instrument_id"]):
             bot["netted_verified"] = True
         if bot["configuration"].get("requires_native_take_profit_tiers"):
@@ -229,7 +238,7 @@ class Executions:
         return rows
 
     async def start(self, directory, url, bot_id, confirmation, environment, account_id):
-        demo_orders = confirmation.pop("demo_orders", False)
+        dispatch = confirmed_dispatch(confirmation, environment)
         rows = await directory.request("GET", url)
         bot = next((row for row in rows if row["id"] == bot_id), None)
         if not bot:
@@ -238,7 +247,7 @@ class Executions:
             if previous["request_id"] == confirmation["request_id"]:
                 return previous
         config = bot["configuration"]
-        strategy = await asyncio.to_thread(revision, config, demo_orders)
+        strategy = await asyncio.to_thread(revision, config, dispatch)
         view = await self.account(environment, account_id)
         if (view["environment"], view["accountId"]) != (environment, account_id):
             raise HTTPException(403, "Trading Account unavailable")
@@ -257,7 +266,7 @@ class Executions:
         path = f"{url}/{bot_id}"
         runtime = self.supervisor.runtimes[f"{environment}:{account_id}"]
         demo = await prepare_demo(
-            demo_orders,
+            dispatch,
             directory,
             bot,
             view,

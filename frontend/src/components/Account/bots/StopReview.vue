@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { NCheckbox } from 'naive-ui';
 import type { Bot } from './botConfiguration';
+import { placesOrders } from './botRisk';
 import { pendingEntries } from './stopEntries';
 
 const props = defineProps<{ bot: Bot; pending: boolean }>();
@@ -12,7 +13,7 @@ const entries = computed(() => pendingEntries(props.bot.history![0]));
   <h3>Execution {{ bot.history?.length }}</h3>
   <p>
     {{
-      bot.demo_orders && !bot.open_positions
+      placesOrders(bot) && !bot.open_positions
         ? 'Position details unavailable. Positions stay open.'
         : bot.open_positions?.length === 1
           ? '1 managed position stays open.'

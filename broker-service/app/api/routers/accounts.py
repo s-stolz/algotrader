@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 
@@ -16,7 +16,7 @@ from app.api.serialization import to_jsonable
 from app.api.service_protocols import AccountServicePort
 from app.domain.value_objects import AccountId
 from app.infrastructure.config import BrokerHost, ServiceContainer
-from app.infrastructure.demo_orders import DemoOrder
+from app.infrastructure.demo_orders import DemoOrder, verified_route
 from app.infrastructure.manual_actions import Intervention
 
 router = APIRouter(prefix="/accounts", tags=["accounts"])
@@ -84,8 +84,9 @@ def verified_mode(command: DemoOrder, mode: str | None) -> bool:
     return mode == "hedged"
 
 
-@router.post("/demo-orders")
+@router.post("/{environment}-orders")
 async def demo_order(
+    environment: Literal["demo", "live"],
     command: DemoOrder,
     check: bool = False,
     account_id: AccountId = Depends(get_account_id),
@@ -93,19 +94,24 @@ async def demo_order(
 ) -> dict:
     if command.account_id != str(account_id):
         raise HTTPException(403, "Account mismatch")
-    entry = enrolled_account(container, command.account_id)
+    if command.environment != environment or not verified_route(
+        environment, command.account_id, command.instrument_id, command.symbol
+    ):
+        raise HTTPException(403, "Unverified Bot route")
+    entry = enrolled_account(container, command.account_id, environment)
     broker = entry.host.broker_client
     try:
         session = broker.trading_session(int(account_id))
         account = await verify_access(entry, require_trading=True)
         if (
             account.account_id != int(account_id)
-            or entry.environment != "demo"
-            or account.is_live
+            or account.is_live != (environment == "live")
             or not verified_mode(command, account.mode)
         ):
-            raise HTTPException(403, "Verified demo account and instrument required")
-        return await broker.demo_order(command, lambda: entry.available and session(), check)
+            raise HTTPException(403, "Verified trading account and instrument required")
+        return await broker.demo_order(
+            command, lambda: entry.available and account.can_trade and session(), check
+        )
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 

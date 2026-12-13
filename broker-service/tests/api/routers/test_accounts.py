@@ -19,7 +19,7 @@ from app.infrastructure.ctrader_client import CtraderClient, Protobuf
 from ctrader_open_api.messages import OpenApiMessages_pb2 as api
 from ctrader_open_api.messages.OpenApiModelMessages_pb2 import ProtoOAAccountType
 from fastapi import FastAPI
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, HTTPStatusError
 
 from .fakes import FakeAccountService
 
@@ -87,9 +87,15 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(response.status_code, status)
 
     async def test_configured_monitoring_account_includes_external_exposure(self):
+        await self.check_snapshot("demo")
+
+    async def test_live_snapshot_correlates_orders_and_conversion_quotes(self):
+        await self.check_snapshot("live")
+
+    async def check_snapshot(self, environment):
         account = 9007199254740993
         token = api.ProtoOAGetAccountListByAccessTokenRes(permissionScope="SCOPE_VIEW")
-        token.ctidTraderAccount.add(ctidTraderAccountId=account, isLive=False)
+        token.ctidTraderAccount.add(ctidTraderAccountId=account, isLive=environment == "live")
         trader = api.ProtoOATraderRes(ctidTraderAccountId=account)
         trader.trader.CopyFrom(
             type(trader.trader)(
@@ -107,6 +113,14 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
         symbols = api.ProtoOASymbolsListRes(ctidTraderAccountId=account)
         symbols.symbol.add(symbolId=2, symbolName="BTCEUR", quoteAssetId=3)
         symbols.symbol.add(symbolId=7, symbolName="BTCUSD", quoteAssetId=1, enabled=True)
+        symbols.symbol.add(symbolId=8, symbolName="GBPEUR", quoteAssetId=3, enabled=True)
+        symbols.symbol.add(symbolId=10, symbolName="AUDEUR", quoteAssetId=3, enabled=True)
+        routes = {
+            (environment, str(account), "8", "GBPEUR"),
+            (environment, "42", "10", "AUDEUR"),
+            (environment, str(account), "7", "BTCUSD"),
+        }
+        self.enterContext(patch("app.infrastructure.demo_orders.VERIFIED_ROUTES", routes))
         conversion = api.ProtoOASymbolsForConversionRes(ctidTraderAccountId=account)
         conversion.symbol.add(symbolId=9, baseAssetId=1, quoteAssetId=3)
         spots = []
@@ -181,11 +195,11 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(CtraderClient, "_create_client"):
             broker = CtraderClient(
-                Mock(account_id=str(account), host_type="demo", access_token="test")
+                Mock(account_id=str(account), host_type=environment, access_token="test")
             )
         redis = AsyncMock()
         redis.xadd.return_value = "1-0"
-        broker.publishers[account] = AccountPublisher(redis, "demo", account, 17)
+        broker.publishers[account] = AccountPublisher(redis, environment, account, 17)
         self.addAsyncCleanup(broker.publishers[account].close)
         app = FastAPI()
         app.include_router(accounts.router)
@@ -218,13 +232,13 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
                     dict(
                         costs="-0.0033",
                         digits=3,
-                        routes={"2": ["-9"], "7": []},
+                        routes={"2": ["-9"], "7": [], "8": ["-9"]},
                         margins={str(account + 2): "1.23"},
                         marginMode="MAX",
                         quoteFrom=broker.publishers[account].quote_from,
                     ),
                 )
-                self.assertCountEqual(spots, [2, 7, 9])
+                self.assertCountEqual(spots, [2, 7, 8, 9])
                 await broker._emit_tick(
                     api.ProtoOASpotEvent(
                         ctidTraderAccountId=account,
@@ -237,7 +251,7 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     redis.xadd.await_args.args,
                     (
-                        f"account-quotes:v1:demo:{account}:9",
+                        f"account-quotes:v1:{environment}:{account}:9",
                         dict(b="1.2", a="1.25", t="1750000000000"),
                     ),
                 )
@@ -326,7 +340,8 @@ class DemoOrderTests(unittest.IsolatedAsyncioTestCase):
         )
         app = FastAPI()
         app.include_router(accounts.router)
-        app.state.container = Mock(accounts={"42": self.entry})
+        self.entries = {"42": self.entry}
+        app.state.container = Mock(accounts=self.entries)
         self.client = await self.enterAsyncContext(
             AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
         )
@@ -564,12 +579,13 @@ class DemoOrderTests(unittest.IsolatedAsyncioTestCase):
         positions, deals = [], []
         view: dict = dict(mode="HEDGED", permission="Trading", positions=positions, deals=deals)
         view.update(equity="100", freeMargin="50", time=self.now, currency="USD")
-        self.enterContext(patch.object(demo, "time")).time_ns.side_effect = (
-            lambda: self.now * 1_000_000
+        self.enterContext(patch.object(demo, "time")).time_ns.side_effect = lambda: (
+            self.now * 1_000_000
         )
         runtime = Mock(
             listeners=set(), manual_closes=set(), demo_tasks={}, generation=1, closing=False
         )
+        runtime.book.estimate = None
         runtime.current_view.return_value = view
         execution.start(Mock(runtime=runtime, run={"execution_id": 1}, url="/run", stopped=False))
         self.addCleanup(execution.task.cancel)
@@ -682,6 +698,115 @@ class DemoOrderTests(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertEqual(response.status_code, 403)
         self.assertEqual(len(self.sent), 1)
+
+    async def test_verified_routes_isolate_simultaneous_commands_and_readback(self):
+        live = Path(__file__).resolve().parents[4] / "live-trading-service"
+        strategy = live.parent / "libs/strategy_engine/src"
+        self.enterContext(patch.object(sys, "path", [str(live), str(strategy), *sys.path]))
+        demo = import_module("demo_execution")
+        self.enterContext(patch.object(demo, "time")).time_ns.return_value = self.now * 1_000_000
+        with patch.object(CtraderClient, "_create_client"):
+            second = CtraderClient(Mock(account_id="43", host_type="live", access_token="test"))
+        second._app_authenticated.set()
+        second._authorized_accounts.add(43)
+        second.bind_account(43, lambda: "test")
+        second._loop = asyncio.get_running_loop()
+        second._client.send.side_effect = lambda request, **kwargs: request
+        self.entries["43"] = Mock(
+            environment="live",
+            available=True,
+            host=Mock(broker_client=second),
+            read=AsyncMock(return_value=replace(self.account, account_id=43, is_live=True)),
+        )
+        routes = {("demo", "42", "8", "EURJPY"), ("live", "43", "7", "BTCUSD")}
+        for environment, account, instrument, symbol in routes:
+            broker = second if environment == "live" else self.broker
+            broker._symbol_cache_for(int(account)).store_descriptor(
+                SymbolDescriptor(SymbolId(int(instrument)), symbol, True)
+            )
+            broker.quotes.observe(
+                api.ProtoOASpotEvent(
+                    ctidTraderAccountId=int(account),
+                    symbolId=int(instrument),
+                    bid=20100000,
+                    ask=20200000,
+                    timestamp=self.now,
+                ),
+                broker._transport_session(int(account)),
+            )
+
+        async def reply(request):
+            if isinstance(request, api.ProtoOASymbolByIdReq):
+                response = api.ProtoOASymbolByIdRes(ctidTraderAccountId=request.ctidTraderAccountId)
+                response.symbol.add(
+                    symbolId=request.symbolId[0], digits=2, minVolume=5, stepVolume=5, maxVolume=100
+                )
+                return response
+            self.assertFalse(request.cancel_before_write())
+            self.sent.append(request.message)
+            result = api.ProtoOAExecutionEvent(
+                ctidTraderAccountId=request.message.ctidTraderAccountId,
+                executionType="ORDER_ACCEPTED",
+            )
+            result.order.orderId = 12
+            return result
+
+        for broker in (self.broker, second):
+            self.enterContext(patch.object(broker, "_await_deferred", reply))
+
+        async def request(method, url, **kwargs):
+            result = await self.client.request(method, url, **kwargs)
+            return result.raise_for_status().json()
+
+        directory = SimpleNamespace(broker_url="http://test", request=request)
+
+        async def dispatch(environment, account, instrument, symbol):
+            bot = dict(
+                instrument_id=instrument,
+                environment=environment,
+                account_id=account,
+                configuration=dict(
+                    strategy_id="sma_crossover",
+                    strategy_version=2,
+                    symbol=symbol,
+                    timeframe="M5",
+                    execution=dict(
+                        sizing=dict(mode="units", leverage="1", value="0.05"),
+                        stop_loss=dict(mode="none"),
+                        take_profit=dict(mode="none"),
+                    ),
+                ),
+            )
+            view = dict(
+                environment=environment, mode="HEDGED", accountId=account, permission="Trading"
+            )
+            recover = AsyncMock()
+            execution = await demo.prepare_demo(True, directory, bot, view, recover, {})
+            self.assertEqual(
+                execution.market["ask"], "102" if (account, instrument) == ("42", "7") else "202"
+            )
+            command = dict(execution.command(self.now, "BUY"), quantity="0.05")
+            self.assertEqual((await execution.broker(command))["status"], "pending")
+            execution.runtime = Mock()
+            await execution.ensure_account_view(True)
+            recover.assert_awaited_once_with(environment, account, refresh=True)
+            return execution, command
+
+        self.enterContext(patch.object(demo, "VERIFIED_ROUTES", routes, create=True))
+        with patch("app.infrastructure.demo_orders.VERIFIED_ROUTES", routes, create=True):
+            deliveries = await asyncio.gather(
+                dispatch("demo", "42", "7", "BTCUSD"),
+                dispatch("demo", "42", "8", "EURJPY"),
+                dispatch("live", "43", "7", "BTCUSD"),
+            )
+        self.assertCountEqual(
+            [(m.ctidTraderAccountId, m.symbolId) for m in self.sent], [(42, 7), (42, 8), (43, 7)]
+        )
+        for execution, command in deliveries[1:]:
+            with self.assertRaises(HTTPStatusError) as rejected:
+                await execution.broker(command)
+            self.assertEqual(rejected.exception.response.status_code, 403)
+        self.assertEqual(len(self.sent), 3)
 
     async def test_only_a_confirmed_hedged_demo_command_dispatches(self):
         url = "/accounts/demo-orders"
