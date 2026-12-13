@@ -7,7 +7,7 @@ import httpx
 from bot_configuration import BotName, Draft
 from candle_feed import validate_inputs
 from demo_execution import CloseDeferred
-from executions import Confirmation, Executions
+from executions import Confirmation, Executions, StopConfirmation
 from fastapi import APIRouter, Depends, HTTPException, Path
 from strategies.registry import StrategyVersionUnavailableError
 from strategy_catalog import strategy_catalog
@@ -145,7 +145,7 @@ def bot_router(directory: BotDirectory, executions: Executions):
 
     @router.post(scope + "/{bot_id}/stop")
     async def stop(
-        environment: Environment, account_id: AccountId, bot_id: int, request: Confirmation
+        environment: Environment, account_id: AccountId, bot_id: int, request: StopConfirmation
     ):
         path = f"{directory.database_url}/bots/{environment}/{account_id}/{bot_id}"
         return await executions.stop(directory, path, request.model_dump(mode="json"))

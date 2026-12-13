@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { cancellationResults } from './stopEntries';
 import type { BotExecution } from './botConfiguration';
 
 defineProps<{ runs: BotExecution[] }>();
@@ -15,6 +16,18 @@ const timestamp = new Intl.DateTimeFormat(undefined, {
 </script>
 
 <template>
+  <template
+    v-for="(run, index) in runs"
+    :key="run.execution_id"
+  >
+    <p
+      v-for="(result, i) in cancellationResults(run)"
+      :key="i"
+      role="status"
+    >
+      Run {{ runs.length - index }} · {{ result }}
+    </p>
+  </template>
   <details class="run-history">
     <summary>Run history</summary>
     <table>
@@ -43,6 +56,7 @@ const timestamp = new Intl.DateTimeFormat(undefined, {
                 timestamp.format(run.ended_ms)
               }}</time>
               <small>{{ run.end_reason }}</small>
+              <small v-if="run.retain_entries">Pending entries retained</small>
             </template>
             <span v-else>Running</span>
           </td>

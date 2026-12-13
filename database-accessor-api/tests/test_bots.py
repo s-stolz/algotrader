@@ -395,3 +395,48 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 (await client.get(second)).json()[0]["history"][0]["trades"], [{**reused, **result}]
             )
+
+    async def test_first_stop_choice_survives_retries_and_resting_recovery(self):
+        session = InMemoryAsyncSession()
+        self.addCleanup(session.close)
+        main.app.dependency_overrides[main.get_db] = lambda: session
+        self.addCleanup(main.app.dependency_overrides.pop, main.get_db)
+        path = "/bots/demo/42"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=main.app), base_url="http://db"
+        ) as client:
+            draft = dict(name="Limit", instrument_id="7", configuration={})
+            (await client.post(path, json=draft)).raise_for_status()
+            start = {"execution_id": "c01e6589-8411-41c5-b487-011b5e3fc68a"}
+            run = (await client.post(path + "/1/start", json=start)).json()
+            intent = dict(
+                **start,
+                command_id="a01e6589-8411-41c5-b487-011b5e3fc68a",
+                boundary_ms=run["started_ms"] + 1,
+                signal_ms=run["started_ms"] + 1,
+                entry="buy",
+                side="BUY",
+                quantity="0.05",
+                resting=dict(action="submit", kind="LIMIT", price="101.75"),
+            )
+            (await client.post(path + "/1/resting", json=intent)).raise_for_status()
+            reserved = dict(
+                intent,
+                entry="other",
+                command_id="b01e6589-8411-41c5-b487-011b5e3fc68a",
+                reserve_only=True,
+            )
+            response = await client.post(path + "/1/resting", json=reserved)
+            self.assertEqual(response.raise_for_status().json()["status"], "reserved")
+            stop = path + "/1/stop"
+            (await client.post(stop, json=dict(start, retain_entries=True))).raise_for_status()
+            self.assertTrue((await client.post(stop, json=start)).json()["retain_entries"])
+            for _ in range(2):
+                accounts = (await client.post("/bot-recovery")).json()
+                self.assertEqual(accounts, [dict(environment="demo", account_id="42")])
+                history = (await client.get(path)).json()[0]["history"][0]
+                self.assertTrue(history["retain_entries"])
+                self.assertEqual([t["status"] for t in history["trades"]], ["pending", "rejected"])
+                self.assertEqual(
+                    history["trades"][1]["reason"], "Service restarted before dispatch"
+                )

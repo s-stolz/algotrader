@@ -15,6 +15,7 @@ from manual_actions import ManualActions
 from pydantic import BaseModel, ConfigDict, ValidationError
 from pydantic.alias_generators import to_camel
 from redis.asyncio import Redis
+from resting_recovery import resume_observation
 from workspace import ContinuityError, Supervisor
 
 
@@ -186,6 +187,7 @@ async def lifespan(directory, supervisor, executions, app):
                     supervisor,
                     partial(recovery_snapshot, directory, supervisor),
                     local_runs=executions.local_runs,
+                    observe_resting=resume_observation,
                     **account,
                 )
             )

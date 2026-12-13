@@ -1,11 +1,37 @@
 import asyncio
 import unittest
+from decimal import Decimal
 from unittest.mock import AsyncMock
 
-from workspace import Supervisor
+from workspace import Book, Evidence, Supervisor
 
 
 class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
+    def test_corrected_history_keeps_only_streamed_partial_cancellation(self):
+        evidence = Evidence()
+        snapshot = dict(
+            cursor="10-0",
+            session="broker",
+            symbols={},
+            time=100,
+            positions=[],
+            orders=[],
+            deals=[],
+            orderHistory=[dict(id="10", status="filled", executedQuantity="0.05")],
+        )
+        book = Book(snapshot, {}, evidence)
+        book.apply(
+            dict(
+                kind="removeOrder", id="10", time="101", status="cancelled", executedQuantity="0.02"
+            )
+        )
+        self.assertEqual(book.order_outcomes["10"], "filled")
+        self.assertEqual(book.executed_orders["10"], Decimal("0.05"))
+
+        corrected = Book(dict(snapshot, orderHistory=[]), {}, evidence)
+        self.assertEqual(corrected.order_outcomes["10"], "cancelled")
+        self.assertEqual(corrected.executed_orders["10"], Decimal("0.02"))
+
     async def test_flat_account_needs_currency_even_without_quote_streams(self):
         redis = AsyncMock()
         redis.get.return_value = "broker"

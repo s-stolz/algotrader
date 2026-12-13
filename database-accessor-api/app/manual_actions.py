@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from app.bots import hold_position
+from app.bots import hold_order, hold_position
 from app.database import get_db
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -85,6 +85,10 @@ async def admit(intent: Intent, response: Response, db: AsyncSession = Depends(g
         raise HTTPException(422, "Invalid action quantity")
     if intent.action == "close":
         await hold_position(db, intent.environment, params["account_id"], params["target_id"])
+    else:
+        await hold_order(
+            db, intent.environment, params["account_id"], params["target_id"], manual=True
+        )
     result = await db.execute(
         text("""
         INSERT INTO manual_actions

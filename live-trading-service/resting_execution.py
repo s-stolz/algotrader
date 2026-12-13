@@ -1,11 +1,12 @@
 """Manage resting entries from confirmed broker rows and account-scoped deals."""
 
+import asyncio
 from collections import deque
 from copy import deepcopy
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from command_recovery import position_agrees
+from command_recovery import command_evidence, position_agrees
 from demo_execution import DemoExecution, require_current_entry
 from domain.orders import OrderAction, OrderCommand
 from entry_sizing import require_margin, size_entry
@@ -85,6 +86,7 @@ class Entry:
     saved: dict = field(default_factory=dict)
     replacement: Replacement | None = None
     cancellation: str | None = None
+    reserved_cancel: dict | None = None
     amendment: tuple[str, dict, OrderCommand] | None = None
 
     @property
@@ -115,6 +117,33 @@ class Entry:
         )
         if book.order_outcomes.get(order_id) == "filled":
             self.executed = quantity
+
+    def consistent(self, book, instrument):
+        order = self.broker_id or book.order_clients.get(self.identity)
+        if not order and not any(
+            d.get("clientOrderId") == self.identity for d in book.view["deals"]
+        ):
+            return True
+        command = dict(
+            self.outcome,
+            command_id=self.identity,
+            resting=self.instruction,
+            order_id=order,
+            boundary_ms=self.signal,
+            side=self.side,
+            quantity=self.quantity,
+            status="pending",
+        )
+        evidence = command_evidence(command, instrument, book.view)
+        if not evidence:
+            return False
+        identity, _, _, total, _ = evidence
+        active = [r for r in book.view["orders"] if r["id"] == identity]
+        return not active or (
+            len(active) == 1
+            and 0 < Decimal(active[0]["quantity"]) <= Decimal(self.quantity) - total
+            and identity not in book.order_outcomes
+        )
 
     def observe(self, book, instrument):
         if not self.broker_id and self.identity in book.order_clients:
@@ -169,6 +198,7 @@ class RestingExecution(DemoExecution):
         self.queue = deque()
         self.outstanding: dict[str, dict] = {}
         self.protections: dict[str, Protection] = {}
+        self.cancellations: dict[str, dict] = {}
         self.consumed = set()
         self.boundary = 0
 
@@ -181,8 +211,9 @@ class RestingExecution(DemoExecution):
         self.url = execution.url + "/resting"
 
     def pending(self):
-        return bool(self.outstanding or self.protections) or any(
-            e.active or e.missing_fills for e in self.resting_entries
+        return bool(self.outstanding or self.protections or self.cancellations) or any(
+            e.active or e.cancellation or e.missing_fills or e.filled < Decimal(e.quantity)
+            for e in self.resting_entries
         )
 
     def needs_readback(self):
@@ -190,13 +221,14 @@ class RestingExecution(DemoExecution):
         if self.protections or not book:
             return True
         for entry in self.resting_entries:
-            if entry.missing_fills:
+            if entry.missing_fills or not entry.consistent(book, self.instrument):
                 return True
             if not entry.active:
                 continue
             if (
                 entry.outcome["status"] in {"pending", "unknown"}
                 or entry.amendment
+                or entry.cancel_at is not None
                 or entry.cancellation
                 or entry.broker_id in self.runtime.manual_cancels
                 or not entry.row(book)
@@ -232,7 +264,7 @@ class RestingExecution(DemoExecution):
     def account_changed(self):
         for entry in self.resting_entries:
             book = self.runtime.book
-            if book:
+            if book and entry.consistent(book, self.instrument):
                 entry.track_execution(book)
             if entry.broker_id in self.runtime.manual_cancels or (
                 book and book.order_clients.get(entry.identity) in self.runtime.manual_cancels
@@ -301,7 +333,24 @@ class RestingExecution(DemoExecution):
                 self.execution.status(str(exc))
 
     async def observe(self, entry):
+        book = self.runtime.book
+        if not book or not entry.consistent(book, self.instrument):
+            return
         await self.read_entry(entry)
+        if prior := self.cancellations.pop(entry.broker_id, None):
+            if prior["status"] == "reserved":
+                entry.reserved_cancel = prior
+            elif prior["status"] in {"unknown", "pending"}:
+                entry.cancellation = prior["command_id"]
+            else:
+                entry.last_cancel = self.boundary
+        if entry.reserved_cancel and (not entry.active or self.execution.retain_entries):
+            identity = entry.reserved_cancel["command_id"]
+            entry.reserved_cancel = None
+            await self.record(
+                identity,
+                dict(status="rejected", order_id=entry.broker_id, reason="Entry unavailable"),
+            )
         if entry.cancellation and not entry.active:
             await self.record(
                 entry.cancellation, dict(status=entry.outcome["status"], order_id=entry.broker_id)
@@ -339,6 +388,9 @@ class RestingExecution(DemoExecution):
             entry.saved = saved
 
     async def cleanup(self, entry):
+        if self.execution.stop_pending or self.execution.retain_entries:
+            entry.replacement = None
+            return
         manual = entry.signal in self.consumed
         if manual or self.execution.stopped or self.lost_eligibility(entry):
             entry.replacement = None
@@ -485,7 +537,7 @@ class RestingExecution(DemoExecution):
         prepared = await self.prepare_resting(entry, command.effective_at_ms, spec)
         if not prepared:
             return
-        identity, result = await self.send(
+        _, result = await self.send(
             entry,
             command.effective_at_ms,
             dict(action="submit", **spec),
@@ -493,9 +545,8 @@ class RestingExecution(DemoExecution):
             and all(self.can_replace(member) for member in members),
             prepared,
         )
-        entry.identity = identity
-        entry.outcome.update(result)
-        self.resting_entries.append(entry)
+        if entry.outcome["status"] == "pending" and not entry.broker_id:
+            entry.outcome.update(result)
         self.account_changed()
 
     def can_place(self, command, signal):
@@ -528,10 +579,22 @@ class RestingExecution(DemoExecution):
             entry, command.effective_at_ms, dict(action="update", **spec), amendment=(spec, command)
         )
 
+    def can_cancel(self, entry):
+        view = self.runtime.current_view()
+        return (
+            view
+            and not view.get("stale")
+            and view["mode"] == "HEDGED"
+            and view["permission"] == "Trading"
+            and not self.execution.stop_pending
+            and not self.execution.retain_entries
+            and entry.consistent(self.runtime.book, self.instrument)
+        )
+
     async def cancel(self, entry, boundary):
         if entry.cancellation or entry.last_cancel == boundary:
             return
-        if not self.runtime.current_view() or not entry.row(self.runtime.book):
+        if not self.can_cancel(entry) or not entry.row(self.runtime.book):
             entry.cancel_at = boundary
             return
         entry.cancel_at = None
@@ -544,16 +607,25 @@ class RestingExecution(DemoExecution):
         instruction.update(target=row["id"], remaining=row["quantity"])
 
         def eligible():
+            if not self.runtime.current_view() or entry.broker_id in self.runtime.manual_cancels:
+                return False
+            current = entry.row(self.runtime.book)
+            if instruction["action"] == "cancel":
+                if (
+                    not current
+                    or not entry.active
+                    or not self.can_cancel(entry)
+                    or current["id"] != row["id"]
+                    or Decimal(current["quantity"]) > Decimal(row["quantity"])
+                ):
+                    return False
+                instruction["remaining"] = current["quantity"]
+                return True
             return (
-                self.runtime.current_view()
-                and entry.row(self.runtime.book) == row
-                and entry.broker_id not in self.runtime.manual_cancels
-                and (
-                    instruction["action"] == "cancel"
-                    or amendment is not None
-                    and self.can_place(amendment[1], entry.signal)
-                    and not entry.missing_fills
-                )
+                current == row
+                and amendment is not None
+                and self.can_place(amendment[1], entry.signal)
+                and not entry.missing_fills
             )
 
         prepared = None
@@ -608,6 +680,39 @@ class RestingExecution(DemoExecution):
             await self.record(identity, dict(status=status, order_id=request.order_id))
             del self.protections[identity]
 
+    async def await_response(self, command, generation, eligible):
+        async def submit():
+            if generation != self.runtime.generation or not eligible():
+                return dict(status="rejected", reason="Account or management changed")
+            return await self.broker(command)
+
+        return await self.while_observing(submit())
+
+    async def while_observing(self, request):
+        response = asyncio.create_task(request)
+        response.add_done_callback(lambda _: self.wake.set())
+        try:
+            while not response.done():
+                await self.wake.wait()
+                self.wake.clear()
+                if not self.runtime.current_view():
+                    continue
+                for entry in self.resting_entries:
+                    if not entry.consistent(self.runtime.book, self.instrument):
+                        continue
+                    try:
+                        await self.read_entry(entry)
+                        if self.execution.stopped:
+                            await self.cleanup(entry)
+                    except HTTPException:
+                        self.execution.status("Checking broker outcome")
+            return response.result()
+        finally:
+            self.wake.set()
+            if not response.done():
+                response.cancel()
+                await asyncio.gather(response, return_exceptions=True)
+
     async def prepare_resting(self, entry, boundary, instruction):
         try:
             require_current_entry(boundary)
@@ -638,6 +743,66 @@ class RestingExecution(DemoExecution):
             self.execution.status(str(exc))
         return None
 
+    async def read_reservation(self, intent):
+        url = self.execution.url.rsplit("/", 1)[0]
+        bots = await self.directory.request("GET", url)
+        for bot in bots:
+            if bot["id"] != self.execution.bot_id:
+                continue
+            for run in bot.get("history", []):
+                if run["execution_id"] != intent["execution_id"]:
+                    continue
+                for trade in run.get("trades", []):
+                    if trade["command_id"] == intent["command_id"]:
+                        return trade
+        return None
+
+    async def reserve(self, intent):
+        delay = 0.25
+        ambiguous = False
+        while True:
+            try:
+                return await self.directory.request("POST", self.url, json=intent)
+            except HTTPException as error:
+                if error.status_code < 500 and not ambiguous:
+                    raise
+                ambiguous = True
+                while True:
+                    try:
+                        saved = await self.read_reservation(intent)
+                        break
+                    except HTTPException:
+                        await asyncio.sleep(delay)
+                        delay = min(delay * 2, 10)
+                if saved:
+                    return saved
+                if error.status_code < 500:
+                    raise
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 10)
+
+    async def admit(self, intent):
+        reservation = await self.reserve(intent)
+        if reservation["status"] != "reserved":
+            raise HTTPException(409, "Instruction already admitted")
+        await self.mark_pending(intent["command_id"])
+
+    async def mark_pending(self, identity):
+        # Only the writer that reserved this UUID may cross the dispatch boundary.
+        # Retry the durable marker while the broker call is still known to be unsent.
+        delay = 0.25
+        while True:
+            try:
+                await self.directory.request(
+                    "PATCH", self.url + "/" + identity, json=dict(status="pending")
+                )
+                return
+            except HTTPException as error:
+                if error.status_code < 500:
+                    raise
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 10)
+
     async def send(self, entry, boundary, instruction, eligible, prepared=None):
         command = dict(
             self.command(boundary, entry.side),
@@ -657,7 +822,17 @@ class RestingExecution(DemoExecution):
                 equity=view["equity"], currency=view["currency"], valuation_ms=view["time"]
             )
         generation = self.runtime.generation
-        await self.directory.request("POST", self.url, json=intent)
+        if instruction["action"] == "cancel" and entry.reserved_cancel:
+            identity = entry.reserved_cancel["command_id"]
+            command.update(command_id=identity, boundary_ms=entry.reserved_cancel["boundary_ms"])
+            await self.while_observing(self.mark_pending(identity))
+            entry.reserved_cancel = None
+        else:
+            await self.while_observing(self.admit(dict(intent, reserve_only=True)))
+        if instruction["action"] == "submit":
+            entry.identity = identity
+            entry.saved = deepcopy(entry.outcome)
+            self.resting_entries.append(entry)
         if generation != self.runtime.generation or not eligible():
             result = dict(status="rejected", reason="Account or management changed")
         else:
@@ -665,7 +840,7 @@ class RestingExecution(DemoExecution):
                 if prepared:
                     require_current_entry(boundary)
                     require_margin(self.runtime.current_view(), prepared[1])
-                result = await self.broker(command)
+                result = await self.await_response(command, generation, eligible)
             except ValueError as exc:
                 result = dict(status="rejected", reason=str(exc))
             except HTTPException as exc:

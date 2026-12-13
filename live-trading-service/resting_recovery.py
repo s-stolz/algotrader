@@ -1,0 +1,60 @@
+"""Rejoin broker obligations without loading a strategy or opening a candle feed."""
+
+from copy import deepcopy
+from dataclasses import dataclass
+
+from resting_execution import Entry, RestingExecution
+from workspace import Runtime
+
+
+@dataclass
+class StoppedRun:
+    url: str
+    bot_id: int
+    run: dict
+    runtime: Runtime
+    stopped = True
+    stop_pending = False
+
+    @property
+    def retain_entries(self):
+        return self.run.get("retain_entries", False)
+
+    def notify(self):
+        self.runtime.bot_changed(self.bot_id)
+
+    def status(self, reason):
+        self.notify()
+
+
+def restore_entry(trade):
+    fields = ("order_id", "remaining", "status", "reason", "fills", "consumed")
+    outcome = {k: trade[k] for k in fields if k in trade}
+    return Entry(
+        trade["entry"],
+        trade["signal_ms"],
+        trade["side"],
+        trade["resting"],
+        trade["quantity"],
+        identity=trade["command_id"],
+        outcome=outcome,
+        saved=deepcopy(outcome),
+    )
+
+
+def resume_observation(directory, url, runtime, account_id, bot, run, snapshot):
+    trades = [t for t in run["trades"] if "resting" in t]
+    entries = [restore_entry(t) for t in trades if t["resting"]["action"] == "submit"]
+    boundary = min(t["boundary_ms"] for t in trades)
+
+    async def readback(environment, account, refresh=False):
+        await snapshot(environment, account, boundary)
+
+    observer = RestingExecution(directory, bot, account_id, readback)
+    observer.boundary = run["ended_ms"]
+    observer.resting_entries = entries
+    for trade in trades:
+        if trade["resting"]["action"] == "cancel":
+            observer.cancellations[trade["resting"]["target"]] = trade
+    observer.start(StoppedRun(f"{url}/{bot['id']}", bot["id"], run, runtime))
+    observer.wake.set()

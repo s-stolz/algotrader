@@ -268,6 +268,8 @@ class DemoExecution:
                         self.reserved_close = None
                         await self.dispatch(command, False, recovered=True, row=row)
                     if self.runtime.closing:
+                        if self.execution.stopped:
+                            await self.reconcile()
                         return
                     if due and refresh:
                         await self.recover("demo", self.account, refresh=True)

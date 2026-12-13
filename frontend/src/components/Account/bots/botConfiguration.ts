@@ -30,6 +30,7 @@ type Execution = Risk & {
   daily_schedule: TradingRules['schedule'];
 };
 export interface BotExecution {
+  retain_entries?: boolean;
   trades?: {
     command_id: string;
     boundary_ms: number;
@@ -74,6 +75,7 @@ interface Source {
 export interface Bot {
   demo_orders?: boolean;
   managed_positions?: string[];
+  open_positions?: { id: string; side: string; quantity: string }[];
   required_inputs?: string[];
   history?: BotExecution[];
   reason?: string;

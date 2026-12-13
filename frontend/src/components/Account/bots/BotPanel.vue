@@ -6,6 +6,8 @@ import BaseStepModal from '@/components/Common/BaseStepModal.vue';
 import BaseSelect from '@/components/Common/BaseSelect.vue';
 import { useModalStore } from '@/stores/modalStore';
 import { demoNotice, recordingNotice } from './botRisk';
+import { reviewAfterRefresh } from './stopEntries';
+import StopReview from './StopReview.vue';
 import StatusTag from '../StatusTag.vue';
 import ExecutionHistory from './ExecutionHistory.vue';
 import BotFlow from './BotFlow.vue';
@@ -46,6 +48,7 @@ const loading = ref(false);
 const renaming = ref(false);
 const action = ref<'configuration' | 'start' | 'stop'>('configuration');
 const pending = ref(false);
+const cancelEntries = ref(true);
 const notice = ref('');
 const confirmation = ref('');
 const reload = ref(0);
@@ -80,6 +83,7 @@ function restriction(bot: Bot) {
 }
 function inspect(bot: Bot, next: typeof action.value) {
   notice.value = '';
+  cancelEntries.value = true;
   action.value = next;
   inspected.value = bot;
   confirmation.value = crypto.randomUUID();
@@ -96,11 +100,13 @@ async function confirm() {
   try {
     const result = await botRequest<BotExecution>(
       key + '/' + bot.id + (stopping ? '/stop' : '/start'),
-      { execution_id, demo_orders: !stopping && bot.demo_orders },
+      stopping
+        ? { execution_id, retain_entries: !cancelEntries.value }
+        : { execution_id, demo_orders: bot.demo_orders },
     );
     if (key !== selected.value) return;
     bot.history = [
-      result,
+      stopping ? { ...bot.history![0], ...result } : result,
       ...(bot.history ?? []).filter((r) => r.execution_id !== execution_id),
     ];
     if (inspected.value === bot) {
@@ -181,14 +187,13 @@ watch(
         bots.value = result.reverse();
         if (editing.value)
           editing.value = bots.value.find((b) => b.id === editing.value?.id);
-        if (
-          inspected.value &&
-          !pending.value &&
-          action.value === 'configuration'
-        )
-          inspected.value = bots.value.find(
-            (b) => b.id === inspected.value?.id,
-          );
+        if (inspected.value && !pending.value && action.value !== 'start') {
+          const updated = bots.value.find((b) => b.id === inspected.value?.id);
+          inspected.value =
+            action.value === 'configuration'
+              ? updated
+              : reviewAfterRefresh(inspected.value, updated);
+        }
       }
     } catch (e) {
       if (current) error.value = (e as Error).message;
@@ -407,16 +412,12 @@ async function rename() {
         class="flow-feedback"
         >{{ notice }}</p
       >
-      <template v-if="action === 'stop'">
-        <h3>Execution {{ inspected.history?.length }}</h3>
-        <p
-          >Open positions and their protections stay with the broker. Active
-          strategy management ends.</p
-        >
-        <p v-if="inspected.managed_positions?.length">
-          Managed positions · {{ inspected.managed_positions.join(', ') }}
-        </p>
-      </template>
+      <StopReview
+        v-if="action === 'stop'"
+        v-model="cancelEntries"
+        :bot="inspected"
+        :pending="pending"
+      />
       <template v-else>
         <ExecutionHistory
           v-if="action === 'configuration' && inspected.history?.length"
@@ -479,7 +480,7 @@ async function rename() {
           <n-button
             v-if="running(inspected)"
             type="primary"
-            @click="action = 'stop'"
+            @click="inspect(inspected, 'stop')"
             >Stop Bot</n-button
           >
           <n-button

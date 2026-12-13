@@ -76,6 +76,7 @@ export async function setup(
       expect(JSON.parse(String(init?.body)).execution_id).toBe(
         history[0].execution_id,
       );
+      Object.assign(history[0], JSON.parse(String(init?.body)));
       history[0].ended_ms = Date.now();
       return Response.json(history[0]);
     }

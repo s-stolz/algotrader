@@ -27,6 +27,10 @@ class Confirmation(BaseModel):
     demo_orders: bool = False
 
 
+class StopConfirmation(Confirmation):
+    retain_entries: bool = False
+
+
 def revision(config):
     if config["timeframe"] in ("W1", "MN1"):
         raise HTTPException(409, "Recording supports strategies on intraday and daily bars.")
@@ -85,6 +89,8 @@ class Execution:
     reason: str = "Waiting for completed candles"
     task: asyncio.Task | None = None
     stopped: bool = False
+    retain_entries: bool = False
+    stop_pending: bool = False
     demo: DemoExecution | None = None
 
     def begin(self, demo):
@@ -158,6 +164,7 @@ class Executions:
         self.supervisor = supervisor
         self.account = account
         self.active: dict[str, Execution] = {}
+        self.stop_checks: dict[str, asyncio.Task] = {}
         self.local_runs: set[str] = set()
         self.stopped: set[tuple[str, str]] = set()
 
@@ -170,8 +177,12 @@ class Executions:
                 continue
             execution = self.active.get(history[0]["execution_id"])
             if execution:
-                if execution.demo:
-                    bot["managed_positions"] = [r["id"] for r in execution.demo.positions()]
+                if execution.demo and execution.runtime.current_view():
+                    positions = execution.demo.positions()
+                    bot["managed_positions"] = [r["id"] for r in positions]
+                    bot["open_positions"] = [
+                        {key: row[key] for key in ("id", "side", "quantity")} for row in positions
+                    ]
                 bot["targets"] = execution.adapter.targets
                 bot["commands"] = execution.adapter.commands
                 bot["reason"] = (
@@ -238,15 +249,76 @@ class Executions:
         self.stopped.add((path, identity))
         if execution and execution.url == path:
             execution.stopped = True
+            execution.stop_pending = True
             if execution.demo:
                 execution.demo.wake.set()
             if execution.task:
                 execution.task.cancel()
-            self.active.pop(identity)
-        run = await directory.request("POST", path + "/stop", json=confirmation)
+
+        try:
+            run = await directory.request("POST", path + "/stop", json=confirmation)
+            run.setdefault("retain_entries", confirmation.get("retain_entries", False))
+        except (HTTPException, asyncio.CancelledError) as error:
+            if not execution or execution.url != path or not execution.stop_pending:
+                raise
+            if isinstance(error, HTTPException) and error.status_code < 500:
+                raise
+            self.watch_stop(directory, execution)
+            if isinstance(error, asyncio.CancelledError):
+                raise
+            run = await self.read_stop(directory, execution)
+            if not run:
+                raise
         if execution and execution.url == path:
-            execution.notify()
+            self.finish_stop(execution, run)
         return run
+
+    def watch_stop(self, directory, execution):
+        identity = execution.run["execution_id"]
+        if identity not in self.stop_checks:
+            self.stop_checks[identity] = asyncio.create_task(self.follow_stop(directory, execution))
+
+    async def read_stop(self, directory, execution):
+        account_url = execution.url.rsplit("/", 1)[0]
+        bots = await directory.request("GET", account_url)
+        for bot in bots:
+            if bot["id"] != execution.bot_id:
+                continue
+            for run in bot.get("history", []):
+                if (
+                    run["execution_id"] == execution.run["execution_id"]
+                    and run["ended_ms"] is not None
+                    and "retain_entries" in run
+                ):
+                    return run
+        return None
+
+    async def follow_stop(self, directory, execution):
+        delay = 1
+        try:
+            while execution.stop_pending:
+                await asyncio.sleep(delay)
+                if not execution.stop_pending:
+                    return
+                delay = min(delay * 2, 60)
+                try:
+                    run = await self.read_stop(directory, execution)
+                except HTTPException:
+                    continue
+                if run:
+                    self.finish_stop(execution, run)
+        finally:
+            self.stop_checks.pop(execution.run["execution_id"], None)
+
+    def finish_stop(self, execution, run):
+        if not execution.stop_pending:
+            return
+        execution.retain_entries = run["retain_entries"]
+        execution.stop_pending = False
+        self.active.pop(run["execution_id"], None)
+        if execution.demo:
+            execution.demo.wake.set()
+        execution.notify()
 
     async def close(self, directory):
         await asyncio.gather(
@@ -258,3 +330,7 @@ class Executions:
             ),
             return_exceptions=True,
         )
+        checks = list(self.stop_checks.values())
+        for check in checks:
+            check.cancel()
+        await asyncio.gather(*checks, return_exceptions=True)

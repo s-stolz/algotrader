@@ -93,7 +93,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.started_ms = 149 * MINUTE + 10
         self.lose_fill_response = False
-        self.history = []
+        self.history: list[dict] = []
         self.history_end = 149
         self.path = "/bots/demo/42/1"
         supervisor = Supervisor(self.redis, self.redis, limit=17)
@@ -150,7 +150,25 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             self.snapshots.append(request)
         if request.method == "PATCH" and getattr(self, "slow_storage", False):
             await asyncio.sleep(0.025)
-        return self.upstream(request)
+        result = self.upstream(request)
+        if request.url.path == self.path + "/resting" and hasattr(self, "release_reservation"):
+            await self.release_reservation.wait()
+        if request.url.path == self.path + "/resting" and getattr(self, "lose_intent", None):
+            intent = json.loads(request.content)
+            if intent["resting"]["action"] == self.lose_intent:
+                self.lose_intent = None
+                self.history[0]["trades"] = [dict(intent, status="reserved", fills=[])]
+                return httpx.Response(503)
+        if request.url.path == self.path + "/stop" and getattr(self, "lose_stop", False):
+            self.lose_stop = False
+            self.history.insert(
+                0, dict(execution_id=str(uuid4()), ended_ms=None, retain_entries=False)
+            )
+            return httpx.Response(503)
+        if request.url.path == "/bots/demo/42" and getattr(self, "lose_history", False):
+            self.lose_history = False
+            return httpx.Response(503)
+        return result
 
     async def acknowledge_close(self, request, result):
         await self.release_close.wait()
@@ -219,7 +237,9 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             result = self.history[0]
         elif path == self.path + "/stop":
             self.history[0]["ended_ms"] = 221 * MINUTE
-            self.history[0]["end_reason"] = json.loads(request.content).get("reason")
+            body = json.loads(request.content)
+            self.history[0]["end_reason"] = body.get("reason")
+            self.history[0]["retain_entries"] = body.get("retain_entries", False)
             result = self.history[0]
         else:
             return self.trading(request)
@@ -263,7 +283,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             result = dict(status="confirmed")
         elif path in (self.path + "/resting", self.path + "/commands"):
             self.intents.append(json.loads(request.content))
-            result = dict(status="pending")
+            result = dict(status="reserved" if self.intents[-1].get("reserve_only") else "pending")
         elif path.startswith(self.path + "/resting/"):
             self.outcomes[path.split("/")[-1]] = json.loads(request.content)
             result = {}
@@ -1550,7 +1570,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             cursor=f"{end}-0",
             continuity=f"session-{end}",
         )
-        await self.events.put([(f"{end-1}-0", {"event": "interrupted"})])
+        await self.events.put([(f"{end - 1}-0", {"event": "interrupted"})])
         async with asyncio.timeout(7):
             while True:
                 bot = (await self.client.get("/bots/demo/42")).json()[0]
@@ -1890,6 +1910,335 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sent[1]["close_id"], "35")
         (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
 
+    async def test_resting_partial_during_cancel_reservation_uses_latest_remainder(self):
+        await self.open_entries()
+        self.release_reservation = asyncio.Event()
+        identity = self.sent[0]["command_id"]
+        try:
+            (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+            await self.wait_for_demo(lambda: len(self.intents) == 2)
+            row = dict(
+                instrumentId="7",
+                side="BUY",
+                quantity="0.02",
+                time=str(151 * MINUTE),
+                price="101.75",
+            )
+            await self.facts.put(
+                [
+                    dict(row, kind="deal", id="55", orderId="10", positionId="35"),
+                    dict(row, kind="position", id="35"),
+                    dict(row, kind="order", id="10", quantity="0.03"),
+                ]
+            )
+            await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "partial")
+        finally:
+            self.release_reservation.set()
+        await self.wait_for_demo(lambda: len(self.sent) == 2)
+        self.assertEqual(self.sent[1]["resting"]["remaining"], "0.03")
+        self.assertEqual(self.sent[1]["command_id"], self.intents[1]["command_id"])
+
+    async def test_resting_lost_cancel_reservation_recovers_by_command_id(self):
+        await self.open_entries()
+        self.lose_intent = "cancel"
+        self.lose_history = True
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+        await self.wait_for_demo(lambda: len(self.sent) == 2)
+        identity = self.intents[1]["command_id"]
+        self.assertEqual(self.sent[1]["command_id"], identity)
+        await self.cancelled()
+        await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "cancelled")
+        self.assertEqual(len(self.intents), 2)
+        self.assertEqual(len(self.sent), 2)
+
+    async def test_resting_lost_stop_and_readback_resumes_default_cleanup(self):
+        await self.open_entries()
+        self.lose_stop = self.lose_history = True
+        response = await self.client.post(self.path + "/stop", json=CONFIRMATION)
+        self.assertEqual(response.status_code, 503)
+        await self.wait_for_demo(lambda: len(self.sent) == 2)
+        self.assertEqual(self.sent[1]["resting"]["target"], "10")
+        self.assertEqual(self.intents[1]["execution_id"], CONFIRMATION["execution_id"])
+        self.assertIsNone(self.history[0]["ended_ms"])
+
+    async def test_resting_lost_stop_recovers_retention_from_original_run(self):
+        await self.open_entries()
+        self.lose_stop = True
+        response = await self.client.post(
+            self.path + "/stop", json=dict(CONFIRMATION, retain_entries=True)
+        )
+        response.raise_for_status()
+        self.assertEqual(response.json()["execution_id"], CONFIRMATION["execution_id"])
+        self.assertTrue(response.json()["retain_entries"])
+        await self.cancelled()
+        identity = self.sent[0]["command_id"]
+        await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "cancelled")
+        self.assertEqual(len(self.sent), 1)
+
+    async def test_retained_entry_stays_with_stopped_execution_during_delayed_ack(self):
+        self.delayed = asyncio.Event()
+        await self.open_entries(replace=True)
+        identity = self.sent[0]["command_id"]
+        response = await self.client.post(
+            self.path + "/stop", json=dict(CONFIRMATION, retain_entries=True)
+        )
+        response.raise_for_status()
+        self.delayed.set()
+        await self.wait_for_demo(lambda: identity in self.outcomes)
+        row = dict(
+            instrumentId="7", side="BUY", quantity="0.02", time=str(151 * MINUTE), price="101.75"
+        )
+        await self.facts.put(
+            [
+                dict(row, kind="deal", id="55", orderId="10", positionId="35"),
+                dict(row, kind="position", id="35"),
+                dict(row, kind="order", id="10", quantity="0.03"),
+            ]
+        )
+        await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "partial")
+        self.assertEqual(self.outcomes[identity]["remaining"], "0.03")
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.intents[0]["execution_id"], CONFIRMATION["execution_id"])
+
+    async def restart_entries(self, *, retained=False, cancelling=False):
+        self.config["execution"].update(sizing=dict(mode="units", value="0.05"))
+        self.intents = []
+        self.sent = []
+        self.outcomes = {}
+        self.entry_result = None
+        self.facts = asyncio.Queue()
+        self.snapshots = []
+        submit = dict(
+            command_id=str(uuid4()),
+            **CONFIRMATION,
+            entry="buy",
+            side="BUY",
+            quantity="0.05",
+            signal_ms=150 * MINUTE,
+            boundary_ms=150 * MINUTE,
+            status="unknown",
+            fills=[],
+            resting=dict(action="submit", kind="LIMIT", price="101.75"),
+        )
+        trades = [submit]
+        if cancelling:
+            trades.append(
+                dict(
+                    submit,
+                    command_id=str(uuid4()),
+                    boundary_ms=151 * MINUTE,
+                    resting=dict(action="cancel", target="10", remaining="0.05"),
+                )
+            )
+        self.history = [
+            dict(
+                **CONFIRMATION,
+                started_ms=self.started_ms,
+                ended_ms=151 * MINUTE,
+                retain_entries=retained,
+                trades=trades,
+            )
+        ]
+        self.active_entry = dict(
+            id="10",
+            instrumentId="7",
+            symbol="BTCUSD",
+            side="BUY",
+            quantity="0.05",
+            time=150 * MINUTE,
+            price="101.75",
+            clientOrderId=submit["command_id"],
+        )
+        self.account.update(time=152 * MINUTE, orders=[self.active_entry])
+        return submit["command_id"]
+
+    async def test_resting_restart_resolves_unknown_then_cancels_once_and_keeps_late_fill(self):
+        identity = await self.restart_entries()
+        async with self.app.router.lifespan_context(self.app):
+            await self.wait_for_demo(lambda: self.sent)
+            self.assertEqual(
+                self.sent[0]["resting"], dict(action="cancel", target="10", remaining="0.05")
+            )
+            self.assertEqual(self.intents[0]["execution_id"], CONFIRMATION["execution_id"])
+            await self.cancelled()
+            await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "cancelled")
+            await self.facts.put(
+                [
+                    dict(
+                        kind="deal",
+                        id="55",
+                        orderId="10",
+                        positionId="35",
+                        instrumentId="7",
+                        side="BUY",
+                        quantity="0.02",
+                        time=str(159 * MINUTE),
+                        price="101.75",
+                    )
+                ]
+            )
+            await self.wait_for_demo(lambda: self.outcomes[identity]["fills"])
+            self.assertEqual(self.outcomes[identity]["fills"][0]["quantity"], "0.02")
+            self.assertEqual(len(self.sent), 1)
+            self.assertEqual(len(self.history), 1)
+
+    async def test_resting_restart_does_not_repeat_unknown_cancellation_or_cancel_retained(self):
+        await self.check_restart_choice(True)
+
+    async def test_resting_restart_dispatches_reserved_cancellation_once(self):
+        await self.restart_entries(cancelling=True)
+        cancel = self.history[0]["trades"][1]
+        cancel["status"] = "reserved"
+        self.intents.append(cancel)
+        async with self.app.router.lifespan_context(self.app):
+            await self.wait_for_demo(lambda: self.sent)
+            identity = cancel["command_id"]
+            self.assertEqual(self.sent[0]["command_id"], identity)
+            await self.cancelled()
+            await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "cancelled")
+            self.assertEqual(len(self.sent), 1)
+            self.assertEqual(len(self.intents), 1)
+
+    async def test_resting_restart_completes_cancellation_after_saved_full_fill(self):
+        await self.restart_entries(cancelling=True)
+        submit, cancel = self.history[0]["trades"]
+        deal = dict(self.active_entry, id="55", orderId="10", positionId="35")
+        self.account.update(orders=[], deals=[deal])
+        fill = dict(
+            deal_id="55",
+            order_id="10",
+            position_id="35",
+            quantity="0.05",
+            price="101.75",
+            time=150 * MINUTE,
+        )
+        submit.update(status="filled", order_id="10", fills=[fill], remaining="0")
+        async with self.app.router.lifespan_context(self.app):
+            identity = cancel["command_id"]
+            await self.wait_for_demo(lambda: identity in self.outcomes)
+            self.assertEqual(self.outcomes[identity]["status"], "filled")
+            self.assertEqual(self.outcomes[identity]["order_id"], "10")
+            self.assertFalse(self.sent)
+
+    async def test_resting_restart_tracks_prior_cancellation(self):
+        await self.check_restart_choice(False)
+
+    async def check_restart_choice(self, retained):
+        identity = await self.restart_entries(retained=retained, cancelling=not retained)
+        async with self.app.router.lifespan_context(self.app):
+            await self.wait_for_demo(lambda: identity in self.outcomes)
+            self.assertEqual(self.outcomes[identity]["status"], "accepted")
+            await self.cancelled()
+            await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "cancelled")
+            if not retained:
+                cancel = self.history[0]["trades"][1]["command_id"]
+                await self.wait_for_demo(
+                    lambda: self.outcomes.get(cancel, {}).get("status") == "cancelled"
+                )
+            self.assertFalse(self.sent)
+
+    async def test_resting_restart_waits_for_consistent_order_scope_and_history(self):
+        identity = await self.restart_entries()
+        self.account.update(
+            orderHistory=[
+                dict(self.active_entry, status="ORDER_STATUS_CANCELLED", executedQuantity="0")
+            ],
+        )
+        async with self.app.router.lifespan_context(self.app):
+            await self.wait_for_demo(lambda: self.snapshots)
+            refresh = "/account?refresh=true&environment=demo&account_id=42"
+            for change in (dict(instrumentId="8"), dict(side="SELL"), dict(quantity="0.08")):
+                self.account.update(orderHistory=[], orders=[dict(self.active_entry, **change)])
+                (await self.client.get(refresh)).raise_for_status()
+                await asyncio.sleep(0.02)
+                self.assertFalse(self.sent)
+                self.assertNotIn(identity, self.outcomes)
+            self.account.update(orders=[self.active_entry])
+            (await self.client.get(refresh)).raise_for_status()
+            await self.wait_for_demo(lambda: self.sent)
+            self.assertEqual(self.sent[0]["resting"]["target"], "10")
+
+    async def test_resting_shutdown_attempts_default_cleanup_before_closing_runtime(self):
+        async with self.app.router.lifespan_context(self.app):
+            await self.open_entries()
+        self.assertEqual(self.history[0]["end_reason"], "Service shutdown")
+        self.assertEqual([o["resting"]["action"] for o in self.sent], ["submit", "cancel"])
+
+    async def test_resting_shutdown_matches_order_when_submit_ack_arrives_during_close(self):
+        self.delayed = asyncio.Event()
+        async with self.app.router.lifespan_context(self.app):
+            await self.open_entries(missed=True)
+            await self.facts.put(
+                [
+                    dict(
+                        kind="order",
+                        id="10",
+                        instrumentId="7",
+                        price="101.75",
+                        side="BUY",
+                        quantity="0.05",
+                        time=str(150 * MINUTE),
+                    )
+                ]
+            )
+            asyncio.get_running_loop().call_later(0.15, self.delayed.set)
+        self.assertEqual([o["resting"]["action"] for o in self.sent], ["submit", "cancel"])
+        self.assertEqual(self.outcomes[self.sent[0]["command_id"]]["order_id"], "10")
+
+    async def test_resting_fill_persists_while_submit_is_awaiting_ack(self):
+        self.delayed = asyncio.Event()
+        await self.open_entries()
+        await self.check_fill_before_ack()
+
+    async def test_resting_fill_persists_while_stop_cancellation_is_awaiting_ack(self):
+        await self.open_entries()
+        self.delayed = asyncio.Event()
+        await self.check_fill_before_ack()
+
+    async def check_fill_before_ack(self):
+        identity = self.sent[0]["command_id"]
+        try:
+            (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+            await self.wait_for_demo(lambda: len(self.sent) == 2)
+            row = dict(
+                instrumentId="7",
+                side="BUY",
+                quantity="0.02",
+                time=str(151 * MINUTE),
+                price="101.75",
+            )
+            await self.facts.put(
+                [
+                    dict(row, kind="deal", id="55", orderId="10", positionId="35"),
+                    dict(row, kind="position", id="35"),
+                    dict(row, kind="order", id="10", quantity="0.03"),
+                ]
+            )
+            await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "partial")
+            await self.cancelled()
+            await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "cancelled")
+        finally:
+            self.delayed.set()
+        cancel = self.sent[1]["command_id"]
+        await self.wait_for_demo(lambda: self.outcomes.get(cancel, {}).get("status") == "cancelled")
+        self.assertEqual(self.outcomes[identity]["fills"][0]["position_id"], "35")
+        self.assertEqual(len(self.sent), 2)
+
+    async def test_resting_default_stop_refreshes_stale_recovery_before_cancelling(self):
+        identity = await self.restart_entries()
+        self.account.update(stale=True)
+        async with self.app.router.lifespan_context(self.app):
+            await self.wait_for_demo(lambda: identity in self.outcomes)
+            self.assertFalse(self.sent)
+            self.account.update(stale=False, time=153 * MINUTE)
+            loop = asyncio.get_running_loop()
+            now = loop.time
+            with patch.object(loop, "time", lambda: now() + 11):
+                await self.facts.put([dict(kind="balance", balance="50", version="1")])
+                await self.wait_for_demo(lambda: self.sent)
+            self.assertEqual(len(self.snapshots), 2)
+            self.assertEqual(self.sent[0]["resting"]["target"], "10")
+
     async def test_resting_entry_valuation_is_saved_with_the_rounded_volume(self):
         await self.open_entries(units="0.059")
         self.assertEqual(self.intents[0]["equity"], "42")
@@ -1939,15 +2288,19 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
                 ]
             )
             await self.wait_for_demo(
-                lambda: self.snapshots
-                or self.outcomes[self.sent[0]["command_id"]]["status"] == "partial"
+                lambda: (
+                    self.snapshots
+                    or self.outcomes[self.sent[0]["command_id"]]["status"] == "partial"
+                )
             )
             self.assertFalse(self.snapshots)
         with patch.object(loop, "time", side_effect=lambda: now() + 22):
             await self.cancelled()
             await self.wait_for_demo(
-                lambda: self.snapshots
-                or self.outcomes[self.sent[0]["command_id"]]["status"] == "cancelled"
+                lambda: (
+                    self.snapshots
+                    or self.outcomes[self.sent[0]["command_id"]]["status"] == "cancelled"
+                )
             )
             self.assertFalse(self.snapshots)
         (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()

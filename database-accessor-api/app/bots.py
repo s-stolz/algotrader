@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     Column,
     ForeignKey,
     Index,
@@ -129,6 +130,7 @@ executions = Table(
     Column("start_reason", String, nullable=False),
     Column("ended_ms", BigInteger),
     Column("end_reason", String),
+    Column("retain_entries", Boolean, nullable=False, server_default=text("false")),
 )
 running = executions.c.ended_ms.is_(None)
 Index(
@@ -146,6 +148,7 @@ history_columns = (
     executions.c.start_reason,
     executions.c.ended_ms,
     executions.c.end_reason,
+    executions.c.retain_entries,
 )
 
 
@@ -155,6 +158,7 @@ class Confirmation(BaseModel):
 
 
 class Stop(Confirmation):
+    retain_entries: bool = False
     reason: Literal["Stopped by user", "Service shutdown", "Service restart"] = "Stopped by user"
 
 
@@ -205,6 +209,36 @@ async def hold_position(db: AsyncSession, environment, account_id, position_id, 
         raise HTTPException(409, "Waiting for a Bot close on this position.")
 
 
+async def hold_order(db, environment, account_id, target, *, manual=False):
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:order_key, 0))"),
+        dict(order_key=f"cancel:{environment}:{account_id}:{target}"),
+    )
+    pending = await db.execute(
+        text("""
+            SELECT 1 FROM resting_commands AS c
+            JOIN bot_executions AS e ON c.execution_id = e.execution_id
+            WHERE e.environment = :environment AND e.account_id = :account
+            AND c.action = 'cancel' AND c.target = :target
+            AND c.status IN ('reserved', 'pending', 'unknown')
+        """),
+        dict(environment=environment, account=account_id, target=target),
+    )
+    if pending.first():
+        raise HTTPException(409, "Waiting for a Bot cancellation on this order.")
+    if not manual:
+        actions = await db.execute(
+            text("""
+                SELECT 1 FROM manual_actions WHERE environment = :environment
+                AND account_id = :account AND action = 'cancel' AND target_id = :target
+                AND status IN ('pending', 'unknown')
+            """),
+            dict(environment=environment, account=account_id, target=target),
+        )
+        if actions.first():
+            raise HTTPException(409, "Waiting for a manual cancellation on this order.")
+
+
 @recovery_router.post("/bot-recovery")
 async def recover_executions(db: Database):
     # The single live trading process calls this before accepting Starts.
@@ -213,7 +247,20 @@ async def recover_executions(db: Database):
         .where(running)
         .values(ended_ms=time_ns() // 1_000_000, end_reason="Service restart")
     )
-    accounts = await db.execute(command_accounts(include_corrections=True))
+    # Even terminal entries may still be missing late broker deals.
+    resting = resting_commands.commands
+    # Only unsent cancellations retain dispatch authority after restart.
+    await db.execute(
+        update(resting)
+        .where(resting.c.status == "reserved", resting.c.action != "cancel")
+        .values(status="rejected", reason="Service restarted before dispatch")
+    )
+    resting_accounts = (
+        select(executions.c.environment, executions.c.account_id)
+        .join(resting, executions.c.execution_id == resting.c.execution_id)
+        .where(resting.c.action == "submit")
+    )
+    accounts = await db.execute(command_accounts(include_corrections=True).union(resting_accounts))
     await db.commit()
     return [dict(environment=env, account_id=str(identity)) for env, identity in accounts]
 
@@ -278,7 +325,11 @@ async def stop_bot(
         update(executions)
         .filter_by(**scope)
         .where(running)
-        .values(ended_ms=time_ns() // 1_000_000, end_reason=request.reason)
+        .values(
+            ended_ms=time_ns() // 1_000_000,
+            end_reason=request.reason,
+            retain_entries=request.retain_entries,
+        )
     )
     saved = await read_execution(db, scope)
     if saved is None:
@@ -345,10 +396,26 @@ async def reserve_resting(
     query = select(executions).filter_by(**scope).where(executions.c.started_ms < command.signal_ms)
     if command.resting.action != "cancel":
         query = query.where(running)
-    if not (await db.execute(query.with_for_update())).first():
+    run = (await db.execute(query.with_for_update())).mappings().first()
+    if not run:
         raise HTTPException(409, "Execution no longer eligible")
-    await resting_commands.reserve(db, command)
-    return dict(status="pending")
+    if command.resting.action == "cancel":
+        target = resting_commands.broker_id(command.resting.target)
+        if not target or run["retain_entries"]:
+            raise HTTPException(409, "Entry cancellation unavailable")
+        original = await db.execute(
+            select(resting_commands.commands).filter_by(
+                execution_id=str(command.execution_id),
+                action="submit",
+                order_id=target,
+                entry=command.entry,
+                side=command.side,
+            )
+        )
+        if not original.first():
+            raise HTTPException(409, "Order does not belong to this execution")
+        await hold_order(db, environment, account_id, target)
+    return dict(status=await resting_commands.reserve(db, command))
 
 
 @router.patch("/{bot_id}/resting/{command_id}")

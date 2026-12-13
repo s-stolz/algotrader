@@ -158,7 +158,7 @@ it('blocks review until the exact leverage reaches 1', async () => {
   expect(document.querySelector('.flow-facts')?.textContent).toContain('0.1e1');
 });
 
-it('dismisses Start and preserves collapsed history on Stop', async () => {
+it.each([false, true])('Stop retention %s', async (retain) => {
   const send = vi.spyOn(wsService, 'send').mockResolvedValue(undefined);
   const on = vi.spyOn(wsService, 'on');
   let finishList!: () => void;
@@ -268,8 +268,21 @@ it('dismisses Start and preserves collapsed history on Stop', async () => {
   expect(records[0]).toMatchObject({ history: [{ demo_orders: true }] });
   expect(drawer.text()).toContain('Running');
   const current = records[0] as { history: object[] };
+  Object.assign(current, {
+    open_positions: [{ id: '35', side: 'BUY', quantity: '0.03' }],
+  });
   Object.assign(current.history[0], {
     trades: [
+      {
+        command_id: 'pending',
+        order_id: '117',
+        resting: { action: 'submit', kind: 'LIMIT' },
+        side: 'BUY',
+        status: 'partial',
+        quantity: '0.05',
+        remaining: '0.02',
+        fills: [],
+      },
       {
         command_id: 'entry',
         equity: '123.4567890123456789',
@@ -299,7 +312,24 @@ it('dismisses Start and preserves collapsed history on Stop', async () => {
   expect(document.body.textContent).toContain(
     'Active strategy management ends.',
   );
+  expect(document.body.textContent).toContain('35 · BUY 0.03 BTCUSD');
+  expect(document.body.textContent).toContain('117 · BUY 0.02');
+  const box = document.querySelector<HTMLElement>(
+    '.base-step-modal [role="checkbox"]',
+  )!;
+  expect(box.getAttribute('aria-checked')).toBe('true');
+  if (retain) {
+    box.click();
+    await flushPromises();
+    expect(document.body.textContent).toContain(
+      'Retained entries can fill after Stop',
+    );
+  }
   await press('Confirm Stop');
+  expect(current.history[0]).toMatchObject({ retain_entries: retain });
+  expect(document.body.textContent).toContain(
+    retain ? 'Pending entries retained' : 'Cancel 117 · unresolved',
+  );
   expect(drawer.text()).toContain('Stopped');
   expect(document.querySelector<HTMLDetailsElement>('.run-history')?.open).toBe(
     false,

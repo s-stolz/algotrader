@@ -1,0 +1,1 @@
+ALTER TABLE bot_executions ADD COLUMN retain_entries BOOLEAN NOT NULL DEFAULT FALSE;

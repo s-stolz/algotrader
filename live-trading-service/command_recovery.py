@@ -135,6 +135,10 @@ def confirmed_volume(command, history, deals, was_active, instrument, view):
     positions.update(
         row["positionId"] for row in [*history, *deals.values()] if row.get("positionId")
     )
+    # Resting fills can open distinct hedged positions. Their management
+    # checks run on the quantity of each position independently.
+    if "resting" in command:
+        positions.clear()
     if total > requested or len(positions) > 1:
         return None
     if positions and not position_agrees(
@@ -178,7 +182,9 @@ def command_evidence(command, instrument, view):
         for row in [*history, *active, *deals.values()]
     ):
         return None
-    was_active = bool(active) or order in view.get("removedActiveOrders", ())
+    was_active = bool(active) or (
+        ("resting" not in command or history) and order in view.get("removedActiveOrders", ())
+    )
     evidence = confirmed_volume(command, history, deals, was_active, instrument, view)
     if evidence is None:
         return None
@@ -335,11 +341,14 @@ class StoppedCommands:
             self.runtime.listeners.discard(self.changed.set)
 
 
-async def recover_account(directory, supervisor, snapshot, environment, account_id, local_runs):
+async def recover_account(
+    directory, supervisor, snapshot, environment, account_id, local_runs, observe_resting
+):
     route = f"{environment}:{account_id}"
     url = f"{directory.database_url}/bots/{environment}/{account_id}"
     delay = 1
     pending = None
+    resting = {}
     while True:
         try:
             if pending is None:
@@ -353,11 +362,30 @@ async def recover_account(directory, supervisor, snapshot, environment, account_
                     for trade in run.get("trades", [])
                     if "resting" not in trade and (unresolved(trade) or correctable(trade))
                 }
-            if not pending:
+                resting = {
+                    run["execution_id"]: (bot, run)
+                    for bot in bots
+                    for run in bot.get("history", [])
+                    if environment == "demo"
+                    and run["ended_ms"] is not None
+                    and run["execution_id"] not in local_runs
+                    and any(
+                        t.get("resting", {}).get("action") == "submit"
+                        for t in run.get("trades", [])
+                    )
+                }
+            if not pending and not resting:
                 return
-            boundary = min(trade["boundary_ms"] for _, _, trade in pending.values())
+            boundaries = [trade["boundary_ms"] for _, _, trade in pending.values()]
+            boundaries.extend(
+                t["boundary_ms"] for _, run in resting.values() for t in run["trades"]
+            )
+            boundary = min(boundaries)
             view = await snapshot(environment, account_id, boundary)
             runtime = supervisor.runtimes[route]
+            for identity, (bot, run) in list(resting.items()):
+                observe_resting(directory, url, runtime, account_id, bot, run, snapshot)
+                del resting[identity]
             for identity, (bot_id, instrument, command) in list(pending.items()):
                 path = f"{url}/{bot_id}/commands"
                 seen = {fill["deal_id"] for fill in command["fills"]}

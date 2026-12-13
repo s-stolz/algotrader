@@ -91,9 +91,12 @@ class Book:
         )
 
     def index_order_history(self, evidence):
-        self.order_clients = evidence.order_clients
-        self.order_outcomes = evidence.order_outcomes
-        self.executed_orders = evidence.executed_orders
+        # A contradictory history row can be corrected on the next read.
+        # Only streamed facts survive replacement of this snapshot.
+        self.evidence = evidence
+        self.order_clients = evidence.order_clients.copy()
+        self.order_outcomes = evidence.order_outcomes.copy()
+        self.executed_orders = evidence.executed_orders.copy()
         for order in self.view.get("orderHistory", []):
             status = order["status"].removeprefix("ORDER_STATUS_").lower()
             self.observe_order(dict(order, kind="history", status=status))
@@ -276,6 +279,8 @@ class Book:
         identity = fact["id"]
         if client := fact.get("clientOrderId"):
             self.order_clients[client] = identity
+            if kind != "history":
+                self.evidence.order_clients[client] = identity
         if kind == "order":
             remaining = Decimal(fact["quantity"])
             self.order_remaining[identity] = min(
@@ -283,15 +288,17 @@ class Book:
             )
             return
         status = fact.get("status")
-        if (
-            status in {"expired", "cancelled", "filled", "rejected"}
-            and self.order_outcomes.get(identity) != "filled"
-        ):
-            self.order_outcomes[identity] = status
-        if (quantity := Decimal(fact.get("executedQuantity", "0"))) > 0:
-            self.executed_orders[identity] = max(
-                self.executed_orders.get(identity, Decimal(0)), quantity
-            )
+        quantity = Decimal(fact.get("executedQuantity", "0"))
+        for target in (self,) if kind == "history" else (self, self.evidence):
+            if (
+                status in {"expired", "cancelled", "filled", "rejected"}
+                and target.order_outcomes.get(identity) != "filled"
+            ):
+                target.order_outcomes[identity] = status
+            if quantity > 0:
+                target.executed_orders[identity] = max(
+                    target.executed_orders.get(identity, Decimal(0)), quantity
+                )
 
     def activity(self, fact: dict[str, str]) -> dict:
         return dict(

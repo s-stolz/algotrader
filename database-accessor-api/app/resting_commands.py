@@ -72,6 +72,7 @@ class Instruction(BaseModel):
 
 
 class Intent(BaseModel):
+    reserve_only: bool = False
     execution_id: UUID
     command_id: UUID
     boundary_ms: int
@@ -136,6 +137,7 @@ async def reserve(db, command: Intent):
             raise HTTPException(422, "Invalid entry valuation")
     if not 0 < Decimal(command.quantity) * 100 < 2**63:
         raise HTTPException(422, "Invalid command volume")
+    status = "reserved" if command.reserve_only else "pending"
     try:
         await db.execute(
             insert(commands).values(
@@ -157,10 +159,11 @@ async def reserve(db, command: Intent):
                 expires_at=instant(instruction.expiry),
                 stop=decimal(instruction.stop),
                 profit=decimal(instruction.profit),
-                status="pending",
+                status=status,
             )
         )
         await db.commit()
+        return status
     except IntegrityError as exc:
         await db.rollback()
         raise HTTPException(409, "Instruction already reserved") from exc
