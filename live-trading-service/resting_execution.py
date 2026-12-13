@@ -85,6 +85,8 @@ class Entry:
     group: str | None = None
     oco_group: str | None = None
     flat_only: bool = False
+    exit_at: int | None = None
+    exit_open: int | None = None
     cancel_at: int | None = None
     last_cancel: int | None = None
     identity: str = ""
@@ -230,6 +232,7 @@ class RestingExecution(DemoExecution):
     def __init__(self, directory, bot, account_id, recover, opening_deals=None):
         super().__init__(directory, bot, account_id, recover, opening_deals)
         self.settings = bot["configuration"]["execution"]
+        self.timed_exits = bot["configuration"]["strategy_id"] == "opening_range_breakout"
         self.resting_entries: list[Entry] = []
         self.queue = deque()
         self.outstanding: dict[str, dict] = {}
@@ -244,17 +247,50 @@ class RestingExecution(DemoExecution):
 
     def start(self, execution):
         super().start(execution)
-        self.url = execution.url + "/resting"
+        self.resting_url = execution.url + "/resting"
+        if self.timed_exits and not execution.stopped:
+            execution.feed.traded.on_open = self.observe_open
+
+    def observe_open(self, instant):
+        for entry in self.resting_entries:
+            if entry.exit_at is not None and instant >= entry.exit_at and entry.exit_open is None:
+                entry.exit_open = instant
+                self.wake.set()
+
+    async def process_ready(self):
+        if self.reserved_close:
+            await self.check_reserved_close(*self.reserved_close)
+            return
+        if not self.eligible():
+            return
+        for entry in self.resting_entries:
+            if entry.exit_open is None:
+                continue
+            positions = {fill["position_id"] for fill in entry.outcome["fills"]}
+            for row in self.positions():
+                if row["id"] not in positions or any(
+                    order["close_id"] == row["id"] for order in self.orders.values()
+                ):
+                    continue
+                side = "SELL" if row["side"] == "BUY" else "BUY"
+                self.reductions[row["side"]] = (entry.exit_open, None)
+                command = self.command(entry.exit_open, side, row)
+                await self.submit(command, row, True, None, Decimal(0))
+                return
 
     def pending(self):
-        return bool(self.outstanding or self.protections or self.cancellations) or any(
-            e.active or e.cancellation or e.missing_fills or e.filled < Decimal(e.quantity)
-            for e in self.resting_entries
+        return (
+            super().pending()
+            or bool(self.outstanding or self.protections or self.cancellations)
+            or any(
+                e.active or e.cancellation or e.missing_fills or e.filled < Decimal(e.quantity)
+                for e in self.resting_entries
+            )
         )
 
     def needs_readback(self):
         book = self.runtime.book
-        if self.protections or not book:
+        if super().pending() or self.protections or not book:
             return True
         for entry in self.resting_entries:
             if entry.missing_fills or not entry.consistent(book, self.instrument):
@@ -382,6 +418,8 @@ class RestingExecution(DemoExecution):
             return
         for entry in list(self.resting_entries):
             await self.observe(entry)
+        if self.orders:
+            await super().reconcile()
         await self.observe_protections()
         for entry in list(self.resting_entries):
             await self.cleanup(entry)
@@ -589,7 +627,11 @@ class RestingExecution(DemoExecution):
 
     def specification(self, command):
         order = command.order.resolve_ticks(self.tick)
-        if order.market or order.reduce_only or order.strategy_exit_at_ms:
+        if (
+            order.market
+            or order.reduce_only
+            or (order.strategy_exit_at_ms and not self.timed_exits)
+        ):
             raise ValueError("This demo requires limit or stop entries")
         side = order.side.value.upper()
         direction = self.settings["allowed_directions"]
@@ -625,6 +667,11 @@ class RestingExecution(DemoExecution):
             group=command.order.replace_group,
             oco_group=command.order.oco_group,
             flat_only=command.order.only_when_flat,
+            exit_at=(
+                command.order.strategy_exit_at_ms
+                if self.settings["take_profit"]["mode"] == "strategy"
+                else None
+            ),
         )
         prepared = await self.prepare_resting(entry, command.effective_at_ms, spec)
         if not prepared:
@@ -869,7 +916,7 @@ class RestingExecution(DemoExecution):
         ambiguous = False
         while True:
             try:
-                return await self.directory.request("POST", self.url, json=intent)
+                return await self.directory.request("POST", self.resting_url, json=intent)
             except HTTPException as error:
                 if error.status_code < 500 and not ambiguous:
                     raise
@@ -901,7 +948,7 @@ class RestingExecution(DemoExecution):
         while True:
             try:
                 await self.directory.request(
-                    "PATCH", self.url + "/" + identity, json=dict(status="pending")
+                    "PATCH", self.resting_url + "/" + identity, json=dict(status="pending")
                 )
                 return
             except HTTPException as error:
@@ -966,6 +1013,6 @@ class RestingExecution(DemoExecution):
 
     async def record(self, identity, result):
         self.outstanding[identity] = result
-        await self.directory.request("PATCH", self.url + "/" + identity, json=result)
+        await self.directory.request("PATCH", self.resting_url + "/" + identity, json=result)
         del self.outstanding[identity]
         self.execution.notify()

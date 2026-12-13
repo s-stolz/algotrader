@@ -166,7 +166,7 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
             timeframe="M5",
             strategy_id="opening_range_breakout",
             strategy_version=2,
-            parameters=dict(start_time="08:00", end_time="08:30"),
+            parameters=dict(start_time="08:00", end_time="08:30", close_time="15:00"),
             execution=dict(allowed_directions="long_and_short"),
         )
         strategy = revision(config)
@@ -201,6 +201,22 @@ class CandleFeedTests(unittest.IsolatedAsyncioTestCase):
         expected = OrderDecision(510 * MINUTE, tuple(commands))
         self.assertEqual(await anext(feed.follow()), expected)
         self.assertFalse(feed.waiting)
+
+        directory.request.side_effect = lambda method, url, **kwargs: (
+            dict(guard=None, pending=None)
+            if "/recoveries/" in url
+            else directory.request.return_value
+        )
+        for missing in (range(490, 495), [492]):
+            with self.subTest(missing=missing):
+                directory.request.return_value = [
+                    r for r in history(480, 509) if r["timestamp_ms"] // MINUTE not in missing
+                ]
+                self.assertEqual(await anext(feed.follow()), OrderDecision(510 * MINUTE, ()))
+        invalid = history(480, 509)
+        invalid[12].update(high=1, low=999)
+        directory.request.return_value = invalid
+        self.assertEqual(await anext(feed.follow()), OrderDecision(510 * MINUTE, ()))
 
         # A rejoin sees a complete suffix while ingestion is repairing the first M5.
         redis.hgetall.return_value = tail(504)

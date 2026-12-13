@@ -2,7 +2,8 @@
 
 import asyncio
 import json
-from typing import cast
+import math
+from typing import Callable, cast
 from urllib.parse import quote
 
 import pandas as pd
@@ -87,6 +88,7 @@ class MinuteSource:
         self.cursor = ""
         self.pending: Batch = []
         self.current = 0
+        self.on_open: Callable[[int], None] | None = None
         self.rows: dict[int, dict] = {}
         self.live: set[int] = set()
         self.confirmed_until = 0
@@ -124,6 +126,18 @@ class MinuteSource:
             timestamp = row["timestamp_ms"]
             if start <= timestamp < end and timestamp not in self.live:
                 self.rows[timestamp] = row
+
+    def valid_range(self, start, end):
+        # Aggregation can hide a missing minute or inverted extremes.
+        for timestamp in range(start, end, MINUTE):
+            row = self.rows.get(timestamp)
+            if not row or not (
+                0 < row["low"] <= row["open"] <= row["high"]
+                and row["low"] <= row["close"] <= row["high"]
+                and math.isfinite(row["high"])
+            ):
+                return False
+        return True
 
     def buckets(self, start, end):
         return sorted({t - t % self.duration for t in self.rows if start <= t < end})
@@ -202,12 +216,18 @@ class MinuteSource:
         if tail.get("previous"):
             self.add(json.loads(tail["previous"]))
         self.current = self.add(json.loads(tail["current"]))
+        if self.on_open:
+            self.on_open(self.current)
         self.cursor = tail["cursor"]
 
     def advance(self, cursor, fields):
         if "event" in fields:
             raise ContinuityError
         timestamp = self.add(fields)
+        # A gap blocks strategy evaluation, but its first new open can still
+        # trigger a reduction subject to the broker's current quote checks.
+        if self.on_open and timestamp > self.current:
+            self.on_open(timestamp)
         if timestamp > self.current + MINUTE:
             raise ContinuityError
         closed = timestamp > self.current and timestamp % self.duration == 0
@@ -259,6 +279,7 @@ class CandleFeed:
         self.redis = redis
         self.strategy = strategy
         config = bot["configuration"]
+        self.requires_full_range = config.get("strategy_id") == "opening_range_breakout"
         self.timeframe = config["timeframe"]
         self.instrument = bot["instrument_id"]
         self.traded = MinuteSource(
@@ -479,6 +500,9 @@ class CandleFeed:
             raise ContinuityError
         inputs = {}
         expected = len(timestamps)
+        complete = complete and (
+            not self.requires_full_range or self.traded.valid_range(self.start, boundary)
+        )
         waiting = [] if complete and len(bars) == expected else [self.traded.symbol]
         for source in self.sources:
             # A rejoin snapshot can include corrections published after this close.

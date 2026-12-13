@@ -245,7 +245,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             ]
         elif path == "/candles/BTCUSD":
             self.assertEqual(request.url.params["market_id"], "9")
-            result = [
+            result = getattr(self, "formation", None) or [
                 dict(timestamp_ms=i * MINUTE, open=p, high=p, low=p, close=p, volume=1)
                 for i in range(self.history_end)
                 for p in (PRICES[i // 5],)
@@ -327,8 +327,8 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
                 min_volume="0.01",
                 max_volume="10",
                 step_volume="0.01",
-                bid="99",
-                ask="100",
+                bid=getattr(self, "bid", "99"),
+                ask=getattr(self, "ask", "100"),
                 margin=getattr(self, "expected_margin", "2"),
             )
         else:
@@ -3332,6 +3332,239 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         await self.wait_for_demo(lambda: self.outcomes[identity]["fills"])
         self.assertEqual(self.outcomes[identity]["fills"][0]["deal_id"], "55")
         self.assertEqual(len(self.sent), 3)
+
+    async def open_range(self):
+        self.tier_setup(False)
+        self.config.update(
+            strategy_id="opening_range_breakout",
+            strategy_version=2,
+            parameters=dict(start_time="08:00", end_time="08:30", close_time="15:00"),
+        )
+        self.config["execution"]["allowed_directions"] = "long_and_short"
+        archive = json.loads(Path(__file__).with_name("opening_range.json").read_text())
+        self.bid, self.ask = "42028.0", "42028.1"
+        self.day = archive["utc_midnight"]
+        self.quotes = archive["crossings_ms_bid_ask_update_id"]
+        self.opening = self.day + 510 * MINUTE
+        self.cutoff = self.day + 900 * MINUTE
+        self.started_ms = self.opening - MINUTE
+        self.clock.time_ns.return_value = self.opening * 1_000_000
+        self.account.update(
+            equity="25000", balance="25000", freeMargin="25000", time=self.started_ms
+        )
+        self.formation = [
+            dict(
+                timestamp_ms=self.day + i * MINUTE,
+                open=opening,
+                high=high,
+                low=low,
+                close=close,
+                volume=1,
+            )
+            for i, (opening, high, low, close) in enumerate(archive["bid_ohlc_from_0800"], 480)
+        ]
+        last = self.formation.pop()
+        current = dict(
+            t=str(self.started_ms),
+            o=last["open"],
+            h=last["high"],
+            l=last["low"],
+            c=last["close"],
+            v=1,
+        )
+        self.redis.hgetall.return_value.update(current=json.dumps(current), previous=None)
+        result = await self.client.post(
+            self.path + "/start", json=dict(CONFIRMATION, demo_orders=True)
+        )
+        self.assertEqual(result.status_code, 200, result.text)
+        await self.events.put([("510-0", dict(current, t=str(self.opening)))])
+        await self.wait_for_demo(lambda: len(self.sent) == 2)
+        self.orders = [
+            dict(
+                kind="order",
+                id=str(10 + i),
+                instrumentId="7",
+                quantity="0.05",
+                clientOrderId=c["command_id"],
+                side=c["side"],
+                price=c["resting"]["price"],
+                time=str(self.opening + 100),
+            )
+            for i, c in enumerate(self.sent)
+        ]
+        await self.facts.put(self.orders)
+        await self.wait_for_demo(
+            lambda: all(
+                self.outcomes.get(o["clientOrderId"], {}).get("status") == "accepted"
+                for o in self.orders
+            )
+        )
+
+    async def test_opening_range_preserves_edges_and_expires_both_unfilled_stops(self):
+        await self.open_range()
+        self.assertEqual([c["side"] for c in self.sent], ["BUY", "SELL"])
+        self.assertEqual(
+            [c["resting"] for c in self.sent],
+            [
+                dict(
+                    action="submit",
+                    kind="STOP",
+                    price="42121.91",
+                    stop="41968.3",
+                    expiry=self.cutoff,
+                ),
+                dict(
+                    action="submit",
+                    kind="STOP",
+                    price="41968.29",
+                    stop="42121.9",
+                    expiry=self.cutoff,
+                ),
+            ],
+        )
+        await self.facts.put(
+            [
+                dict(kind="removeOrder", id=o["id"], status="expired", time=str(self.cutoff))
+                for o in self.orders
+            ]
+        )
+        await self.wait_for_demo(
+            lambda: all(
+                self.outcomes[o["clientOrderId"]]["status"] == "expired" for o in self.orders
+            )
+        )
+        self.assertEqual(len(self.sent), 2)
+
+    async def test_opening_range_cancels_sell_and_closes_at_first_open_after_gap(self):
+        await self.open_range()
+        self.fills = []
+        stamp = str(self.day + 31_828_394)
+        buy = dict(instrumentId="7", side="BUY", quantity="0.05", price="42122.1", time=stamp)
+        await self.facts.put(
+            [
+                dict(kind="removeOrder", id="10", status="filled", time=stamp),
+                dict(buy, kind="deal", id="55", orderId="10", positionId="35"),
+                dict(buy, kind="position", id="35", stopLoss="41968.3"),
+            ]
+        )
+        await self.wait_for_demo(lambda: len(self.sent) == 3)
+        self.assertEqual(
+            self.sent[2]["resting"], dict(action="cancel", target="11", remaining="0.05")
+        )
+        await self.facts.put(
+            [dict(kind="removeOrder", id="11", status="cancelled", time=str(self.day + 31_828_490))]
+        )
+        await self.wait_for_demo(
+            lambda: self.outcomes[self.orders[1]["clientOrderId"]]["status"] == "cancelled"
+        )
+        await self.range_open(self.cutoff + 2 * MINUTE)
+        await self.wait_for_demo(lambda: len(self.sent) >= 4)
+        close = self.sent[3]
+        self.assertEqual(
+            (close["boundary_ms"], close["close_id"], close["side"], close["quantity"]),
+            (self.cutoff + 2 * MINUTE, "35", "SELL", "0.05"),
+        )
+        await self.facts.put(
+            [
+                dict(kind="removePosition", id="35", time=str(self.cutoff + 2 * MINUTE + 100)),
+                dict(
+                    buy,
+                    kind="deal",
+                    side="SELL",
+                    id="56",
+                    orderId="13",
+                    positionId="35",
+                    time=str(self.cutoff + 2 * MINUTE + 100),
+                ),
+            ]
+        )
+        await self.wait_for_demo(lambda: self.fills)
+        self.assertEqual(self.fills[0]["deal_id"], "56")
+        self.assertEqual(len(self.sent), 4)
+
+    async def test_opening_range_rejoins_after_historical_reversal(self):
+        await self.open_range()
+        before_buy, breakout, before_sell, reversal = self.quotes
+        buy, sell = [c["resting"] for c in self.sent]
+        self.assertLess(before_buy[2], float(buy["price"]))
+        self.assertGreaterEqual(breakout[2], float(buy["price"]))
+        self.assertGreater(before_sell[1], float(buy["stop"]))
+        self.assertLessEqual(reversal[1], float(buy["stop"]))
+        self.assertLessEqual(reversal[1], float(sell["price"]))
+        # The bid gaps through both levels on one update. Model the long
+        # stop before the short entry, with no connection to cancel the latter.
+        first = dict(
+            id="55",
+            orderId="10",
+            positionId="35",
+            instrumentId="7",
+            symbol="BTCUSD",
+            side="BUY",
+            quantity="0.05",
+            price=str(breakout[2]),
+            time=self.day + breakout[0],
+        )
+        protection = dict(
+            first,
+            id="56",
+            orderId="25",
+            side="SELL",
+            price=str(reversal[1]),
+            time=self.day + reversal[0],
+        )
+        second = dict(protection, id="57", orderId="11", positionId="36")
+        position = dict(
+            id="36",
+            side="SELL",
+            instrumentId="7",
+            symbol="BTCUSD",
+            price=second["price"],
+            quantity="0.05",
+            time=second["time"],
+            stopLoss="42121.9",
+        )
+        self.account.update(
+            time=self.day + 32_880_028,
+            session="rejoined",
+            deals=[second, protection, first],
+            positions=[position],
+            positionUpdates={"36": second["time"]},
+            protections={"36": dict(stopLoss="42121.9", takeProfit=None)},
+        )
+        self.redis.get.return_value = "rejoined"
+        await self.facts.put([])
+        await self.wait_for_demo(
+            lambda: all(
+                self.outcomes[o["clientOrderId"]]["status"] == "filled" for o in self.orders
+            )
+        )
+        self.assertEqual(
+            [self.outcomes[o["clientOrderId"]]["fills"][0]["deal_id"] for o in self.orders],
+            ["55", "57"],
+        )
+        view = (
+            (await self.client.get("/account?environment=demo&account_id=42"))
+            .raise_for_status()
+            .json()
+        )
+        self.assertEqual({d["id"] for d in view["deals"]}, {"55", "56", "57"})
+        self.assertEqual(
+            [(r["id"], r["side"], r["quantity"]) for r in view["positions"]],
+            [("36", "SELL", "0.05")],
+        )
+        self.assertEqual(len(self.sent), 2)
+        await self.range_open(self.cutoff, 41960)
+        await self.wait_for_demo(lambda: len(self.sent) >= 3)
+        self.assertEqual(
+            (self.sent[2]["side"], self.sent[2]["close_id"], self.sent[2]["boundary_ms"]),
+            ("BUY", "36", self.cutoff),
+        )
+
+    async def range_open(self, instant, price=42130):
+        self.clock.time_ns.return_value = instant * 1_000_000
+        row = dict(t=str(instant), o=price, h=price, l=price, c=price, v=1)
+        self.redis.hgetall.return_value.update(current=json.dumps(row), cursor="920-0")
+        await self.events.put([("920-0", row)])
 
     async def open_pair(self, rejected=False):
         self.account.update(equity="25000", balance="25000", freeMargin="25000")

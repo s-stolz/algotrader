@@ -68,7 +68,10 @@ def supported(bot):
                 and not settings.get("max_entries_per_day")
                 and size.get("mode") == "units"
                 and Decimal(size["leverage"]) == 1
-                and config["strategy_id"] != "opening_range_breakout"
+                and (
+                    config["strategy_id"] != "opening_range_breakout"
+                    or config["strategy_version"] == 2
+                )
                 and all(
                     settings[k]["mode"] in ("strategy", "none")
                     for k in ("stop_loss", "take_profit")
