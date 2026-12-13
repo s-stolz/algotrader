@@ -204,6 +204,8 @@ class Book:
             self.deals.pop(identity, None)
             return False
         if prior:
+            if row.get("protectionExit"):
+                prior["protectionExit"] = row["protectionExit"]
             if row.get("clientOrderId") and not prior.get("clientOrderId"):
                 prior["clientOrderId"] = row["clientOrderId"]
             return False
@@ -213,7 +215,8 @@ class Book:
     def fill(self, fact: dict[str, str]) -> dict | None:
         row = self.activity(fact)
         change = {"kind": "deal", **row}
-        row.update({k: fact[k] for k in ("orderId", "positionId", "clientOrderId") if k in fact})
+        fields = ("orderId", "positionId", "clientOrderId", "protectionExit")
+        row.update({k: fact[k] for k in fields if k in fact})
         identity = row["id"]
         self.streamed.add(identity)
         if not self.merge_deal(row):
@@ -379,6 +382,7 @@ class Runtime:
         self.reconciled_at: int | None = None
         self.confirmed: dict[str, dict] = {}
         self.evidence = Evidence()
+        self.netting_listeners: set[Callable[[Book], None]] = set()
         self.listeners: set[Callable[[], None]] = set()
         self.manual_cancels: set[str] = set()
         self.stopped_commands = StoppedCommands(self)
@@ -641,6 +645,25 @@ class Runtime:
                 listener()
         self.enqueue(Publication(self.generation, changes))
 
+    def apply_fact(self, book: Book, fact: dict) -> dict | None:
+        # Buffered changes can hide an opening position or a short-lived order.
+        replaces_position = (
+            fact["kind"] in {"position", "removePosition"}
+            and ("positions", fact["id"]) in book.snapshot_rows
+        )
+        removes_order = fact["kind"] == "removeOrder" and any(
+            row["id"] == fact["id"] for row in book.view["orders"]
+        )
+        if replaces_position or removes_order:
+            for listener in self.netting_listeners:
+                listener(book)
+        change = book.apply(fact)
+        if change and change["kind"] in {"position", "removePosition"}:
+            # A later row in this batch can undo an external change.
+            for listener in self.netting_listeners:
+                listener(book)
+        return change
+
     def apply_batch(self, book: Book, batch: Batch) -> list[dict]:
         changes = []
         estimate = book.estimate
@@ -654,7 +677,7 @@ class Runtime:
                         estimate.margin(fact)
                     financial = True
                 continue
-            change = book.apply(fact)
+            change = self.apply_fact(book, fact)
             if change:
                 if change["kind"] == "reset":
                     changes = [

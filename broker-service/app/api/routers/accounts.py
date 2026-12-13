@@ -75,6 +75,15 @@ async def readback(
     return await host.broker_client.intervene(action, readback=True)
 
 
+VERIFIED_NETTED: frozenset[tuple[str, str]] = frozenset()
+
+
+def verified_mode(command: DemoOrder, mode: str | None) -> bool:
+    if command.netted:
+        return mode == "netted" and (command.account_id, command.instrument_id) in VERIFIED_NETTED
+    return mode == "hedged"
+
+
 @router.post("/demo-orders")
 async def demo_order(
     command: DemoOrder,
@@ -93,9 +102,9 @@ async def demo_order(
             account.account_id != int(account_id)
             or entry.environment != "demo"
             or account.is_live
-            or account.mode != "hedged"
+            or not verified_mode(command, account.mode)
         ):
-            raise HTTPException(403, "Hedged demo account required")
+            raise HTTPException(403, "Verified demo account and instrument required")
         return await broker.demo_order(command, lambda: entry.available and session(), check)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc

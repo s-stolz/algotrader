@@ -7,7 +7,12 @@ import uuid
 from collections.abc import Iterator
 
 from app.domain.models import Tick
-from app.infrastructure.account_snapshot import activity, amount, position_protections
+from app.infrastructure.account_snapshot import (
+    activity,
+    amount,
+    position_protections,
+    protection_exit,
+)
 from app.infrastructure.ctrader_symbol_cache import SymbolCache
 from ctrader_open_api.messages import OpenApiMessages_pb2 as api
 from ctrader_open_api.messages import OpenApiModelMessages_pb2 as model
@@ -47,6 +52,7 @@ def execution(event, symbols: SymbolCache) -> Iterator[Fact]:
             "deal", symbols, d.dealId, d, d.filledVolume, d.executionPrice, d.executionTimestamp
         )
         fill.update(orderId=str(d.orderId), positionId=str(d.positionId))
+        fill.update(protection_exit(event.order, d))
         if event.order.clientOrderId:
             fill["clientOrderId"] = event.order.clientOrderId
         if d.HasField("commission"):

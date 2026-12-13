@@ -1,4 +1,4 @@
-"""Translate completed strategy signals into hedged demo market orders."""
+"""Translate completed strategy signals into demo market orders."""
 
 import asyncio
 import logging
@@ -20,11 +20,17 @@ from domain.schedule import DAY_MS, DailyTradingSchedule
 from entry_protection import EXITS, entry_distances, protection_warning
 from entry_sizing import require_margin, size_entry
 from fastapi import HTTPException
+from netting import WAITING, Netting
 
 logger = logging.getLogger(__name__)
 
 
 ENTRY_WINDOW_MS = 30_000
+# No account and instrument have demonstrated ownership and protection continuity yet.
+VERIFIED_NETTED: frozenset[tuple[str, str]] = frozenset()
+NETTED_UNAVAILABLE = (
+    "Netted orders are unavailable until ownership and protection continuity are verified."
+)
 
 
 def require_current_entry(boundary):
@@ -86,10 +92,19 @@ def supported(bot):
     )
 
 
+def netted_verified(account, instrument):
+    return (account, instrument) in VERIFIED_NETTED
+
+
 async def prepare_demo(enabled, directory, bot, view, account, opening_deals):
     if not enabled:
         return None
-    if view["mode"] != "HEDGED" or not supported(dict(bot, environment=view["environment"])):
+    netted = view["mode"] == "NETTED"
+    if netted and not netted_verified(view["accountId"], bot["instrument_id"]):
+        raise HTTPException(409, NETTED_UNAVAILABLE)
+    if view["mode"] not in ("HEDGED", "NETTED") or not supported(
+        dict(bot, environment=view["environment"])
+    ):
         raise HTTPException(409, "Choose a supported hedged demo setup")
     from resting_execution import RestingExecution
 
@@ -99,6 +114,8 @@ async def prepare_demo(enabled, directory, bot, view, account, opening_deals):
         else DemoExecution
     )
     demo = adapter(directory, bot, view["accountId"], account, opening_deals)
+    if netted:
+        demo.netting = Netting(bot["instrument_id"], view)
     await demo.verify()
     return demo
 
@@ -136,6 +153,7 @@ class DemoExecution:
         self.exit_check_boundary = None
         self.reserved_close = None
         self.epoch = 0
+        self.netting: Netting | None = None
 
     def command(self, boundary, side, row=None):
         return dict(
@@ -154,7 +172,7 @@ class DemoExecution:
             self.directory.broker_url + "/accounts/demo-orders",
             params={"check": "true"} if check else {},
             headers={"X-Account-Id": self.account},
-            json=command,
+            json=dict(command, netted=True) if self.netting else command,
         )
 
     async def verify(self):
@@ -166,6 +184,9 @@ class DemoExecution:
         self.runtime = execution.runtime
         self.url = execution.url + "/commands"
         self.runtime.listeners.add(self.account_changed)
+        if self.netting:
+            self.runtime.netting_listeners.add(self.observe_netting)
+        self.observe_netting()
         self.task = asyncio.create_task(self.run())
         self.runtime.demo_tasks[self.task] = self.wake
         self.task.add_done_callback(self.runtime.demo_tasks.pop)
@@ -177,17 +198,74 @@ class DemoExecution:
             self.signal = None
 
     def recover_targets(self, boundary, decisions):
+        if self.netting and not self.netting.accepts_decision(boundary):
+            return
         # The feed omits HOLDs and broker evidence can arrive after candle recovery.
         if self.schedule:
             self.exit_check_boundary = boundary
         for decision in decisions:
+            if self.netting and not self.netting.accepts_decision(decision.boundary_ms):
+                continue
             self.signal = None
             for side, exposure in (("BUY", 1), ("SELL", -1)):
                 if StrategySignal.applies(decision.signal, exposure):
                     self.reductions[side] = (boundary, target_side(decision))
         self.wake.set()
 
+    def netting_inputs(self):
+        return self.orders.values(), (), self.pending() or self.reserved_close is not None
+
+    def handoff(self):
+        self.owned.clear()
+        self.awaiting_positions.clear()
+
+    def observe_netting(self, book=None):
+        netting = self.netting
+        if not netting:
+            return
+        if book or self.runtime.current_view():
+            previous = netting.reason
+            netting.reason, handoff = netting.observe(
+                book or self.runtime.book, *self.netting_inputs()
+            )
+            if handoff:
+                self.handoff()
+            if not netting.reason and (previous or handoff):
+                # Candle evaluation may finish after the account has cleared.
+                netting.eligible_from_ms = max(
+                    netting.eligible_from_ms, time.time_ns() // 1_000_000, netting.last_fill + 1
+                )
+            if previous != netting.reason:
+                self.execution.status(netting.reason)
+            if not handoff and (not netting.reason or self.awaiting_reversal(netting.reason)):
+                return
+        self.discard_decisions()
+
+    def awaiting_reversal(self, reason):
+        return (
+            reason == WAITING
+            and self.signal
+            and any(
+                order.get("close_id")
+                and order["boundary_ms"] == self.signal.boundary_ms
+                and unresolved(order)
+                for order in self.orders.values()
+            )
+        )
+
+    def discard_decisions(self):
+        self.signal = None
+        self.exit_check_boundary = None
+        self.epoch += 1
+        self.reductions.clear()
+
+    def mode_allowed(self, view):
+        if self.netting:
+            return view["mode"] == "NETTED" and netted_verified(self.account, self.instrument)
+        return view["mode"] == "HEDGED"
+
     def account_changed(self):
+        self.observe_netting()
         if not self.runtime.current_view():
             self.interrupt()
         if self.owned.intersection(self.runtime.manual_closes):
@@ -219,6 +297,11 @@ class DemoExecution:
             self.recover_targets(boundary, [])
 
     def decide(self, decision):
+        if self.netting and not self.netting.accepts_decision(decision.boundary_ms):
+            return
+        self.decide_market_order(decision)
+
+    def decide_market_order(self, decision):
         boundary = decision.boundary_ms
         due = self.exit_due(boundary)
         disabled = getattr(decision, "blocked_entry", None)
@@ -279,6 +362,8 @@ class DemoExecution:
 
     def positions(self):
         view = self.runtime.current_view()
+        if self.netting and self.netting.manual:
+            return []
         return [r for r in view["positions"] if r["id"] in self.owned] if view else []
 
     def management_issue(self):
@@ -310,7 +395,8 @@ class DemoExecution:
             and not self.runtime.closing
             and view
             and view["permission"] == "Trading"
-            and view["mode"] == "HEDGED"
+            and self.mode_allowed(view)
+            and not (self.netting and self.netting.reason)
             and not self.awaiting_positions
             and not self.management_issue()
             and not self.owned.intersection(self.runtime.manual_closes)
@@ -342,6 +428,7 @@ class DemoExecution:
                     if not self.runtime.current_view():
                         await self.recover("demo", self.account)
                     await self.reconcile()
+                    self.observe_netting()
                     await self.process_ready()
                 except Exception:
                     logger.warning("Checking Bot command outcome", exc_info=True)
@@ -354,6 +441,8 @@ class DemoExecution:
                 )
         finally:
             self.runtime.listeners.discard(self.account_changed)
+            if self.netting:
+                self.runtime.netting_listeners.discard(self.observe_netting)
 
     def check_recovered_exit(self):
         boundary = self.exit_check_boundary
@@ -392,7 +481,11 @@ class DemoExecution:
 
     async def check_reserved_close(self, command, row):
         eligible = self.eligible()
-        if not eligible and not (self.execution.stopped or row["id"] in self.runtime.manual_closes):
+        if not eligible and not (
+            self.execution.stopped
+            or row["id"] in self.runtime.manual_closes
+            or (self.netting and self.netting.manual)
+        ):
             return
         reduction = self.reductions.get(row["side"])
         current = self.remaining_position(row)
@@ -443,8 +536,11 @@ class DemoExecution:
         valuation = None
         required = Decimal(0)
         if not row:
+            decision = self.signal
             try:
                 valuation, required = await self.prepare_entry(command)
+                if self.signal is not decision:
+                    return
             except ArithmeticError:
                 self.execution.status("Check entry size and protection against broker precision")
                 return
@@ -454,7 +550,8 @@ class DemoExecution:
                 )
                 return
             finally:
-                self.signal = None
+                if self.signal is decision:
+                    self.signal = None
         self.execution.status("Checking broker outcome")
         try:
             await self.submit(command, row, recovered, valuation, required)
@@ -548,7 +645,7 @@ class DemoExecution:
 
     async def dispatch(self, command, current, recovered, row, required=None):
         identity = command["command_id"]
-        order = self.orders[identity] = dict(command, status="pending")
+        order = self.orders[identity] = dict(command, status="submitting")
         if not row and (reason := self.entry_restriction(command["boundary_ms"])):
             result = dict(status="rejected", reason=reason)
         elif not current or not self.eligible():
@@ -582,7 +679,10 @@ class DemoExecution:
                 )
         order.update(result)
         if result["status"] == "rejected":
-            self.signal = None
+            # Entry decisions are consumed before reservation. Only a close can
+            # still own a queued reversal when its reservation returns.
+            if row:
+                self.signal = None
             self.execution.status(result.get("reason", "Broker rejected order"))
         self.unsaved[identity] = result
         await self.save_outcomes()
@@ -630,7 +730,7 @@ class DemoExecution:
         if self.limit:
             self.count_opening_fill(command["fills"][-1])
         command.setdefault("filled_at", deal["time"])
-        if self.execution.stopped:
+        if self.execution.stopped or (self.netting and self.netting.manual):
             return
         identity = deal["positionId"]
         self.owned.add(identity)

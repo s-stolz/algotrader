@@ -226,6 +226,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
                 dict(
                     id=1,
                     environment="demo",
+                    account_id="42",
                     instrument_id="7",
                     configuration=self.config,
                     history=self.history,
@@ -347,6 +348,10 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
                 self, "unknown_protection", False
             ):
                 result = dict(status="unknown")
+            if command.get("resting", {}).get("action") == "protect" and getattr(
+                self, "reject_protection", False
+            ):
+                result = dict(status="rejected", reason="Rejected protection")
             if len(self.sent) == 1 and self.entry_result:
                 return self.refusal or httpx.Response(200, json=self.entry_result)
         return httpx.Response(200, json=result)
@@ -1187,6 +1192,15 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.sent, [])
 
     async def test_restart_observes_corrections_from_earlier_runs_during_a_fresh_start(self):
+        await self.check_restart_corrections()
+
+    async def test_netted_restart_hands_off_late_fill_from_an_earlier_run(self):
+        self.account.update(mode="NETTED")
+        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        bot = await self.check_restart_corrections()
+        self.assertIn("Manual", bot["reason"])
+
+    async def check_restart_corrections(self):
         self.sent, self.fills, self.attribution = [], [], {}
         first, second = str(uuid4()), str(uuid4())
         trade = dict(side="BUY", quantity="0.05", boundary_ms=150 * MINUTE)
@@ -1242,6 +1256,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             bot = (await self.client.get("/bots/demo/42")).json()[0]
             self.assertEqual(bot["managed_positions"], [])
             self.assertEqual(len(self.sent), 1)
+            return bot
 
     async def test_shutdown_stops_active_run(self):
         async with self.app.router.lifespan_context(self.app):
@@ -1307,13 +1322,15 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.intents[0]["quantity"], "0.17")
         self.assertEqual(self.sent[0]["quantity"], "0.17")
 
-    async def open_demo(self):
+    async def open_demo(self, stop=None):
         self.config["execution"].update(
             allowed_directions="long_and_short",
             sizing=dict(mode="units", value="0.05", leverage="1"),
             stop_loss=dict(mode="none"),
             take_profit=dict(mode="none"),
         )
+        if stop:
+            self.config["execution"]["stop_loss"] = dict(mode="distance", value=stop)
         self.intents, self.sent, self.fills = [], [], []
         self.entry_result = None
         self.facts = asyncio.Queue()
@@ -3435,7 +3452,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(self.sent), 2)
 
-    async def test_opening_range_cancels_sell_and_closes_at_first_open_after_gap(self):
+    async def submit_range_close(self):
         await self.open_range()
         self.fills = []
         stamp = str(self.day + 31_828_394)
@@ -3464,6 +3481,76 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             (close["boundary_ms"], close["close_id"], close["side"], close["quantity"]),
             (self.cutoff + 2 * MINUTE, "35", "SELL", "0.05"),
         )
+        return buy
+
+    async def test_netted_partial_timed_close_preserves_only_unchanged_protection(self):
+        self.account.update(mode="NETTED")
+        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        buy = await self.submit_range_close()
+        self.terminal = []
+        stamp = self.cutoff + 2 * MINUTE + 100
+        remaining = dict(
+            buy, kind="position", id="35", quantity="0.03", stopLoss="41968.3", time=str(stamp)
+        )
+        await self.facts.put(
+            [
+                dict(
+                    buy,
+                    kind="deal",
+                    id="56",
+                    orderId="13",
+                    positionId="35",
+                    side="SELL",
+                    quantity="0.02",
+                    time=str(stamp),
+                ),
+                remaining,
+            ]
+        )
+        await self.wait_for_demo(lambda: self.fills)
+        [bot] = (await self.client.get("/bots/demo/42")).json()
+        self.assertEqual(bot["managed_positions"], ["35"])
+        await self.facts.put([dict(remaining, time=str(stamp + 1), stopLoss="41960")])
+        await self.wait_for_demo(self.facts.empty)
+        [bot] = (await self.client.get("/bots/demo/42")).json()
+        self.assertEqual(bot["managed_positions"], [])
+        self.assertIn("Manual", bot["reason"])
+        self.assertEqual(len(self.sent), 4)
+
+    async def test_netted_flat_readback_waits_for_timed_close_to_settle(self):
+        self.account.update(mode="NETTED")
+        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        buy = await self.submit_range_close()
+        self.rejections = []
+        stamp = self.cutoff + 2 * MINUTE + 100
+        opening = dict(
+            buy, id="55", symbol="BTCUSD", time=int(buy["time"]), orderId="10", positionId="35"
+        )
+        external = dict(opening, id="56", orderId="90", time=stamp, side="SELL")
+        self.account.update(time=stamp + 1, positions=[], orders=[], deals=[external, opening])
+        refresh = "/account?refresh=true&environment=demo&account_id=42"
+        (await self.client.get(refresh)).raise_for_status()
+        [bot] = (await self.client.get("/bots/demo/42")).json()
+        self.assertIn("Manual", bot["reason"])
+        rejected = dict(
+            buy,
+            symbol="BTCUSD",
+            id="13",
+            side="SELL",
+            positionId="35",
+            time=stamp + 2,
+            status="ORDER_STATUS_REJECTED",
+            executedQuantity="0",
+        )
+        self.account.update(time=stamp + 3, orderHistory=[rejected])
+        (await self.client.get(refresh)).raise_for_status()
+        await self.wait_for_demo(lambda: self.rejections)
+        [bot] = (await self.client.get("/bots/demo/42")).json()
+        self.assertNotIn("Manual", bot["reason"])
+        self.assertEqual(len(self.sent), 4)
+
+    async def test_opening_range_cancels_sell_and_closes_at_first_open_after_gap(self):
+        buy = await self.submit_range_close()
         await self.facts.put(
             [
                 dict(kind="removePosition", id="35", time=str(self.cutoff + 2 * MINUTE + 100)),
@@ -3695,6 +3782,398 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.intents)
         self.assertFalse(self.sent)
         self.assertIn("entire position", bot["reason"])
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def test_netted_reconnect_keeps_native_exit_but_hands_off_external_reduction(self):
+        self.account.update(mode="NETTED")
+        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        await self.open_demo(stop="1.20")
+        refresh = "/account?refresh=true&environment=demo&account_id=42"
+        position = dict(self.row, stopLoss="100", symbol="BTCUSD", time=150 * MINUTE)
+        opening = dict(self.fill, symbol="BTCUSD", time=150 * MINUTE)
+        deals = [opening]
+        self.account.update(time=151 * MINUTE, positions=[position], deals=deals)
+        (await self.client.get(refresh)).raise_for_status()
+        await self.wait_for_demo(lambda: self.fills)
+        for minute, quantity, order in [(152, "0.04", "11"), (153, "0.03", "12")]:
+            exit_fill = dict(
+                opening,
+                id=order,
+                orderId=order,
+                time=minute * MINUTE,
+                price="100",
+                quantity="0.01",
+                side="SELL",
+            )
+            if order == "11":
+                exit_fill.update(protectionExit="1")
+            deals.insert(0, exit_fill)
+            self.account.update(
+                time=minute * MINUTE,
+                positions=[dict(position, quantity=quantity)],
+                positionUpdates={"35": minute * MINUTE},
+            )
+            (await self.client.get(refresh)).raise_for_status()
+            [bot] = (await self.client.get("/bots/demo/42")).json()
+            self.assertEqual(bot["managed_positions"], ["35"] if order == "11" else [])
+        self.assertIn("Manual", bot["reason"])
+        self.account.update(time=154 * MINUTE, positions=[])
+        (await self.client.get(refresh)).raise_for_status()
+        await self.next_crossover()
+        self.assertIsNone(self.sent[1]["close_id"])
+        self.assertEqual(self.sent[1]["side"], "SELL")
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def test_netted_external_order_cleared_in_one_batch_skips_delayed_replacement(self):
+        await self.check_external_order_clearance(reconnect=False)
+
+    async def test_netted_external_order_cleared_during_reconnect_skips_delayed_replacement(self):
+        await self.check_external_order_clearance(reconnect=True)
+
+    async def check_external_order_clearance(self, reconnect):
+        self.account.update(mode="NETTED")
+        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        await self.open_entries(replace=True)
+        order = dict(
+            id="90",
+            instrumentId="7",
+            side="SELL",
+            quantity="0.05",
+            price="105",
+            symbol="BTCUSD",
+            time=154 * MINUTE,
+        )
+        cleared = 155 * MINUTE + 10
+        self.clock.time_ns.return_value = cleared * 1_000_000
+        removal = dict(kind="removeOrder", id="90", time=str(cleared), status="cancelled")
+        if reconnect:
+            own = dict(
+                order, id="10", side="BUY", price="101.75", clientOrderId=self.sent[0]["command_id"]
+            )
+            self.account.update(time=154 * MINUTE, orders=[own, order])
+            self.redis.xrange.return_value.append(("11-0", removal))
+            refresh = "/account?refresh=true&environment=demo&account_id=42"
+            (await self.client.get(refresh)).raise_for_status()
+        else:
+            await self.facts.put([dict(order, kind="order", time=str(order["time"])), removal])
+            await self.wait_for_change("removeOrder")
+        await self.check_delayed_replacement(cleared)
+
+    async def test_netted_snapshot_position_removed_during_replay_expires_earlier_signals(self):
+        self.account.update(mode="NETTED")
+        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        await self.open_entries(replace=True)
+        await self.facts.put(
+            [dict(kind="removeOrder", id="10", time=str(151 * MINUTE), status="cancelled")]
+        )
+        identity = self.sent[0]["command_id"]
+        await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "cancelled")
+        position = dict(
+            id="90",
+            instrumentId="7",
+            side="SELL",
+            quantity="0.05",
+            price="105",
+            symbol="BTCUSD",
+            time=154 * MINUTE,
+        )
+        self.account.update(time=154 * MINUTE, positions=[position])
+        cleared = 155 * MINUTE + 10
+        self.clock.time_ns.return_value = cleared * 1_000_000
+        self.redis.xrange.return_value.append(
+            ("11-0", dict(kind="removePosition", id="90", time=str(cleared)))
+        )
+        refresh = "/account?refresh=true&environment=demo&account_id=42"
+        (await self.client.get(refresh)).raise_for_status()
+        await self.check_delayed_replacement(cleared)
+
+    async def check_delayed_replacement(self, cleared):
+        await self.advance_orders(156, 1)
+        self.clock.time_ns.return_value = cleared * 1_000_000
+        await self.wait_for_demo(self.events.empty)
+        await self.advance_orders(160, 2)
+        self.assertEqual([intent["entry"] for intent in self.intents], ["buy", "other"])
+        self.assertEqual(self.sent[-1]["boundary_ms"], 160 * MINUTE)
+        [bot] = (await self.client.get("/bots/demo/42")).json()
+        self.assertEqual([command["order_id"] for command in bot["commands"]], ["buy", "other"])
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def test_netted_reservation_expires_across_a_competing_trade(self):
+        self.account.update(mode="NETTED")
+        row = dict(
+            id="90",
+            side="SELL",
+            quantity="0.05",
+            symbol="BTCUSD",
+            price="105",
+            instrumentId="7",
+            time=149 * MINUTE,
+        )
+        self.account.update(orders=[row])
+        response = await self.client.post(self.path + "/start", json=CONFIRMATION)
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("no pending orders", response.json()["detail"])
+        self.assertFalse(self.history)
+        self.account.update(orders=[dict(row, instrumentId="8")], session="next")
+        self.redis.get.return_value = "next"
+        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        self.release_reservation = asyncio.Event()
+        await self.open_entries(replace=True, blocked=True)
+        await self.wait_for_demo(lambda: self.intents)
+        await self.facts.put([dict(row, kind="position", id="91", time=str(151 * MINUTE))])
+        await self.wait_for_change("position")
+        await self.facts.put([dict(kind="removePosition", id="91", time=str(152 * MINUTE))])
+        await self.wait_for_change("removePosition")
+        self.release_reservation.set()
+        identity = self.intents[0]["command_id"]
+        await self.wait_for_demo(lambda: self.sent or self.outcomes.get(identity, {}).get("reason"))
+        self.assertFalse(self.sent)
+        self.assertEqual(self.outcomes[identity]["status"], "rejected")
+        await self.advance_orders(155, 1)
+        self.assertEqual(self.intents[1]["entry"], "successor")
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def wait_for_change(self, kind):
+        await self.wait_for_demo(
+            lambda: any(
+                call.args[1].get("kind") == kind for call in self.redis.xadd.await_args_list
+            )
+        )
+
+    async def test_netted_handoff_cancels_only_confirmed_entry_during_submit(self):
+        self.account.update(mode="NETTED")
+        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        self.delayed = asyncio.Event()
+        try:
+            await self.open_entries(group=True)
+            row = dict(
+                instrumentId="7",
+                price="101.75",
+                side="BUY",
+                quantity="0.05",
+                time=str(151 * MINUTE),
+            )
+            await self.facts.put(
+                [
+                    dict(row, kind="order", id="89", clientOrderId="earlier"),
+                    dict(row, kind="position", id="90"),
+                ]
+            )
+            await self.wait_for_demo(lambda: len(self.sent) == 2)
+            self.assertEqual(self.sent[1]["resting"]["target"], "10")
+            await self.cancelled()
+        finally:
+            self.delayed.set()
+        await self.wait_for_demo(
+            lambda: self.outcomes.get(self.sent[1]["command_id"], {}).get("status") == "cancelled"
+        )
+        self.assertEqual(len(self.sent), 2)
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def test_netted_late_fill_after_handoff_cancels_the_new_entry(self):
+        self.account.update(mode="NETTED")
+        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        await self.open_entries(replace=True)
+        identity = self.sent[0]["command_id"]
+        row = dict(
+            instrumentId="7", price="101.75", side="SELL", quantity="0.05", time=str(151 * MINUTE)
+        )
+        await self.facts.put([dict(row, kind="position", id="80")])
+        await self.wait_for_demo(lambda: len(self.sent) == 2)
+        await self.facts.put(
+            [
+                dict(kind="removeOrder", id="10", time=str(152 * MINUTE), status="cancelled"),
+                dict(kind="removePosition", id="80", time=str(152 * MINUTE)),
+            ]
+        )
+        await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "cancelled")
+        await self.advance_orders(155, 3)
+        latest = dict(row, side="BUY", time=str(156 * MINUTE))
+        await self.facts.put(
+            [
+                dict(latest, kind="order", id="12"),
+                dict(latest, kind="deal", id="55", orderId="10", positionId="35"),
+                dict(latest, kind="position", id="35"),
+            ]
+        )
+        await self.wait_for_demo(lambda: self.outcomes[identity]["fills"])
+        [bot] = (await self.client.get("/bots/demo/42")).json()
+        self.assertIn("Manual", bot["reason"])
+        self.assertEqual(bot["managed_positions"], [])
+        await self.wait_for_demo(lambda: len(self.sent) == 4)
+        self.assertEqual(self.sent[-1]["resting"]["target"], "12")
+        (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
+
+    async def test_netted_demo_readiness_is_specific_to_the_saved_account_and_instrument(self):
+        self.account.update(mode="NETTED")
+        self.config["execution"].update(
+            sizing=dict(mode="units", leverage="1", value="0.05"),
+            stop_loss=dict(mode="none"),
+            take_profit=dict(mode="none"),
+        )
+        for pair in (("42", "8"), ("43", "7"), ("42", "7")):
+            with patch("demo_execution.VERIFIED_NETTED", {pair}):
+                [bot] = (await self.client.get("/bots/demo/42")).json()
+                self.assertTrue(bot["demo_orders"])
+                self.assertEqual(bot.get("netted_verified", False), pair == ("42", "7"))
+
+    async def filled_netted_entry(self):
+        self.account.update(mode="NETTED")
+        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        await self.open_entries(group=True, unknown=True)
+        row = dict(
+            instrumentId="7", side="BUY", quantity="0.05", time=str(151 * MINUTE), price="101.75"
+        )
+        await self.facts.put(
+            [
+                dict(row, kind="deal", id="55", orderId="10", positionId="35"),
+                dict(row, kind="position", id="35"),
+                dict(kind="removeOrder", id="10", time=row["time"]),
+            ]
+        )
+        await self.wait_for_demo(
+            lambda: self.outcomes[self.sent[0]["command_id"]]["status"] == "filled"
+        )
+        return dict(row, kind="position", id="35")
+
+    async def test_netted_external_order_invalidates_reserved_protection(self):
+        row = await self.filled_netted_entry()
+        self.release_reservation = asyncio.Event()
+        try:
+            await self.advance_orders(165, 1)
+            await self.wait_for_demo(lambda: len(self.intents) == 2)
+            self.assertEqual(self.intents[1]["resting"]["action"], "protect")
+            await self.facts.put(
+                [
+                    dict(row, kind="order", id="90", time=str(166 * MINUTE)),
+                    dict(kind="removeOrder", id="90", time=str(167 * MINUTE)),
+                ]
+            )
+            await self.wait_for_demo(
+                lambda: any(
+                    c.args[1].get("kind") == "removeOrder" and c.args[1]["id"] == "90"
+                    for c in self.redis.xadd.await_args_list
+                )
+            )
+        finally:
+            self.release_reservation.set()
+        identity = self.intents[1]["command_id"]
+        await self.wait_for_demo(
+            lambda: self.outcomes.get(identity, {}).get("reason") or len(self.sent) > 1
+        )
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.outcomes[identity]["status"], "rejected")
+        [bot] = (await self.client.get("/bots/demo/42")).json()
+        self.assertEqual(bot["managed_positions"], ["35"])
+
+    async def test_netted_external_stop_removed_in_same_batch_still_hands_off(self):
+        row = await self.filled_netted_entry()
+        await self.facts.put(
+            [
+                dict(row, time=str(152 * MINUTE), stopLoss="99.75"),
+                dict(row, time=str(153 * MINUTE)),
+            ]
+        )
+        await self.wait_for_demo(
+            lambda: any(
+                c.args[1].get("stopLoss") == "99.75" for c in self.redis.xadd.await_args_list
+            )
+        )
+        [bot] = (await self.client.get("/bots/demo/42")).json()
+        self.assertEqual(bot["managed_positions"], [])
+        self.assertIn("Manual", bot["reason"])
+
+    async def early_netted_stop(self, stop):
+        row = await self.filled_netted_entry()
+        self.delayed = asyncio.Event()
+        try:
+            await self.advance_orders(165, 2)
+            self.assertEqual(self.sent[1]["resting"]["action"], "protect")
+            await self.facts.put([dict(row, stopLoss=stop, time=str(166 * MINUTE))])
+            await self.wait_for_demo(
+                lambda: any(
+                    c.args[1].get("stopLoss") == stop for c in self.redis.xadd.await_args_list
+                )
+            )
+            [bot] = (await self.client.get("/bots/demo/42")).json()
+            return bot["managed_positions"]
+        finally:
+            self.delayed.set()
+
+    async def test_netted_stop_readback_before_response_preserves_management(self):
+        self.assertEqual(await self.early_netted_stop("99.750"), ["35"])
+        identity = self.sent[1]["command_id"]
+        await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "accepted")
+        [bot] = (await self.client.get("/bots/demo/42")).json()
+        self.assertEqual(bot["managed_positions"], ["35"])
+
+    async def test_netted_unrelated_stop_before_response_hands_off(self):
+        self.assertEqual(await self.early_netted_stop("99.70"), [])
+
+    async def test_netted_rejected_stop_cannot_explain_early_matching_change(self):
+        self.reject_protection = True
+        await self.early_netted_stop("99.750")
+        identity = self.sent[1]["command_id"]
+        await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "rejected")
+        [bot] = (await self.client.get("/bots/demo/42")).json()
+        self.assertEqual(bot["managed_positions"], [])
+        self.assertIn("Manual", bot["reason"])
+
+    async def test_netted_protection_change_hands_off_until_flat_and_settled(self):
+        self.account.update(mode="NETTED")
+        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}, create=True))
+        await self.open_entries(replace=True)
+        identity = self.sent[0]["command_id"]
+        row = dict(
+            instrumentId="7", price="101.75", side="BUY", quantity="0.02", time=str(151 * MINUTE)
+        )
+        await self.facts.put(
+            [
+                dict(row, kind="deal", id="55", orderId="10", positionId="35"),
+                dict(row, kind="position", id="35"),
+                dict(row, kind="order", id="10", quantity="0.03"),
+            ]
+        )
+        await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "partial")
+        [bot] = (await self.client.get("/bots/demo/42")).json()
+        self.assertEqual(bot["managed_positions"], ["35"])
+        self.assertNotIn("flat", bot["reason"])
+        self.delayed = asyncio.Event()
+        try:
+            changed = dict(row, kind="position", id="35", time=str(152 * MINUTE), stopLoss="92")
+            await self.facts.put([changed, dict(row, kind="order", id="90")])
+            await self.wait_for_demo(lambda: len(self.sent) == 2)
+            self.assertEqual(
+                self.sent[-1]["resting"], dict(action="cancel", target="10", remaining="0.03")
+            )
+            later = dict(row, time=str(153 * MINUTE), quantity="0.01")
+            await self.facts.put(
+                [
+                    dict(later, kind="deal", id="56", orderId="10", positionId="35"),
+                    dict(changed, time=later["time"], quantity="0.03"),
+                    dict(later, kind="order", id="10", quantity="0.02"),
+                ]
+            )
+            await self.wait_for_demo(lambda: len(self.outcomes[identity]["fills"]) == 2)
+            [bot] = (await self.client.get("/bots/demo/42")).json()
+            self.assertEqual(bot["managed_positions"], [])
+            self.assertIn("Manual", bot["reason"])
+            self.assertIsNone(bot["history"][0]["ended_ms"])
+            await self.facts.put(
+                [
+                    dict(kind="removePosition", id="35", time=str(154 * MINUTE)),
+                    dict(kind="removeOrder", id="10", status="cancelled", time=str(154 * MINUTE)),
+                ]
+            )
+            await self.advance_orders(155, 2)
+            await self.wait_for_demo(self.events.empty)
+        finally:
+            self.delayed.set()
+        await self.wait_for_demo(lambda: self.outcomes[identity]["status"] == "cancelled")
+        await self.facts.put([dict(kind="removeOrder", id="90", time=str(156 * MINUTE))])
+        await self.advance_orders(160, 3)
+        self.assertEqual(self.intents[2]["entry"], "other")
+        self.assertEqual(len(self.sent), 3)
         (await self.client.post(self.path + "/stop", json=CONFIRMATION)).raise_for_status()
 
     async def test_unplaced_sell_limit_after_partial_fill_and_manual_reduction(self):

@@ -5,7 +5,7 @@ import BaseDataTable from '@/components/Common/BaseDataTable.vue';
 import BaseStepModal from '@/components/Common/BaseStepModal.vue';
 import BaseSelect from '@/components/Common/BaseSelect.vue';
 import { useModalStore } from '@/stores/modalStore';
-import { demoNotice, recordingNotice } from './botRisk';
+import { demoNotice, modeRestriction, recordingNotice } from './botRisk';
 import { reviewAfterRefresh } from './stopEntries';
 import StopReview from './StopReview.vue';
 import StatusTag from '../StatusTag.vue';
@@ -26,6 +26,7 @@ const props = defineProps<{
   visible: boolean;
   viewed?: string;
   revision: number;
+  activity?: import('../useAccount').Account | null;
   permission?: string;
   connection: string;
 }>();
@@ -71,8 +72,8 @@ function restriction(bot: Bot) {
   if (selected.value !== props.viewed) return 'Account not connected';
   if (props.permission !== 'Trading')
     return props.permission || 'Trading permission unavailable';
-  if (bot.demo_orders && account.value?.mode !== 'hedged')
-    return 'Demo orders require a hedged account.';
+  const reason = modeRestriction(bot, account.value?.mode, props.activity);
+  if (reason) return reason;
   if (['W1', 'MN1'].includes(bot.configuration.timeframe))
     return 'Recording supports strategies on intraday and daily bars.';
   if (
@@ -427,7 +428,7 @@ async function rename() {
           "
           class="flow-hint"
         >
-          {{ demoNotice(inspected.configuration) }}
+          {{ demoNotice(inspected.configuration, account.mode) }}
         </p>
         <BotConfigurationSummary
           :account="account"

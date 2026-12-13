@@ -246,6 +246,7 @@ if (log.consumesSpace) open('Trades');
     <BotPanel
       :visible="botTab"
       :revision="botRevision"
+      :activity="account"
       :permission="
         viewedAccount?.can_trade === false
           ? 'Monitoring only'

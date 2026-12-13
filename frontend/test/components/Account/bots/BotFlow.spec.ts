@@ -158,19 +158,22 @@ it('blocks review until the exact leverage reaches 1', async () => {
   expect(document.querySelector('.flow-facts')?.textContent).toContain('0.1e1');
 });
 
-it.each([false, true])('Stop retention %s', async (retain) => {
+const scenarios = ['cancel', 'retain', 'netted'];
+it.each(scenarios)('Start and Stop with %s', async (scenario) => {
+  const retain = scenario === 'retain';
   const send = vi.spyOn(wsService, 'send').mockResolvedValue(undefined);
   const on = vi.spyOn(wsService, 'on');
   let finishList!: () => void;
   const pendingList = new Promise<void>((resolve) => {
     finishList = resolve;
   });
-  const { drawer, records, account } = await setup(
+  const { drawer, records, account, orders } = await setup(
     'broker',
     [],
     true,
     pendingList,
   );
+  if (scenario === 'netted') Object.assign(account, { netted_verified: true });
   await edit('Bot name', 'Morning');
   await press('Parameters');
   await edit('Fast SMA', '8');
@@ -239,27 +242,37 @@ it.each([false, true])('Stop retention %s', async (retain) => {
   expect(document.body.textContent).toContain('Places demo market orders');
   await workspace('gap');
   account.mode = 'netted';
+  orders.push({ instrumentId: '23' });
   await workspace('ready');
-  expect(
-    drawer.findAll('button').find((b) => b.text() === 'Start Bot')!.element
-      .disabled,
-  ).toBe(true);
-  expect(
-    drawer
-      .find('[aria-label*="Demo orders require a hedged account"]')
-      .exists(),
-  ).toBe(true);
+  if (scenario === 'netted') {
+    expect(document.body.textContent).toContain('on this netted account');
+  } else {
+    expect(
+      drawer.findAll('button').find((b) => b.text() === 'Start Bot')!.element
+        .disabled,
+    ).toBe(true);
+    expect(
+      drawer.find('[aria-label*="Netted orders are unavailable"]').exists(),
+    ).toBe(true);
+    expect(document.body.textContent).toContain(
+      'Netted orders are unavailable',
+    );
+    expect(
+      Array.from(
+        document.querySelectorAll<HTMLButtonElement>('.base-step-modal button'),
+      ).find((b) => b.textContent?.trim() === 'Confirm Start')!.disabled,
+    ).toBe(true);
+    await press('Confirm Start');
+    expect(records[0]).toMatchObject({ history: [] });
+  }
+  orders.push({ instrumentId: '42' });
+  await workspace('gap');
+  await workspace('ready');
   expect(document.body.textContent).toContain(
-    'Demo orders require a hedged account',
+    'BTCUSD must be flat with no pending orders.',
   );
-  expect(
-    Array.from(
-      document.querySelectorAll<HTMLButtonElement>('.base-step-modal button'),
-    ).find((b) => b.textContent?.trim() === 'Confirm Start')!.disabled,
-  ).toBe(true);
-  await press('Confirm Start');
-  expect(records[0]).toMatchObject({ history: [] });
-  account.mode = 'hedged';
+  orders.pop();
+  if (scenario !== 'netted') account.mode = 'hedged';
   await workspace('gap');
   await press('Confirm Start');
   expect(records[0]).toMatchObject({ history: [] });

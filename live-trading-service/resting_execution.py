@@ -52,7 +52,8 @@ class Protection:
     position: str
     side: str
     fields: dict
-    order_id: str | None
+    order_id: str | None = None
+    observed: bool = False
 
     def matches(self, row, instrument):
         return (
@@ -240,6 +241,7 @@ class RestingExecution(DemoExecution):
         self.cancellations: dict[str, dict] = {}
         self.consumed = set()
         self.boundary = 0
+        self.decision_epoch = 0
 
     async def verify(self):
         await super().verify()
@@ -310,7 +312,40 @@ class RestingExecution(DemoExecution):
                 return True
         return False
 
+    def netting_inputs(self):
+        commands = [
+            dict(command_id=e.identity, order_id=e.broker_id, side=e.side, resting=e.instruction)
+            for e in self.resting_entries
+        ]
+        commands.extend(self.orders.values())
+        unsettled = (
+            super().pending()
+            or self.reserved_close is not None
+            or self.outstanding
+            or self.protections
+            or self.cancellations
+            or any(
+                e.active or e.cancellation or e.missing_fills or e.amendment or e.saved != e.outcome
+                for e in self.resting_entries
+            )
+        )
+        return commands, self.protections.values(), bool(unsettled)
+
+    def handoff(self):
+        super().handoff()
+        for entry in self.resting_entries:
+            if entry.active:
+                self.consumed.add(entry.signal)
+
+    def discard_decisions(self):
+        super().discard_decisions()
+        self.queue.clear()
+        for entry in self.resting_entries:
+            entry.replacement = None
+
     def management_issue(self):
+        if self.netting:
+            return ""
         rows = self.positions()
         for entry in self.resting_entries:
             totals: dict[str, Decimal] = {}
@@ -323,7 +358,10 @@ class RestingExecution(DemoExecution):
         return ""
 
     def decide(self, target):
+        if self.netting and not self.netting.accepts_decision(target.boundary_ms):
+            return
         self.boundary = target.boundary_ms
+        self.decision_epoch = self.epoch
         if self.settings["take_profit"]["mode"] == "strategy" and any(
             requires_tiers(command.order.protection if command.order else command.protection)
             for command in target.commands
@@ -358,6 +396,7 @@ class RestingExecution(DemoExecution):
         self.wake.set()
 
     def account_changed(self):
+        self.observe_netting()
         for entry in self.resting_entries:
             book = self.runtime.book
             if book and entry.consistent(book, self.instrument):
@@ -484,7 +523,8 @@ class RestingExecution(DemoExecution):
             return
         entry.observe(book, self.instrument)
         for fill in entry.outcome["fills"]:
-            self.owned.add(fill["position_id"])
+            if not self.netting or entry.identity not in self.netting.relinquished:
+                self.owned.add(fill["position_id"])
         if entry.executed or entry.outcome["fills"]:
             entry.replacement = None
         if entry.broker_id in self.runtime.manual_cancels:
@@ -691,6 +731,7 @@ class RestingExecution(DemoExecution):
     def can_place(self, command, signal):
         return (
             self.eligible()
+            and self.decision_epoch == self.epoch
             and not self.triggered(command.order.oco_group)
             and signal not in self.consumed
             and command.effective_at_ms == self.boundary
@@ -724,7 +765,7 @@ class RestingExecution(DemoExecution):
         return (
             view
             and not view.get("stale")
-            and view["mode"] == "HEDGED"
+            and self.mode_allowed(view)
             and view["permission"] == "Trading"
             and not self.execution.stop_pending
             and not self.retained(entry)
@@ -786,6 +827,7 @@ class RestingExecution(DemoExecution):
         await self.record(identity, result)
 
     async def protect(self, command):
+        epoch = self.epoch
         fields = levels(command.protection.resolve_ticks(self.tick), self.settings)
         if not fields:
             return
@@ -798,13 +840,17 @@ class RestingExecution(DemoExecution):
                 entry,
                 command.effective_at_ms,
                 instruction,
-                lambda row=row: self.eligible() and row in self.positions(),
+                lambda row=row: self.epoch == epoch and self.eligible() and row in self.positions(),
             )
-            if result["status"] in {"pending", "unknown"}:
-                self.protections[identity] = Protection(
-                    row["id"], row["side"], fields, result.get("order_id")
-                )
+            request = self.protections.get(identity)
+            if request and result["status"] in {"pending", "unknown"}:
+                request.order_id = result.get("order_id")
                 self.wake.set()
+            elif request:
+                del self.protections[identity]
+                if self.netting and request.observed and result["status"] == "rejected":
+                    self.netting.manual = True
+                    self.observe_netting()
             await self.record(identity, result)
 
     async def observe_protections(self):
@@ -832,6 +878,12 @@ class RestingExecution(DemoExecution):
         async def submit():
             if generation != self.runtime.generation or not eligible():
                 return self.withheld(entry, command["resting"])
+            instruction = command["resting"]
+            if instruction["action"] == "protect":
+                fields = {k: instruction[k] for k in ("stop", "profit") if k in instruction}
+                self.protections[command["command_id"]] = Protection(
+                    instruction["target"], entry.side, fields
+                )
             return await self.broker(command)
 
         return await self.while_observing(submit())
@@ -856,7 +908,11 @@ class RestingExecution(DemoExecution):
                         self.execution.status("Checking broker outcome")
                 for entry in observed:
                     try:
-                        if self.execution.stopped or self.triggered(entry.oco_group, entry):
+                        if (
+                            self.execution.stopped
+                            or (self.netting and self.netting.manual)
+                            or self.triggered(entry.oco_group, entry)
+                        ):
                             await self.cleanup(entry)
                     except HTTPException:
                         self.execution.status("Checking broker outcome")

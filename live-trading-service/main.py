@@ -65,6 +65,7 @@ class BrokerOrder(Activity):
 class BrokerDeal(BrokerOrder):
     order_id: str | None = None
     position_id: str | None = None
+    protection_exit: Literal["1"] | None = None
 
 
 class BrokerSnapshot(Snapshot):

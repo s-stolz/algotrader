@@ -45,6 +45,19 @@ def used_margin(positions, trader, digits: int) -> Decimal | None:
     return total
 
 
+def protection_exit(order, deal) -> dict[str, str]:
+    if (
+        order
+        and model.ProtoOAOrderType.Name(order.orderType) == "STOP_LOSS_TAKE_PROFIT"
+        and not order.isStopOut
+        and order.orderId == deal.orderId
+        and deal.positionId
+        and order.positionId == deal.positionId
+    ):
+        return {"protectionExit": "1"}
+    return {}
+
+
 def position_protections(position) -> dict[str, str]:
     return {
         name: format(Decimal(str(getattr(position, name))), "f")
@@ -294,6 +307,7 @@ async def read_snapshot(
                 orderId=str(d.orderId),
                 clientOrderId=clients.get(d.orderId),
                 positionId=str(d.positionId),
+                **protection_exit(history.get(d.orderId), d),
             )
             for d in sorted(deals.values(), key=lambda deal: deal.executionTimestamp, reverse=True)
         ],

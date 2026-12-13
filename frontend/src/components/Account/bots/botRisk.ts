@@ -31,11 +31,12 @@ export function riskRows(risk: Bot['configuration']['execution']) {
   ];
 }
 
-export function demoNotice(configuration: Bot['configuration']) {
+export function demoNotice(configuration: Bot['configuration'], mode?: string) {
+  const account = mode === 'netted' ? 'netted' : 'hedged';
   if (configuration.execution_mode === 'orders')
-    return 'Places demo limit and stop orders on a hedged account.';
+    return `Places demo limit and stop orders on this ${account} account.`;
   const risk = configuration.execution;
-  const notes = ['Places demo market orders on this hedged account.'];
+  const notes = [`Places demo market orders on this ${account} account.`];
   if (risk.stop_loss.mode === 'none')
     notes.push('No stop-loss will be attached.');
   if (risk.take_profit.mode === 'none')
@@ -52,4 +53,29 @@ export function recordingNotice(risk: Bot['configuration']['execution']) {
       ' Use price or tick distances instead of percentages for native entry protection.'
     );
   return message;
+}
+
+export function modeRestriction(
+  bot: Bot,
+  mode: string | undefined,
+  active?: import('../useAccount').Account | null,
+) {
+  if (mode === 'netted') {
+    if (
+      active &&
+      [...active.orders, ...active.positions].some(
+        (row) => row.instrumentId === bot.instrument_id,
+      )
+    )
+      return bot.configuration.symbol + ' must be flat with no pending orders.';
+    if (bot.demo_orders && !bot.netted_verified)
+      return (
+        'Netted orders are unavailable until ownership and ' +
+        'protection continuity are verified.'
+      );
+    return '';
+  }
+  if (bot.demo_orders && mode !== 'hedged')
+    return 'Demo orders require a hedged account.';
+  return '';
 }

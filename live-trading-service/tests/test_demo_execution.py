@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 from demo_execution import DemoExecution, supported
 from domain.enums import StrategySignal
 from domain.schedule import DAY_MS, MINUTE_MS
+from netting import Netting
 from strategy_engine.evaluation import TargetDecision
 from valuation import Valuation
 
@@ -67,6 +68,8 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
             self.sent.append(json)
         elif method == "POST":
             self.intents.append(json)
+        elif "fill" in json:
+            return dict(status="filled")
         return dict(status="pending")
 
     def signal(self, boundary):
@@ -116,6 +119,213 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.intents[0]["quantity"], self.sent[0]["quantity"])
         self.assertEqual(self.intents[0]["equity"], "100.00")
         self.assertEqual(self.intents[0]["valuation_ms"], NOW)
+
+    def start_netted(self):
+        self.enterContext(patch("demo_execution.VERIFIED_NETTED", {("42", "7")}))
+        self.view.update(mode="NETTED", orders=[])
+        self.runtime.netting_listeners = set()
+        self.runtime.book = SimpleNamespace(
+            view=self.view,
+            estimate=self.estimate,
+            updated={},
+            observed={},
+            terminal=set(),
+            snapshot_time=NOW - 100,
+        )
+        self.demo.netting = Netting("7", self.view)
+        self.demo.start(self.run_state)
+        assert self.demo.task is not None
+        self.addCleanup(self.demo.task.cancel)
+
+    async def open_netted_buy(self):
+        self.start_netted()
+        self.signal(NOW - 30)
+        await asyncio.sleep(0)
+        buy = dict(
+            id="55",
+            instrumentId="7",
+            orderId="10",
+            positionId="35",
+            side="BUY",
+            quantity="0.10",
+            price="100",
+            time=NOW - 25,
+        )
+        self.view["deals"].append(dict(buy, clientOrderId=self.sent[0]["command_id"]))
+        self.view["positions"].append(dict(buy, id="35"))
+        self.demo.account_changed()
+        await asyncio.sleep(0)
+        return buy
+
+    async def reverse_netted_buy(self, events, order_id: str | None = "11"):
+        buy = await self.open_netted_buy()
+        response = asyncio.Event()
+
+        async def broker_request(method, url, json, **kwargs):
+            result = await self.request(method, url, json, **kwargs)
+            if url == "/broker/accounts/demo-orders" and json.get("close_id"):
+                await response.wait()
+                return dict(status="pending", order_id=order_id)
+            return result
+
+        self.demo.directory.request = broker_request
+        self.demo.decide(TargetDecision(NOW - 20, StrategySignal.SHORT, -1))
+        await asyncio.sleep(0)
+        key = ("positions", "35")
+        for event in events:
+            self.assertEqual([r["close_id"] for r in self.sent], [None, "35"])
+            if event == "response":
+                response.set()
+            elif event == "deal":
+                deal = dict(buy, id="56", side="SELL", orderId="11", time=NOW - 10)
+                self.view["deals"].insert(0, deal)
+                self.runtime.book.updated[key] = NOW - 10
+            elif event == "flat":
+                self.view["positions"].pop()
+                self.runtime.book.terminal.add(key)
+            elif event == "external":
+                self.clear_external_order()
+            elif event == "expire":
+                self.enterContext(patch("demo_execution.time")).time_ns.return_value = (
+                    NOW + MINUTE_MS
+                ) * 1_000_000
+            self.demo.account_changed()
+            await asyncio.sleep(0)
+
+    async def check_netted_reversal(self, *events):
+        await self.reverse_netted_buy(events)
+        self.assertEqual([r["side"] for r in self.sent], ["BUY", "SELL", "SELL"])
+        self.assertIsNone(self.sent[-1]["close_id"])
+
+    async def test_netted_reversal_waits_for_position_after_close_fill(self):
+        await self.check_netted_reversal("response", "deal", "flat")
+
+    async def test_netted_reversal_waits_for_close_response_after_fill(self):
+        await self.check_netted_reversal("deal", "flat", "response")
+
+    async def test_netted_reversal_correlates_close_before_position_update(self):
+        await self.check_netted_reversal("deal", "response", "flat")
+
+    async def test_netted_reversal_waits_for_fill_after_flat(self):
+        await self.check_netted_reversal("response", "flat", "deal")
+
+    async def test_netted_reversal_waits_for_response_after_flat_then_fill(self):
+        await self.check_netted_reversal("flat", "deal", "response")
+
+    async def test_netted_reversal_waits_for_fill_after_flat_then_response(self):
+        await self.check_netted_reversal("flat", "response", "deal")
+
+    async def test_netted_mismatched_close_response_hands_off(self):
+        await self.reverse_netted_buy(["deal", "flat", "response"], order_id="90")
+        self.assertIn("Manual", self.run_state.status.call_args.args[0])
+        self.assertEqual(len(self.intents), 2)
+
+    async def test_netted_uncorrelated_close_response_hands_off(self):
+        await self.reverse_netted_buy(["deal", "flat", "response"], order_id=None)
+        self.assertIn("Manual", self.run_state.status.call_args.args[0])
+        self.assertEqual(len(self.intents), 2)
+
+    async def test_netted_late_close_confirmation_expires_reversal(self):
+        await self.reverse_netted_buy(["deal", "flat", "expire", "response"])
+        self.assertEqual(len(self.intents), 2)
+
+    async def test_netted_external_order_during_close_consumes_reversal(self):
+        await self.reverse_netted_buy(["response", "deal", "external", "flat"])
+        self.assertEqual(len(self.intents), 2)
+
+    async def test_netted_external_flatten_consumes_queued_reversal(self):
+        buy = await self.open_netted_buy()
+        self.demo.decide(
+            SimpleNamespace(
+                boundary_ms=NOW - 20,
+                signal=StrategySignal.SHORT,
+                target_quantity=-1,
+                protection=None,
+            )
+        )
+        self.view["deals"].insert(0, dict(buy, id="56", side="SELL", orderId="90", time=NOW - 10))
+        self.view["positions"].pop()
+        self.runtime.book.terminal.add(("positions", "35"))
+        self.demo.account_changed()
+        await asyncio.sleep(0)
+        self.assertEqual(len(self.intents), 1)
+        self.signal(NOW)
+        await asyncio.sleep(0)
+        self.assertEqual([r["side"] for r in self.sent], ["BUY", "BUY"])
+
+    async def test_netted_decision_delivered_after_flat_must_have_a_fresh_boundary(self):
+        self.start_netted()
+        self.view["positions"].append(dict(id="35", instrumentId="7", side="SELL", quantity="1"))
+        self.demo.account_changed()
+        self.view["positions"].pop()
+        self.runtime.book.terminal.add(("positions", "35"))
+        self.demo.account_changed()
+        self.signal(NOW - 10)
+        await asyncio.sleep(0)
+        self.assertFalse(self.intents)
+        self.signal(NOW)
+        await asyncio.sleep(0)
+        self.assertEqual([r["boundary_ms"] for r in self.sent], [NOW])
+
+    def clear_external_order(self):
+        self.view["orders"].append(
+            dict(id="90", instrumentId="7", side="SELL", quantity="1", time=NOW - 20)
+        )
+        self.demo.account_changed()
+        self.view["orders"].pop()
+        self.demo.account_changed()
+
+    async def test_netted_external_order_clearance_requires_a_fresh_signal(self):
+        self.start_netted()
+        self.signal(NOW - 30)
+        self.clear_external_order()
+        self.signal(NOW - 10)
+        await asyncio.sleep(0)
+        self.assertFalse(self.intents)
+        self.signal(NOW)
+        await asyncio.sleep(0)
+        self.assertEqual([r["boundary_ms"] for r in self.sent], [NOW])
+
+    async def test_netted_rebuild_skips_earlier_exits_after_external_order_clears(self):
+        await self.open_netted_buy()
+        self.clear_external_order()
+        self.demo.recover_targets(NOW, [TargetDecision(NOW - 10, StrategySignal.FLAT, 0)])
+        await asyncio.sleep(0)
+        self.assertEqual(len(self.intents), 1)
+        self.demo.decide(TargetDecision(NOW, StrategySignal.FLAT, 0))
+        await asyncio.sleep(0)
+        self.assertEqual([r["close_id"] for r in self.sent], [None, "35"])
+
+    async def test_netted_delayed_margin_cannot_reuse_a_fresh_signal_after_handoff(self):
+        await self.check_delayed_decision("margin")
+
+    async def test_netted_expired_reservation_preserves_the_next_fresh_signal(self):
+        await self.check_delayed_decision("reservation")
+
+    async def check_delayed_decision(self, delay):
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def delayed_request(method, url, json, **kwargs):
+            stage = "reservation" if url == "/run/commands" else json.get("sizing_check")
+            if stage == delay:
+                entered.set()
+                await release.wait()
+            return await self.request(method, url, json, **kwargs)
+
+        self.demo.directory.request = delayed_request
+        self.start_netted()
+        self.signal(NOW - 30)
+        await asyncio.wait_for(entered.wait(), 1)
+        self.view["positions"].append(dict(id="35", instrumentId="7", side="SELL", quantity="1"))
+        self.demo.account_changed()
+        self.view["positions"].pop()
+        self.runtime.book.terminal.add(("positions", "35"))
+        self.demo.account_changed()
+        self.signal(NOW)
+        release.set()
+        await asyncio.sleep(0)
+        self.assertEqual([r["boundary_ms"] for r in self.sent], [NOW])
 
     async def test_expired_signal_is_consumed(self):
         await self.decide(NOW - 30001)

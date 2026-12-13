@@ -8,7 +8,7 @@ from uuid import UUID
 
 from bot_configuration import required_inputs
 from candle_feed import CandleFeed, broker_market, validate_inputs
-from demo_execution import DemoExecution, prepare_demo, supported
+from demo_execution import DemoExecution, netted_verified, prepare_demo, supported
 from domain.types import StrategyConfig
 from entry_protection import TIERS_UNAVAILABLE
 from fastapi import HTTPException
@@ -56,11 +56,13 @@ def revision(config, demo_orders=False):
         ) from exc
 
 
-def restriction(view, instrument):
+def restriction(view, instrument, demo=None):
     if not view:
         return "Reconciling account"
     if view["permission"] != "Trading":
         return "Monitoring only"
+    if demo and demo.netting:
+        return demo.netting.reason
     if view["mode"] == "NETTED" and any(
         item["instrumentId"] == instrument for item in view["positions"] + view["orders"]
     ):
@@ -113,8 +115,10 @@ class Execution:
     def dispatch(self, boundary, target, view, *, decision=None):
         if self.stopped:
             return
-        if restriction(view, self.feed.instrument):
-            if self.demo and not isinstance(target, OrderDecision):
+        if self.demo and self.demo.netting and not self.demo.netting.accepts_decision(boundary):
+            return
+        if restriction(view, self.feed.instrument, self.demo):
+            if self.demo and not self.demo.netting and not isinstance(target, OrderDecision):
                 self.demo.recover_targets(boundary, [decision])
         else:
             if target is not None:
@@ -172,6 +176,8 @@ class Execution:
 def describe_demo(bot):
     if supported(bot):
         bot["demo_orders"] = True
+        if netted_verified(bot.get("account_id"), bot["instrument_id"]):
+            bot["netted_verified"] = True
         if bot["configuration"].get("requires_native_take_profit_tiers"):
             bot["start_restriction"] = TIERS_UNAVAILABLE
 
@@ -204,7 +210,9 @@ class Executions:
                 bot["targets"] = execution.adapter.targets
                 bot["commands"] = execution.adapter.commands
                 bot["reason"] = (
-                    restriction(execution.runtime.current_view(), bot["instrument_id"])
+                    restriction(
+                        execution.runtime.current_view(), bot["instrument_id"], execution.demo
+                    )
                     or execution.reason
                 )
             else:

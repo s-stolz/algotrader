@@ -136,13 +136,16 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
         deals.deal.add(
             dealId=account + 4,
             orderId=101,
+            positionId=6,
             symbolId=2,
             filledVolume=123,
             executionTimestamp=1750000000123,
             executionPrice=102.123456789,
         )
         orders = api.ProtoOAOrderListRes(ctidTraderAccountId=account)
-        orders.order.add(orderId=101, clientOrderId="entry")
+        orders.order.add(
+            orderId=101, clientOrderId="entry", positionId=6, orderType="STOP_LOSS_TAKE_PROFIT"
+        )
         replies = dict(
             OrderList=orders,
             SymbolsForConversion=conversion,
@@ -241,6 +244,8 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(data["orders"][0]["quantity"], "11.11")
                 self.assertEqual(data["deals"][0]["id"], str(account + 4))
                 self.assertEqual(data["deals"][0]["clientOrderId"], "entry")
+                self.assertEqual(data["deals"][0]["protectionExit"], "1")
+                self.assertNotIn("protectionExit", data["deals"][1])
                 self.assertEqual(data["deals"][0]["time"], 1750000000123)
                 self.assertEqual(data["deals"][0]["price"], "102.123456789")
                 self.assertEqual([d["id"] for d in data["deals"]], [str(account + 4), "3"])
@@ -628,6 +633,55 @@ class DemoOrderTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(close.status_code, 200)
             self.assertEqual(len(self.sent), 1)
             self.assertIsInstance(self.sent[0], api.ProtoOAClosePositionReq)
+
+    async def test_netted_demo_requires_verified_pair_at_preflight_and_dispatch(self):
+        live = Path(__file__).resolve().parents[4] / "live-trading-service"
+        strategy = live.parent / "libs/strategy_engine/src"
+        self.enterContext(patch.object(sys, "path", [str(live), str(strategy), *sys.path]))
+        demo = import_module("demo_execution")
+
+        async def request(method, url, **kwargs):
+            result = await self.client.request(method, url, **kwargs)
+            return result.raise_for_status().json()
+
+        self.entry.read.return_value = replace(self.account, mode="netted")
+        directory = SimpleNamespace(broker_url="http://test", request=request)
+        bot = dict(
+            instrument_id="7",
+            configuration=dict(
+                strategy_id="sma_crossover",
+                strategy_version=2,
+                symbol="BTCUSD",
+                timeframe="M5",
+                execution=dict(
+                    sizing=dict(mode="units", leverage="1", value="0.05"),
+                    stop_loss=dict(mode="none"),
+                    take_profit=dict(mode="none"),
+                ),
+            ),
+        )
+        view = dict(environment="demo", mode="NETTED", accountId="42", deals=[])
+        pair = {("42", "7")}
+        self.enterContext(patch.object(demo, "VERIFIED_NETTED", pair))
+        self.enterContext(patch.object(demo, "time")).time_ns.return_value = self.now * 1_000_000
+        with patch.object(accounts, "VERIFIED_NETTED", pair, create=True):
+            execution = await demo.prepare_demo(True, directory, bot, view, AsyncMock(), set())
+            self.assertEqual(execution.market["tick_size"], "0.01")
+            self.assertEqual(self.sent, [])
+            command = dict(execution.command(self.now, "BUY"), quantity="0.05")
+            result = await execution.broker(command)
+            self.assertEqual(result["status"], "pending")
+            self.assertEqual(len(self.sent), 1)
+        for check in (True, False):
+            for pair in (set(), {("43", "7")}, {("42", "8")}):
+                with patch.object(accounts, "VERIFIED_NETTED", pair, create=True):
+                    response = await self.client.post(
+                        "/accounts/demo-orders",
+                        params={"check": check},
+                        json=dict(command, netted=True),
+                    )
+                    self.assertEqual(response.status_code, 403)
+        self.assertEqual(len(self.sent), 1)
 
     async def test_only_a_confirmed_hedged_demo_command_dispatches(self):
         url = "/accounts/demo-orders"

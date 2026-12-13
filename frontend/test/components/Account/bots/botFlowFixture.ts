@@ -36,6 +36,7 @@ export async function setup(
   startRestriction?: string,
 ) {
   const account = { ...defaultAccount };
+  const orders: { instrumentId: string }[] = [];
   const active = { ...strategy };
   const strategies = [active];
   let pendingPreview: Promise<void> | undefined;
@@ -54,7 +55,7 @@ export async function setup(
         environment: 'demo',
         time: Date.now(),
         positions: [],
-        orders: [],
+        orders,
         deals: [],
       });
     if (path.endsWith('/strategies/reload')) {
@@ -149,6 +150,7 @@ export async function setup(
   await create.trigger('click');
   await flushPromises();
   return {
+    orders,
     drawer,
     account,
     records,

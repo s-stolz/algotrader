@@ -75,6 +75,7 @@ interface Source {
 }
 export interface Bot {
   demo_orders?: boolean;
+  netted_verified?: boolean;
   start_restriction?: string;
   managed_positions?: string[];
   open_positions?: { id: string; side: string; quantity: string }[];

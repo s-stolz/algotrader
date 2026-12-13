@@ -154,6 +154,7 @@ class DemoOrder(BaseModel):
     quantity: Units
     side: Literal["BUY", "SELL"]
     close_id: Identity | None = None
+    netted: bool = False
     sizing_check: Literal["market", "margin"] | None = None
     resting: Resting | None = None
     stop_distance: Distance | None = None

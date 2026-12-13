@@ -76,7 +76,7 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
             accountId="42",
             environment="demo",
             broker="Example",
-            mode="HEDGED",
+            mode="NETTED",
             permission="Monitoring only",
             symbols={"7": "BTCUSD"},
             time=1749999999000,
@@ -266,6 +266,8 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 detail.balance = 4300
                 detail.balanceVersion = 2
                 deal.order.orderId = 5
+                deal.order.positionId = 6
+                deal.order.orderType = model.STOP_LOSS_TAKE_PROFIT
                 deal.order.clientOrderId = "command-42"
                 deal.order.orderStatus = 1
                 deal.order.utcLastUpdateTimestamp = 1750000000000
@@ -307,6 +309,7 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
                             orderId="5",
                             positionId="6",
                             clientOrderId="command-42",
+                            protectionExit="1",
                             commission="-0.15",
                             grossProfit="4.56",
                             swap="-0.12",
@@ -355,7 +358,10 @@ class AccountDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 )
                 deal.ClearField("position")
                 deal.order.ClearField("clientOrderId")
-                samples = [(broker_rows[-4], 350), (broker_rows[-2], 300)]
+                self.assertEqual(
+                    supervisor.runtimes["demo:42"].current_view()["deals"][0]["protectionExit"], "1"
+                )
+                samples = [(broker_rows[-6], 500), (broker_rows[-4], 350), (broker_rows[-2], 300)]
                 for order_id, status, volume, expected in (
                     (15, model.ORDER_STATUS_EXPIRED, 0, dict(status="expired")),
                     (
