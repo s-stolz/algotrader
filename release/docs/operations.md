@@ -18,13 +18,12 @@ commands, including upgrades. Each directory
 has an independent Compose project and named database/Redis volumes. Keep the
 configuration and state directories private: they contain credentials and backups.
 
-Use the same launcher to manage the installation.
+Replace `setup` with `start`, `stop`, `status`, or `reconnect`. For example:
 
 ```sh
 bash ./algotrader.sh status
 bash ./algotrader.sh stop
 bash ./algotrader.sh start
-bash ./algotrader.sh add-account
 bash ./algotrader.sh reconnect
 ```
 
@@ -33,22 +32,13 @@ A v0.0.2 or newer launcher uses the currently installed version, even if the
 launcher's folder name contains an older version number.
 
 `stop` preserves volumes. Services resume when Docker restarts unless explicitly
-stopped.
+stopped. Use `add-account` to enroll another account or `reconnect` to change
+access for the same account and environment. Both can briefly interrupt feeds.
 
-Use `add-account` from an updated launcher to enroll another account. Choose
-demo or live, grant view-only or trading access in cTrader, and confirm the
-account in the terminal. The original account stays the default. Adding an
-account recreates the running broker service and briefly interrupts its feeds.
-
-Use `reconnect` to change access for an existing account. Select the account ID
-and authorize the same account and environment. All accounts share the cTrader
-application, so setup only prompts for replacement application credentials on
-single-account installations. With multiple accounts, the broker briefly
-restarts to pause the selected account before authorization and again to
-restore it on success. If authorization fails or you cancel, other accounts
-remain available. Run `reconnect` and select the paused account to retry.
-With a single account, finish `reconnect` before using `start`. The private
-`broker.env` file is retained if setup cannot confirm token replacement.
+If reauthorization fails, retry `reconnect` for the paused account. Other accounts
+remain available. On a single-account installation, finish `reconnect` before
+using `start`. The private `broker.env` file is retained if token replacement
+could not be confirmed.
 
 The launcher runs a temporary installer container with access to the local Docker
 socket so it can manage this installation. Application containers have no socket
