@@ -16,11 +16,33 @@ function serviceTarget(
   );
 }
 
+function allowRoutes(routes: RegExp): ProxyOptions['bypass'] {
+  return (request) => {
+    const path = request.url?.split('?')[0];
+    if (!path || !routes.test(path)) return false;
+  };
+}
+
 export function createDevServerProxy(
   env: DevServerEnv,
 ): Record<string, ProxyOptions> {
   return {
+    '/api/live': {
+      target: serviceTarget(
+        env,
+        'VITE_PROXY_LIVE_TARGET',
+        'LIVE_TRADING_HOST',
+        'live-trading-service',
+        'LIVE_TRADING_PORT',
+        '8080',
+      ),
+      changeOrigin: true,
+      rewrite: (path) => path.replace(/^\/api\/live/, ''),
+    },
     '/api/broker': {
+      bypass: allowRoutes(
+        /^\/api\/broker\/(connections?|symbols\/|setup\/instruments\/\d+)$/,
+      ),
       target: serviceTarget(
         env,
         'VITE_PROXY_BROKER_TARGET',
@@ -45,6 +67,9 @@ export function createDevServerProxy(
       rewrite: (path) => path.replace(/^\/api\/ingestion/, ''),
     },
     '/api/data-accessor': {
+      bypass: allowRoutes(
+        /^\/api\/data-accessor\/(markets(\/id\/\d+(\/coverage)?|\/[^/]+)?|candles\/[^/]+)$/,
+      ),
       target: serviceTarget(
         env,
         'VITE_PROXY_DATA_ACCESSOR_TARGET',

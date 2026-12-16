@@ -12,9 +12,12 @@ from app import (
     recovery,
 )
 from app.backtest_execution_log import get_execution_log
+from app.bots import recovery_router
+from app.bots import router as bots_router
 from app.candle_pages import forward_candles
 from app.database import get_db
 from app.history_downloads.routes import router as history_download_router
+from app.manual_actions import router as manual_actions_router
 from app.market_sources import (
     BrokerVerificationUnavailableError,
     MarketSourceConflictError,
@@ -76,6 +79,9 @@ app.add_middleware(
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(RequestLoggingMiddleware)
 app.include_router(history_download_router)
+app.include_router(manual_actions_router)
+app.include_router(bots_router)
+app.include_router(recovery_router)
 
 
 @app.get("/")
@@ -98,6 +104,13 @@ async def read_markets(
     return await market_cache.get_cached_markets(db, symbol=symbol, exchange=exchange)
 
 
+@app.exception_handler(market_cache.AmbiguousSourceError)
+async def ambiguous_source(request, exc):
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+
 @app.get("/markets/{symbol}")
 async def get_market(
     symbol: str,
@@ -107,6 +120,8 @@ async def get_market(
     markets = await market_cache.get_cached_markets(db, symbol=symbol, exchange=exchange)
     if not markets:
         raise HTTPException(status_code=404, detail="Market not found")
+    if len({market["exchange"] for market in markets}) < len(markets):
+        raise HTTPException(409, "Multiple accounts share this instrument. Provide market_id.")
     markets = sorted(markets, key=lambda m: m["symbol_id"])
     return markets[0]
 
@@ -381,34 +396,35 @@ async def get_backtest_trades(run_id: str, db: AsyncSession = Depends(get_db)):
     return await crud.get_backtest_trades(db, run_id)
 
 
+async def lock_deletion_target(
+    db: AsyncSession, market_id: int | None, symbol: str, exchange: str | None
+) -> int:
+    if market_id is None:
+        matches = await crud.get_markets(db, symbol, exchange)
+        if not matches:
+            raise HTTPException(404, "Market not found")
+        if len(matches) != 1:
+            raise HTTPException(409, "Multiple Markets match. Provide market_id.")
+        market_id = int(matches[0]["symbol_id"])
+    try:
+        target = await candle_write_identity.lock_market(db, market_id, symbol, exchange)
+    except ValueError as exc:
+        raise HTTPException(
+            409, "Market no longer matches the selected symbol or exchange"
+        ) from exc
+    if target is None:
+        raise HTTPException(404, "Market not found")
+    return target
+
+
 @app.delete("/markets/{symbol}")
 async def delete_market(
     symbol: str,
     exchange: Optional[str] = Query(None, description="Market exchange"),
+    market_id: int | None = Query(None, gt=0),
     db: AsyncSession = Depends(get_db),
 ):
-    await market_cache.ensure_market_cache(db)
-    try:
-        symbol_id = market_cache.resolve_symbol_id(
-            symbol,
-            exchange,
-            reject_ambiguous=True,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    if symbol_id is None:
-        await market_cache.refresh_market_cache(db)
-        try:
-            symbol_id = market_cache.resolve_symbol_id(
-                symbol,
-                exchange,
-                reject_ambiguous=True,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-    if symbol_id is None:
-        raise HTTPException(status_code=404, detail="Market not found")
-
+    symbol_id = await lock_deletion_target(db, market_id, symbol, exchange)
     try:
         deleted = await crud.delete_market(db, symbol_id)
     except (IntegrityError, ValueError) as exc:
@@ -520,11 +536,12 @@ async def read_aggregated_candles_by_symbol(
 @app.get("/candles/{symbol}/latest")
 async def read_latest_candle_by_symbol(
     symbol: str,
+    market_id: int | None = Query(None, gt=0),
     exchange: Optional[str] = Query(None, description="Market exchange"),
     db: AsyncSession = Depends(get_db),
 ):
     await market_cache.ensure_market_cache(db)
-    symbol_id = market_cache.resolve_symbol_id(symbol, exchange)
+    symbol_id = market_id or market_cache.resolve_symbol_id(symbol, exchange)
     if symbol_id is None:
         await market_cache.refresh_market_cache(db)
         symbol_id = market_cache.resolve_symbol_id(symbol, exchange)
@@ -581,16 +598,16 @@ async def insert_candle_batch(data: CandleBatchIn, db: AsyncSession = Depends(ge
 @app.post("/candles/upload")
 async def upload_candle_batch(data: CandleBatchIn, db: AsyncSession = Depends(get_db)):
     matches = await crud.get_markets(db, data.symbol, data.exchange)
+    if data.market_id is not None:
+        matches = [item for item in matches if item["symbol_id"] == data.market_id]
+        if not matches:
+            raise HTTPException(409, "Candle source no longer matches the expected Market")
     if not matches:
         raise HTTPException(status_code=404, detail="Market not found")
     if len(matches) != 1:
         raise HTTPException(status_code=409, detail="Provide an exchange for the uploaded market")
     if matches[0]["source_type"] != "custom":
         raise HTTPException(status_code=409, detail="CSV uploads require a custom market")
-    if data.market_id is not None and data.market_id != matches[0]["symbol_id"]:
-        raise HTTPException(
-            status_code=409, detail="Candle source no longer matches the expected Market"
-        )
     return await insert_candle_batch(
         data.model_copy(update={"market_id": matches[0]["symbol_id"]}), db
     )
@@ -600,30 +617,10 @@ async def upload_candle_batch(data: CandleBatchIn, db: AsyncSession = Depends(ge
 async def delete_candles(
     symbol: str,
     exchange: Optional[str] = Query(None, description="Market exchange"),
+    market_id: int | None = Query(None, gt=0),
     db: AsyncSession = Depends(get_db),
 ):
-    await market_cache.ensure_market_cache(db)
-    try:
-        symbol_id = market_cache.resolve_symbol_id(
-            symbol,
-            exchange,
-            reject_ambiguous=True,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    if symbol_id is None:
-        await market_cache.refresh_market_cache(db)
-        try:
-            symbol_id = market_cache.resolve_symbol_id(
-                symbol,
-                exchange,
-                reject_ambiguous=True,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-    if symbol_id is None:
-        raise HTTPException(status_code=404, detail="Market not found")
-
+    symbol_id = await lock_deletion_target(db, market_id, symbol, exchange)
     deleted_count = await crud.delete_candles(db, symbol_id)
 
     return {"status": "deleted", "deleted_count": deleted_count}

@@ -135,7 +135,7 @@ export const useBacktestOverlayStore = defineStore('backtestOverlay', () => {
     return (
       !!run &&
       (matchesBacktestMarket(market, run.request, 'allow-unspecified') ||
-        findMarketForRun(run, useMarketsStore().all)?.symbol_id ===
+        findMarketForRun(run, useMarketsStore().visible)?.symbol_id ===
           market.symbol_id) &&
       normalizeTimeframeCode(run.request.timeframe) ===
         useCurrentTimeframeStore().value
@@ -145,7 +145,7 @@ export const useBacktestOverlayStore = defineStore('backtestOverlay', () => {
   function restoreChartView(): void {
     const run = selectedRun.value;
     if (!run) return;
-    const market = findMarketForRun(run, useMarketsStore().all);
+    const market = findMarketForRun(run, useMarketsStore().visible);
     if (!market) {
       error.value = formatMarketMissingReason(run);
       return;
@@ -177,7 +177,10 @@ export const useBacktestOverlayStore = defineStore('backtestOverlay', () => {
   function getSelectableBacktestRun(
     run: BacktestRun,
   ): BacktestRunSelectability {
-    return getBacktestRunSelectabilityForMarkets(run, useMarketsStore().all);
+    return getBacktestRunSelectabilityForMarkets(
+      run,
+      useMarketsStore().visible,
+    );
   }
 
   async function selectRun(
@@ -186,7 +189,7 @@ export const useBacktestOverlayStore = defineStore('backtestOverlay', () => {
   ): Promise<BacktestRunSelectability> {
     const revision = ++selectionRevision;
     isLoading.value = false;
-    const markets = useMarketsStore().all;
+    const markets = useMarketsStore().visible;
     const selectability = getBacktestRunSelectabilityForMarkets(run, markets);
 
     if (!selectability.selectable) {
@@ -218,6 +221,12 @@ export const useBacktestOverlayStore = defineStore('backtestOverlay', () => {
         return unavailable('Selection changed.');
       const timeframe = normalizeTimeframeCode(run.request.timeframe);
 
+      if (
+        !useMarketsStore().visible.some(
+          (item) => item.symbol_id === market.symbol_id,
+        )
+      )
+        return unavailable('Viewed account changed.');
       useCurrentMarketStore().setMarket(market);
       useCurrentTimeframeStore().setCurrentTimeframe({
         label: timeframe,

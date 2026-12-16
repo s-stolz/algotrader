@@ -173,6 +173,7 @@ async function uploadData(): Promise<void> {
 
   uploadError.value = '';
   isUploading.value = true;
+  const market = props.market;
 
   try {
     console.log(
@@ -195,9 +196,8 @@ async function uploadData(): Promise<void> {
     console.log(`Parsed ${candleData.length} candles, uploading...`);
 
     await uploadCandlesInBatches(
-      props.market.symbol,
+      market,
       candleData,
-      props.market.exchange,
       (progress, uploadedCount) => {
         console.log(
           `Upload progress: ${progress.toFixed(1)}% (${uploadedCount} candles)`,
@@ -205,7 +205,7 @@ async function uploadData(): Promise<void> {
       },
     );
 
-    emit('upload-successful', props.market);
+    emit('upload-successful', market);
     closeModal();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

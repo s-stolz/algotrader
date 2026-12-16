@@ -5,6 +5,7 @@
   "include": [
     "libs/algotrader_logger",
     "libs/db_accessor_client",
+    "libs/strategy_engine",
     "libs/indicator_engine",
     "scripts/python_environment.py",
     "release/installer",
@@ -24,6 +25,10 @@
     "**/.venv"
   ],
   "executionEnvironments": [
+    {
+      "root": "libs/strategy_engine",
+      "extraPaths": ["libs/strategy_engine/src", "libs/indicator_engine"]
+    },
     {
       "root": "libs/algotrader_logger",
       "extraPaths": [

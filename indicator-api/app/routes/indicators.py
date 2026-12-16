@@ -21,6 +21,7 @@ async def run_indicator(
     request: Request,
     indicator_id: int,
     symbol: str = Query(..., description="The market symbol (e.g. EURUSD)"),
+    market_id: int | None = Query(None, gt=0),
     exchange: Optional[str] = Query(None, description="Market exchange"),
     timeframe: str = Query(..., description="Timeframe code (e.g. M1, H1)"),
     start_ms: Optional[int] = Query(None, description="Start timestamp in epoch ms (UTC)"),
@@ -34,6 +35,7 @@ async def run_indicator(
     return await run_historical_indicator(
         indicator_id=indicator_id,
         symbol=symbol,
+        market_id=market_id,
         exchange=exchange,
         timeframe=timeframe,
         start_ms=start_ms,

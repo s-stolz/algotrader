@@ -18,6 +18,40 @@ BINDING = {
 
 
 class MarketSourceTests(MarketEditingTests):
+    async def test_same_symbol_at_one_broker_has_independent_account_history(self):
+        first = await self.create_broker()
+        source = dict(self.spec, **BINDING) | {
+            "broker_account_id": "23",
+            "broker_environment": "live",
+        }
+        environment = {
+            "ACCOUNT_ID": "account1",
+            "CTRADER_HOST_TYPE": "demo",
+            "BROKER_ADDITIONAL_ROUTES": '{"23":"live"}',
+        }
+
+        def verify(request):
+            self.assertEqual(request.url.params["account_id"], "23")
+            return httpx.Response(200, json=source)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(verify))
+        with (
+            patch.dict(os.environ, environment),
+            patch("app.market_sources.httpx.AsyncClient", return_value=client),
+        ):
+            result = await self.client.post("/markets", json=source)
+        self.assertEqual(result.status_code, 200, result.text)
+        second = result.json()["symbol_id"]
+        self.assertNotEqual(first, second)
+        with patch("app.crud.get_latest_m1_candle", new=AsyncMock(return_value={})) as latest:
+            response = await self.client.get(f"/candles/EURUSD/latest?market_id={second}")
+            self.assertEqual(response.status_code, 200)
+            latest.assert_awaited_once_with(self.session, second)
+        ambiguous = await self.client.post(
+            "/candles", json={"symbol": "EURUSD", "exchange": "IC TRADING", "candles": []}
+        )
+        self.assertEqual(ambiguous.status_code, 409)
+
     async def create_broker(self):
         with patch("main.verify_broker_market", new=AsyncMock()):
             response = await self.client.post("/markets", json={**self.spec, **BINDING})

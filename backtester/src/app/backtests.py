@@ -6,8 +6,8 @@ from datetime import datetime, timezone
 from typing import Any, Callable, ContextManager, Mapping, Protocol
 from uuid import uuid4
 
-from domain.experiment_names import normalize_experiment_name
-from domain.types import BacktestRequestSnapshot
+from run_domain.experiment_names import normalize_experiment_name
+from run_domain.types import BacktestRequestSnapshot
 
 from app.backtest_definitions import BacktestDefinition, BacktestPreviewService
 

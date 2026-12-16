@@ -132,3 +132,8 @@ reserves the largest margin required by any single sibling. Shared protection
 is authoritative on its selected side even if a strategy submits a protection
 update. Strategy-owned initial stops are resolved at submission for sizing.
 Depletion participates in both candidate OHLC paths and their closing-equity score.
+
+Native take-profit tiers remain disabled for demo Bots because the cTrader
+binding cannot confirm the price and quantity of each remaining target.
+Splitting orders or managing exits in the Bot would change the protection
+the broker guarantees.

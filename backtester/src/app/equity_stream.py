@@ -8,7 +8,7 @@ from typing import Any, AsyncGenerator, Callable, Mapping, Sequence
 
 from db_accessor_client import AsyncDatabaseAccessorClient
 from domain.enums import DataGranularity
-from domain.types import BacktestFillRecord, BacktestRequest
+from run_domain.types import BacktestFillRecord, BacktestRequest
 
 from app.equity_replay import (
     ReplayUnavailableError,

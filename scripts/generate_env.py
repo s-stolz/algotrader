@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -39,6 +40,7 @@ DOCKER_RESOURCE_PATHS = {
     "database_accessor_api": "services.database_accessor_api.resources",
     "indicator_api": "services.indicator_api.resources",
     "backtester_api": "services.backtester.api.resources",
+    "live_trading_service": "services.live_trading.resources",
     "broker_service": "services.broker_service.resources",
     "realtime_service": "services.realtime_service.resources",
     "frontend": "services.frontend.resources",
@@ -192,6 +194,7 @@ def validate_network_ports(topology: dict[str, Any]) -> None:
         "services.database_accessor_api.network",
         "services.indicator_api.network",
         "services.backtester.api.network",
+        "services.live_trading.network",
         "services.broker_service.network",
         "services.ingestion_service.network",
         "services.realtime_service.network.websocket",
@@ -245,6 +248,8 @@ def build_env(
     backtester_log_level = required(topology, "services.backtester.logging.level")
     backtester_log_format = required(topology, "services.backtester.logging.format")
 
+    live_host = required(topology, "services.live_trading.network.host")
+    live_port = required(topology, "services.live_trading.network.port")
     broker_host = required(topology, "services.broker_service.network.host")
     broker_port = required(topology, "services.broker_service.network.port")
     broker_published_port = required(topology, "services.broker_service.network.published_port")
@@ -319,6 +324,12 @@ def build_env(
     broker_candle_stream_maxlen = required(
         topology, "services.broker_service.streams.candles.max_length"
     )
+    account_stream_maxlen = required(
+        topology, "services.broker_service.streams.accounts.max_length"
+    )
+    workspace_stream_maxlen = required(
+        topology, "services.live_trading.streams.workspace.max_length"
+    )
     broker_max_symbol_streams = required(
         topology, "services.broker_service.streams.limits.max_symbol_streams"
     )
@@ -359,6 +370,12 @@ def build_env(
         "BACKTESTER_MAX_BACKTEST_CANDIDATE_COUNT": stringify(
             backtester_max_backtest_candidate_count
         ),
+        "LIVE_TRADING_HOST": stringify(live_host),
+        "LIVE_TRADING_PORT": stringify(live_port),
+        "LIVE_TRADING_PUBLISHED_PORT": stringify(
+            required(topology, "services.live_trading.network.published_port")
+        ),
+        "VITE_PROXY_LIVE_TARGET": f"http://{live_host}:{live_port}",
         "BROKER_SERVICE_HOST": stringify(broker_host),
         "BROKER_SERVICE_PORT": stringify(broker_port),
         "BROKER_SERVICE_PUBLISHED_PORT": stringify(broker_published_port),
@@ -408,6 +425,8 @@ def build_env(
         "BROKER_TICK_QUEUE_SIZE": stringify(broker_tick_queue_size),
         "BROKER_TICK_STREAM_MAXLEN": stringify(broker_tick_stream_maxlen),
         "BROKER_CANDLE_STREAM_MAXLEN": stringify(broker_candle_stream_maxlen),
+        "BROKER_ACCOUNT_STREAM_MAXLEN": stringify(account_stream_maxlen),
+        "WORKSPACE_STREAM_MAXLEN": stringify(workspace_stream_maxlen),
         "BROKER_MAX_SYMBOL_STREAMS": stringify(broker_max_symbol_streams),
         "BROKER_MAX_TRENDBAR_STREAMS": stringify(broker_max_trendbar_streams),
         "BROKER_CTRADER_REQUEST_TIMEOUT_SECONDS": stringify(broker_request_timeout),
@@ -423,6 +442,11 @@ def build_env(
         "ACCOUNT_ID": secrets.get("ACCOUNT_ID", ""),
         "CTRADER_HOST_TYPE": secrets.get("CTRADER_HOST_TYPE", ""),
     }
+    if additional := secrets.get("CTRADER_ADDITIONAL_ACCOUNTS"):
+        routes = {key: grant["CTRADER_HOST_TYPE"] for key, grant in json.loads(additional).items()}
+        if any(not key.isdecimal() or host not in ("demo", "live") for key, host in routes.items()):
+            raise ValueError("Invalid cTrader account route")
+        runtime_secrets_env["BROKER_ADDITIONAL_ROUTES"] = json.dumps(routes, separators=(",", ":"))
     broker_secrets_env = {
         "CTRADER_CLIENT_ID": secrets.get("CTRADER_CLIENT_ID", ""),
         "CTRADER_SECRET": secrets.get("CTRADER_SECRET", ""),
@@ -431,7 +455,11 @@ def build_env(
         "CTRADER_HOST_TYPE": secrets.get("CTRADER_HOST_TYPE", ""),
     }
 
-    for key in ("CTRADER_ACCESS_TOKEN_ISSUED_AT", "CTRADER_ACCESS_TOKEN_EXPIRES_AT"):
+    for key in (
+        "CTRADER_ACCESS_TOKEN_ISSUED_AT",
+        "CTRADER_ACCESS_TOKEN_EXPIRES_AT",
+        "CTRADER_ADDITIONAL_ACCOUNTS",
+    ):
         if secrets.get(key):
             broker_secrets_env[key] = secrets[key]
 

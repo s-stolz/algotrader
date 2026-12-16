@@ -7,6 +7,29 @@ export interface BrokerConnection {
   broker_name: string;
 }
 
+export interface ViewedAccount {
+  account_id: string;
+  environment: 'demo' | 'live';
+  broker_name: string | null;
+  mode: string | null;
+  can_trade: boolean;
+  ready: boolean;
+}
+
+export function isViewedAccount(item: unknown): item is ViewedAccount {
+  return (
+    isRecord(item) &&
+    item.provider === 'ctrader' &&
+    typeof item.account_id === 'string' &&
+    /^[1-9][0-9]*$/.test(item.account_id) &&
+    (item.environment === 'demo' || item.environment === 'live') &&
+    (item.broker_name === null || isNonEmptyString(item.broker_name)) &&
+    (item.mode === null || isNonEmptyString(item.mode)) &&
+    typeof item.can_trade === 'boolean' &&
+    typeof item.ready === 'boolean'
+  );
+}
+
 export interface BrokerSymbol {
   symbolId: number;
   symbolName: string;

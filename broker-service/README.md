@@ -29,7 +29,9 @@ omits state, browser onboarding cannot proceed securely. Its documentation does
 not promise state echo, so test the complete flow with a real demo account before
 claiming provider acceptance.
 
-For reconnect, stop the broker service first while leaving Redis running. Add
+For multiple accounts, reconnect through the [launcher](../release/docs/operations.md).
+To reconnect a single-account installation manually, stop the broker service
+while leaving Redis running. Add
 `--expected-account-id EXISTING_ID --replace-token-state` and supply
 `BROKER_REDIS_URL` on the installation's Compose network. Other accounts or
 environments are rejected. The protected output includes `ACCOUNT_ID`, application

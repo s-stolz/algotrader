@@ -17,6 +17,7 @@ from app.utils import tensor_to_dataframe_single
 async def calculate_anchored_indicator(
     *,
     engine_id: str,
+    market_ids: dict[str, int] | None = None,
     parameters: dict,
     symbol: str,
     exchange: str | None,
@@ -39,6 +40,7 @@ async def calculate_anchored_indicator(
         else spec.plan_history(start_ms=start_ms, params=parameters).start_ms
     )
     frames = await _fetch_sources(
+        market_ids=market_ids,
         assets=assets,
         fields=fields,
         timeframe=timeframe,
@@ -51,6 +53,7 @@ async def calculate_anchored_indicator(
     if not len(timestamps):
         return pd.DataFrame(columns=pd.Index(spec.outputs))
     frames = await _load_calculation_history(
+        market_ids=market_ids,
         frames=frames,
         assets=assets,
         spec=spec,
@@ -86,6 +89,7 @@ async def calculate_anchored_indicator(
 async def _load_calculation_history(
     *,
     frames: list[pd.DataFrame],
+    market_ids: dict[str, int] | None,
     assets: list[str],
     spec: IndicatorSpec,
     fields: list[str],
@@ -99,6 +103,7 @@ async def _load_calculation_history(
     plan = spec.plan_history(start_ms=int(timestamps[0]), params=parameters)
     if reload_history:
         frames = await _fetch_sources(
+            market_ids=market_ids,
             assets=assets,
             fields=fields,
             timeframe=timeframe,
@@ -110,6 +115,7 @@ async def _load_calculation_history(
     if not plan.predecessor_bars:
         return frames
     predecessors = await _fetch_sources(
+        market_ids=market_ids,
         assets=assets,
         fields=fields,
         timeframe=timeframe,
@@ -139,7 +145,7 @@ async def _fetch_sources(
         *[
             get_candles(
                 symbol=asset,
-                **({"market_id": market_ids[asset]} if market_ids else {}),
+                market_id=market_ids[asset] if market_ids else None,
                 timeframe=timeframe,
                 exchange=exchange,
                 start_ms=start_ms,

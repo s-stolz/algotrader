@@ -63,7 +63,7 @@ class Storage:
     def get_markets(self):
         return self.markets
 
-    def get_latest_m1_candle(self, symbol, exchange=None):
+    def get_latest_m1_candle(self, symbol, exchange=None, market_id=None):
         if symbol in self.fail_read:
             raise RuntimeError("latest unavailable")
         return self.rows[symbol][max(self.rows[symbol])] if self.rows[symbol] else None
@@ -265,6 +265,52 @@ class DurableRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await service.start_consumers()
         return service, redis
 
+    async def test_duplicate_symbol_startup_and_reconnect_recover_each_environment(self):
+        storage, demo, live = Storage(), Broker(), Broker()
+        storage.markets.append(
+            dict(storage.markets[0], symbol_id=2, broker_account_id="23", broker_environment="live")
+        )
+        with (
+            patch.dict("os.environ", {"BROKER_ADDITIONAL_ROUTES": '{"23":"live"}'}),
+            patch("main.BrokerClient", side_effect=[Broker(), live]),
+        ):
+            service, redis = await self.start(storage, demo, now=lambda: BOUNDARY + 120000)
+        await eventually(lambda: len(storage.pending) == 2)
+        self.assertEqual(set(storage.pending), {(1, "12345"), (2, "23")})
+        demo.allow_history.set()
+        live.allow_history.set()
+        await eventually(lambda: bool(live.requests) and not storage.pending)
+        self.assertEqual(set(redis.queues), {"candles:12345:BTC:M1", "candles:23:BTC:M1"})
+
+        starts = []
+        demo.on_start = lambda: starts.append("demo")
+        live.on_start = lambda: starts.append("live")
+        instance = "before"
+        connections = {"demo": True, "live": False}
+        polled = asyncio.Event()
+
+        async def health():
+            polled.set()
+            return {
+                "instance_id": instance,
+                "ctrader_connections": connections.copy(),
+                "components": {"ctrader": {"status": "up" if connections["live"] else "starting"}},
+            }
+
+        demo.get_meta_health = health
+        monitor = asyncio.create_task(service._monitor_broker_connectivity())
+        try:
+            await asyncio.wait_for(polled.wait(), timeout=1)
+            instance = "after"
+            await eventually(lambda: len(demo.requests) > 1 and not storage.pending)
+            self.assertEqual(starts, ["demo"])
+            connections["live"] = True
+            await eventually(lambda: len(live.requests) > 1 and not storage.pending)
+            self.assertEqual(starts, ["demo", "live"])
+        finally:
+            monitor.cancel()
+            await asyncio.gather(monitor, return_exceptions=True)
+
     async def test_reconnect_renews_subscription_after_broker_loses_registry(self):
         storage, broker = Storage(), Broker()
         subscriptions = set()
@@ -276,7 +322,7 @@ class DurableRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(broker.expected_ids)
         self.assertEqual(set(broker.expected_ids), {1})
         subscriptions.clear()
-        await service._run_recovery()
+        await service._run_recovery({"demo"})
         await eventually(lambda: not storage.pending)
         self.assertEqual(subscriptions, {"BTC"})
 
@@ -320,7 +366,7 @@ class DurableRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 raise OSError("subscription unavailable")
 
         broker.on_start = renew
-        await service._run_recovery()
+        await service._run_recovery({"demo"})
         self.assertEqual(len(attempts), 2)
         self.assertTrue(state.live_ready.is_set())
         await eventually(lambda: not storage.pending)
@@ -338,7 +384,7 @@ class DurableRecoveryTests(unittest.IsolatedAsyncioTestCase):
             broker.allow_history.clear()
             clock[0] = NOW
             # Health remains up throughout: only the published identity changes.
-            self.assertTrue(await service._is_broker_connected())
+            self.assertEqual(await service._connected_environments(), {"demo"})
             await redis.publish(
                 "BTC", [candle(RESUMED, session=session), candle(RESUMED + 60000, session=session)]
             )

@@ -97,13 +97,18 @@ async function remove(action: Removal): Promise<void> {
   if (pending.value) return;
   pending.value = action;
   error.value = '';
-  const { symbol, exchange } = props.market;
+  const market = props.market;
+  const { symbol, exchange, symbol_id: marketId } = market;
   try {
     if (action === 'candles') {
-      await deleteCandles(symbol, { exchange });
-      emit('market-removed', props.market);
+      await deleteCandles(symbol, { exchange, marketId });
+      if (
+        market.source_type !== 'broker' ||
+        marketsStore.visible.some((item) => item.symbol_id === marketId)
+      )
+        emit('market-removed', market);
     } else {
-      await deleteMarket(symbol, { exchange });
+      await deleteMarket(symbol, { exchange, marketId });
       await marketsStore.fetch();
     }
     baseModal.value?.close();

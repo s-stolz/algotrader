@@ -13,7 +13,9 @@ from typing import Any
 from scripts import generate_env
 
 from .configuration import (
+    additional_accounts,
     authorize,
+    choose,
     choose_port,
     prepare_release,
     render_configuration,
@@ -29,6 +31,7 @@ APPLICATION_SERVICES = [
     "ingestion-service",
     "realtime-service",
     "indicator-api",
+    "live-trading-service",
     "broker-service",
     "database-accessor-api",
 ]
@@ -38,6 +41,7 @@ INTERNAL_SERVICES = [
     "ingestion-service",
     "realtime-service",
     "indicator-api",
+    "live-trading-service",
 ]
 ADMISSION_SERVICES = ["backtester-api", "backtester-worker", "frontend"]
 BUSY_QUERY = """SELECT EXISTS (
@@ -141,7 +145,10 @@ class Lifecycle:
         self.docker.compose(record, ["up", "--detach", "--wait", "--wait-timeout", "360"])
         record["stopped"] = False
         write_json(self.locations.record, record)
-        self.check_ready(record)
+        if record.get("account_id") in record.get("pending_accounts", []):
+            print("Services started. Run reconnect to restore the default account.")
+        else:
+            self.check_ready(record)
 
     def stop(self) -> None:
         record = self.current(allow_pending=True)
@@ -160,27 +167,109 @@ class Lifecycle:
             print(f"Upgrade needs recovery: {record['pending_upgrade']['backup']}/RECOVERY.md")
         if record.get("pending_reconnect"):
             print("Broker remains stopped after an incomplete reconnect. Run reconnect again.")
+        for account_id in record.get("pending_accounts", []):
+            print(f"Account {account_id} is unavailable. Run reconnect to restore access.")
         self.docker.compose(record, ["ps", "--all"])
+
+    def add_account(self) -> None:
+        record = self.current()
+        release = Release.read(self.locations.release_dir(record["version"]) / "release.json")
+        require_callback_port(self.docker, release)
+        selected = authorize(self.locations, self.docker, release, record, adding=True)
+        render_configuration(self.locations, record)
+        if not record.get("stopped"):
+            self.docker.compose(
+                record,
+                [
+                    "up",
+                    "--detach",
+                    "--wait",
+                    "broker-service",
+                    "database-accessor-api",
+                    "ingestion-service",
+                    "indicator-api",
+                    "realtime-service",
+                ],
+            )
+            self.check_account(selected)
+
+    def check_account(self, account_id: str) -> None:
+        response = self.docker.compose(
+            self.current(),
+            [
+                "exec",
+                "-T",
+                "broker-service",
+                "python",
+                "-c",
+                "import urllib.request; print(urllib.request.urlopen("
+                "'http://localhost:8080/connections', timeout=60).read().decode())",
+            ],
+            capture=True,
+        )
+        if not any(
+            row["account_id"] == account_id and row["ready"] for row in json.loads(response)
+        ):
+            raise InstallationError("Account saved but unavailable. Check access with reconnect.")
+        print(f"Account {account_id} is ready.")
 
     def reconnect(self) -> None:
         record = self.current(allow_reconnect=True)
         release = Release.read(self.locations.release_dir(record["version"]) / "release.json")
         require_callback_port(self.docker, release)
+        additional = additional_accounts(self.locations)
+        if additional:
+            self.reconnect_account(record, release, additional)
+            return
         self.docker.compose(record, ["up", "--detach", "--wait", "redis"])
+        selected = record.get("reconnect_id", record.get("account_id"))
         self.docker.compose(record, ["stop", "--timeout", "60", "broker-service"])
+        record["reconnect_id"] = selected
         record["pending_reconnect"] = True
         write_json(self.locations.record, record)
         # A failed Redis replacement may have an unknown outcome: never restart an
         # old broker or promote the private intermediate file after a nonzero exit.
-        authorize(self.locations, self.docker, release, record)
+        authorize(self.locations, self.docker, release, record, reconnect_id=selected)
         render_configuration(self.locations, record)
         record.pop("pending_reconnect")
+        record.pop("reconnect_id")
         write_json(self.locations.record, record)
         if not record.get("stopped"):
             self.docker.compose(record, ["up", "--detach", "--wait", "broker-service"])
             self.check_ready(record)
         else:
             self.docker.compose(record, ["stop", "redis"])
+
+    def reconnect_account(
+        self, record: dict[str, Any], release: Release, additional: dict[str, dict[str, str]]
+    ) -> None:
+        choices = {record["account_id"]: record["environment"]}
+        choices.update({key: value["CTRADER_HOST_TYPE"] for key, value in additional.items()})
+        pending = set(record.get("pending_accounts", []))
+        if record.pop("pending_reconnect", False):
+            pending.add(record.pop("reconnect_id", record["account_id"]))
+        selected = choose("Reconnect account", choices, record["account_id"])
+        # Stop renewal of this grant before OAuth can replace its Redis state.
+        pending.add(selected)
+        record["pending_accounts"] = sorted(pending)
+        write_json(self.locations.record, record)
+        render_configuration(self.locations, record)
+        if not record.get("stopped"):
+            self.docker.compose(record, ["up", "--detach", "--wait", "broker-service"])
+        else:
+            self.docker.compose(record, ["up", "--detach", "--wait", "redis"])
+        try:
+            authorize(self.locations, self.docker, release, record, reconnect_id=selected)
+        finally:
+            if record.get("stopped"):
+                self.docker.compose(record, ["stop", "redis"])
+        pending.remove(selected)
+        record["pending_accounts"] = sorted(pending)
+        render_configuration(self.locations, record)
+        write_json(self.locations.record, record)
+        if not record.get("stopped"):
+            self.docker.compose(record, ["up", "--detach", "--wait", "broker-service"])
+            self.check_account(selected)
 
     def backup(self, record: dict[str, Any], release: Release) -> Path:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -271,7 +360,9 @@ class Lifecycle:
 
     def upgrade(self, target: Release) -> None:
         record = self.current()
-        old_release = Release.read(self.locations.release_dir(record["version"]) / "release.json")
+        old_release = Release.read(
+            self.locations.release_dir(record["version"]) / "release.json", installed=True
+        )
         if version_key(target.version) <= version_key(old_release.version):
             raise InstallationError(
                 "Upgrade requires a newer explicit release; downgrades are unsupported."
@@ -291,7 +382,10 @@ class Lifecycle:
                     "Finish or cancel queued/running backtests and resolve held "
                     "execution slots before upgrading."
                 )
-            self.docker.compose(record, ["stop", "--timeout", "60", *APPLICATION_SERVICES, "redis"])
+            services = APPLICATION_SERVICES.copy()
+            if "live-trading-service" not in old_release.images:
+                services.remove("live-trading-service")
+            self.docker.compose(record, ["stop", "--timeout", "60", *services, "redis"])
             backup = self.backup(record, old_release)
         except BaseException:
             if not record.get("stopped"):

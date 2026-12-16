@@ -9,6 +9,7 @@ ENVIRONMENT_TOOL="${SCRIPT_DIR}/python_environment.py"
 SERVICES=(
   "broker-service"
   "indicator-api"
+  "live-trading-service"
   "database-accessor-api"
   "ingestion-service"
   "realtime-service"

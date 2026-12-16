@@ -13,7 +13,7 @@ class HealthContainer(Protocol):
     instance_id: str
 
     @property
-    def broker_connected(self) -> bool: ...
+    def ctrader_connections(self) -> Mapping[str, bool]: ...
 
     @property
     def active_streams(self) -> int: ...
@@ -32,10 +32,12 @@ class HealthContainer(Protocol):
 async def health(container: HealthContainer = Depends(get_container)) -> dict[str, Any]:
     components: dict[str, dict[str, str | None]] = {}
 
-    ctrader_status = "up" if container.broker_connected else "starting"
+    connections = container.ctrader_connections
+    connected = all(connections.values())
+    ctrader_status = "up" if connected else "starting"
     components["ctrader"] = {
         "status": ctrader_status,
-        "detail": "Authenticated" if container.broker_connected else "Awaiting authentication",
+        "detail": "Authenticated" if connected else "Awaiting authentication",
     }
 
     try:
@@ -57,4 +59,9 @@ async def health(container: HealthContainer = Depends(get_container)) -> dict[st
     components["tokenLifecycle"] = dict(container.token_lifecycle_component)
 
     overall = "up" if all(c["status"] == "up" for c in components.values()) else "degraded"
-    return {"status": overall, "instance_id": container.instance_id, "components": components}
+    return {
+        "status": overall,
+        "instance_id": container.instance_id,
+        "ctrader_connections": connections,
+        "components": components,
+    }

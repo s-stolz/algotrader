@@ -18,13 +18,11 @@ from time import sleep as default_sleep
 from typing import Callable, Literal, Protocol, cast
 
 from adapters.db_accessor import HistoricalBarDataAdapter
+from adapters.strategy_catalog import resolve_submitted_strategy
 from data.normalization import HistoricalDataUnavailableError
-from domain.progress import STAGES, ProgressStage, observe_progress
-from domain.types import BacktestRequest, BacktestRequestSnapshot, BacktestResult, Fill, Trade
-from strategies.registry import (
-    StrategyVersionUnavailableError,
-    resolve_submitted_strategy,
-)
+from run_domain.progress import STAGES, ProgressStage, observe_progress
+from run_domain.types import BacktestRequest, BacktestRequestSnapshot, BacktestResult, Fill, Trade
+from strategies.registry import StrategyVersionUnavailableError
 
 from app.backtest_runner import run_backtest_with_market_data
 

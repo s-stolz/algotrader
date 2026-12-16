@@ -79,12 +79,13 @@ export async function createMarket(
 
 export async function deleteMarket(
   symbol: string,
-  filters: Omit<MarketFilter, 'symbol'> = {},
+  filters: { exchange: string; marketId: number },
 ): Promise<DeleteResponse> {
   const payload = await parseJsonResponse(
     await fetch(
       withQuery(`${MARKETS_BASE_URL}/${encodeURIComponent(symbol)}`, {
         exchange: filters.exchange,
+        market_id: filters.marketId,
       }),
       {
         method: 'DELETE',

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('setup', 'start', 'stop', 'status', 'reconnect', 'upgrade')]
+    [ValidateSet('setup', 'start', 'stop', 'status', 'add-account', 'reconnect', 'upgrade')]
     [string]$Command = 'setup',
     [string]$Directory = '',
     [switch]$Prerelease,

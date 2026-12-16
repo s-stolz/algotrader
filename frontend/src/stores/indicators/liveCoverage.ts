@@ -91,6 +91,7 @@ export class IndicatorLiveCoverage {
         {
           symbol,
           timeframe,
+          market_id: this.subscription.market_id,
           exchange: markets[0].exchange,
           startMs: start,
           endMs: end,

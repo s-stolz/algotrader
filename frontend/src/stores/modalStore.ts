@@ -1,14 +1,19 @@
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
+import type { RunSource } from '@/components/Account/bots/runDraft';
+import { ref, shallowRef } from 'vue';
 
 export const useModalStore = defineStore('modal', () => {
   const activeModal = ref<string | null>(null);
 
-  function openModal(name: string): void {
+  const botRun = shallowRef<RunSource>();
+
+  function openModal(name: string, source?: RunSource): void {
+    botRun.value = source;
     activeModal.value = name;
   }
 
   function closeModal(): void {
+    botRun.value = undefined;
     activeModal.value = null;
   }
 
@@ -18,6 +23,7 @@ export const useModalStore = defineStore('modal', () => {
 
   return {
     activeModal,
+    botRun,
     openModal,
     closeModal,
     isModalOpen,

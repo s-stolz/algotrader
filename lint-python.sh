@@ -29,9 +29,11 @@ fi
 
 SERVICES=(
   "backtester"
+  "libs/strategy_engine"
   "broker-service"
   "database-accessor-api"
   "indicator-api"
+  "live-trading-service"
   "ingestion-service"
   "realtime-service"
 )

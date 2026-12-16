@@ -3,7 +3,7 @@
 from typing import Any, Callable
 
 from db_accessor_client import DatabaseAccessorClientError
-from domain.types import BACKTEST_RESULT_SCHEMA_VERSION
+from run_domain.types import BACKTEST_RESULT_SCHEMA_VERSION
 
 from app.backtest_runs import (
     BacktestRunConflictError,

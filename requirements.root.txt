@@ -1,5 +1,6 @@
 -e ./libs/db_accessor_client
 -e ./libs/indicator_engine
+-e ./libs/strategy_engine
 -e ./libs/algotrader_logger
 black==26.10.1
 ruff==0.17.4

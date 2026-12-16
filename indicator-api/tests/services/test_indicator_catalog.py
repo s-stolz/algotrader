@@ -49,7 +49,7 @@ class SingleRegistrationTests(unittest.IsolatedAsyncioTestCase):
             },
             index=pd.to_datetime([-60000, 0], unit="ms", utc=True),
         )
-        cache.put(exchange="BROKER", symbol="TEST", timeframe="M1", candles=candles)
+        cache.put(market_id=1, exchange="BROKER", symbol="TEST", timeframe="M1", candles=candles)
         request = LiveIndicatorStreamRequest(
             market_id=1,
             account_id="123",

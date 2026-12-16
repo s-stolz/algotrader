@@ -61,6 +61,24 @@ def wait_for_frontend(fetch: list[str]) -> None:
     raise RuntimeError("Production frontend did not become ready")
 
 
+def check_private_routes(frontend: str) -> None:
+    for path in (
+        "/api/broker/accounts/actions",
+        "/api/broker/accounts/actions/readback",
+        "/api/data-accessor/manual-actions",
+        "/api/data-accessor/manual-actions/123",
+        "/api/data-accessor/markets/%2e%2e/manual-actions",
+    ):
+        result = subprocess.run(
+            ["docker", "exec", frontend, "wget", "-S", "-O", "-", "http://127.0.0.1:8080" + path],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if "404 Not Found" not in result.stderr:
+            raise RuntimeError(f"Expected workspace to hide {path}: {result.stderr}")
+
+
 def smoke(manifest: Path, platform: str) -> None:
     release = Release.read(manifest)
     verify_public(release.images)
@@ -122,7 +140,7 @@ def smoke(manifest: Path, platform: str) -> None:
             **release.environment(),
             "STRATEGY_DATA_MOUNT": str(folder),
             "STRATEGY_PRIVATE_DISPLAY": str(folder / "strategies"),
-            "STRATEGY_EXAMPLES_DISPLAY": str(ROOT / "backtester/src/strategies/examples"),
+            "STRATEGY_EXAMPLES_DISPLAY": str(ROOT / "libs/strategy_engine/src/strategies/examples"),
         }
         try:
             with retain_failure_diagnostics(project):
@@ -188,6 +206,7 @@ def smoke(manifest: Path, platform: str) -> None:
                     item
                     for name in (
                         "indicator-api",
+                        "live-trading-service",
                         "backtester-api",
                         "broker-service",
                         "realtime-service",
@@ -226,6 +245,7 @@ def smoke(manifest: Path, platform: str) -> None:
                 )
                 fetch = ["docker", "exec", project + "-frontend", "wget", "--quiet", "-O", "-"]
                 wait_for_frontend(fetch)
+                check_private_routes(project + "-frontend")
                 root_html = subprocess.check_output([*fetch, "http://127.0.0.1:8080/"]).decode()
                 asset = re.search(r'src="(/assets/[^"]+\.js)"', root_html)
                 if asset is None:

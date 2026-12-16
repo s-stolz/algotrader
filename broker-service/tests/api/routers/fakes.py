@@ -66,6 +66,9 @@ class FakePositionService:
 
 
 class FakeAccountService:
+    async def configured_snapshot(self, history_from: int | None = None) -> dict:
+        return {}
+
     async def list_accounts(self):
         return [
             Account(
@@ -152,7 +155,7 @@ class FakeRedis:
 
 class FakeContainer:
     instance_id = "test-broker-instance"
-    broker_connected = True
+    ctrader_connections = {"demo": True}
     active_streams = 1
     active_trendbar_streams = 2
     redis = FakeRedis()

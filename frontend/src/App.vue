@@ -3,11 +3,13 @@
     <div class="app-split-workspace">
       <n-split
         direction="vertical"
-        :size="executionLog.consumesSpace ? executionLog.splitSize : 1"
-        :disabled="!executionLog.consumesSpace"
-        :resize-trigger-size="executionLog.consumesSpace ? 10 : 0"
-        :min="executionLog.consumesSpace ? 0.2 : 0"
-        :max="executionLog.consumesSpace ? 0.8 : 1"
+        :size="
+          expanded ? executionLog.splitSize : 'calc(100% - var(--rail-height))'
+        "
+        :disabled="!expanded"
+        :resize-trigger-size="expanded ? 5 : 0"
+        :min="expanded ? 0.2 : 0"
+        :max="expanded ? 0.8 : 1"
         @update:size="executionLog.resize"
       >
         <template #1>
@@ -30,13 +32,13 @@
         </template>
         <template #resize-trigger
           ><div
-            v-if="executionLog.consumesSpace"
+            v-if="expanded"
             class="trade-split-grip"
-            title="Drag to resize workspace and trades"
+            title="Drag to resize workspace and account"
             role="separator"
             tabindex="0"
             aria-orientation="horizontal"
-            aria-label="Resize workspace and trades"
+            aria-label="Resize workspace and account"
             :aria-valuenow="Math.round(executionLog.splitSize * 100)"
             :aria-valuemin="20"
             :aria-valuemax="80"
@@ -51,10 +53,11 @@
             ><span /></div
         ></template>
         <template #2
-          ><ExecutionLogPanel
-            v-if="hasOpenedExecutionLog"
-            v-show="executionLog.consumesSpace"
-        /></template>
+          ><AccountDrawer v-model="expanded"
+            ><ExecutionLogPanel
+              v-if="hasOpenedExecutionLog"
+              v-show="executionLog.consumesSpace" /></AccountDrawer
+        ></template>
       </n-split>
     </div>
   </DesignScope>
@@ -69,6 +72,7 @@ import {
   watch,
 } from 'vue';
 import { refreshBacktestActivityKey } from '@/components/Backtest/activity/activityContext';
+import AccountDrawer from '@/components/Account/AccountDrawer.vue';
 import { NSplit } from 'naive-ui';
 import { useExecutionLogStore } from '@/stores/executionLogStore';
 import DesignScope from '@/components/Common/DesignScope.vue';
@@ -89,6 +93,7 @@ export default defineComponent({
   components: {
     DesignScope,
     BacktestActivity,
+    AccountDrawer,
     NSplit,
     ExecutionLogPanel,
     WorkspaceNavigation,
@@ -100,6 +105,7 @@ export default defineComponent({
       void activity.value?.refresh();
     });
     const executionLog = useExecutionLogStore();
+    const expanded = ref(executionLog.consumesSpace);
     const hasOpenedExecutionLog = ref(false);
     watch(
       () => executionLog.consumesSpace,
@@ -108,7 +114,7 @@ export default defineComponent({
       },
       { immediate: true },
     );
-    return { executionLog, activity, hasOpenedExecutionLog };
+    return { expanded, executionLog, activity, hasOpenedExecutionLog };
   },
 
   beforeUnmount() {

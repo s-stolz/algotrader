@@ -194,12 +194,17 @@ describe('upload CSV utilities', () => {
       volume: 100,
     }));
 
-    await uploadCandlesInBatches('EURUSD', candles, 'FX', progress);
+    await uploadCandlesInBatches(
+      { symbol_id: 17, symbol: 'EURUSD', exchange: 'FX' },
+      candles,
+      progress,
+    );
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(
       JSON.parse(fetchMock.mock.calls[0][1]?.body as string),
     ).toMatchObject({
+      market_id: 17,
       symbol: 'EURUSD',
       exchange: 'FX',
       candles: expect.arrayContaining([
@@ -209,6 +214,7 @@ describe('upload CSV utilities', () => {
     expect(
       JSON.parse(fetchMock.mock.calls[1][1]?.body as string),
     ).toMatchObject({
+      market_id: 17,
       symbol: 'EURUSD',
       exchange: 'FX',
       candles: [expect.objectContaining({ timestamp_ms: 20_001 })],

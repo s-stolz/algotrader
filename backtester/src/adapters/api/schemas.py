@@ -17,19 +17,10 @@ from domain.enums import (
     SignalTiming,
     TradeAccountingPolicy,
 )
-from domain.experiment_names import normalize_experiment_name
-from domain.metrics import validate_profit_factor
 from domain.orders import IntrabarExecutionPolicy
 from domain.risk import ProtectionSetting, RoundTurnCommission, SizingPolicy
 from domain.schedule import DailyTradingSchedule
-from domain.types import (
-    BacktestFillRecord,
-    BacktestRequest,
-    BacktestRunRecord,
-    BacktestTradeRecord,
-    ExecutionConfig,
-    StrategyConfig,
-)
+from domain.types import StrategyConfig
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -39,6 +30,15 @@ from pydantic import (
     field_validator,
     model_serializer,
     model_validator,
+)
+from run_domain.experiment_names import normalize_experiment_name
+from run_domain.metrics import validate_profit_factor
+from run_domain.types import (
+    BacktestFillRecord,
+    BacktestRequest,
+    BacktestRunRecord,
+    BacktestTradeRecord,
+    ExecutionConfig,
 )
 
 _PUBLIC_ERROR_CODE_PATTERN = re.compile(r"^[a-z0-9_]{1,100}$")

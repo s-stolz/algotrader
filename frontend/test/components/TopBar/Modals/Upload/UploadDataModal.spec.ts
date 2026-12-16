@@ -179,9 +179,8 @@ describe('UploadDataModal', () => {
       expect.any(Function),
     );
     expect(uploadCandlesInBatches).toHaveBeenCalledWith(
-      'EURUSD',
+      market,
       [candle],
-      'FX',
       expect.any(Function),
     );
     expect(wrapper.emitted('upload-successful')).toEqual([[market]]);

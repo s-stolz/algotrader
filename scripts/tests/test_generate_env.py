@@ -41,6 +41,18 @@ class GeneratedEnvironmentPreservationTests(unittest.TestCase):
         self.assertNotIn("CTRADER_SECRET", shared | database | runtime)
         self.assertEqual(shared["VITE_PROXY_INGESTION_TARGET"], "http://ingestion-service:8080")
 
+    def test_additional_routes_exclude_credentials(self):
+        _, _, runtime, _ = generate_env.build_env(
+            generate_env.read_yaml(generate_env.TOPOLOGY_PATH),
+            {
+                "CTRADER_ADDITIONAL_ACCOUNTS": json.dumps(
+                    {"23": {"CTRADER_HOST_TYPE": "live", "CTRADER_SECRET": "hidden"}}
+                )
+            },
+        )
+        self.assertEqual(json.loads(runtime["BROKER_ADDITIONAL_ROUTES"]), {"23": "live"})
+        self.assertNotIn("hidden", str(runtime))
+
     def test_component_tuning_changes_only_its_runtime_variables(self) -> None:
         cases = (
             (
@@ -70,6 +82,12 @@ class GeneratedEnvironmentPreservationTests(unittest.TestCase):
             ),
             ("services.ingestion_service.consumer.block_ms", 2345, "CONSUMER_BLOCK_MS"),
             ("services.ingestion_service.consumer.batch_size", 19, "CONSUMER_BATCH_SIZE"),
+            (
+                "services.broker_service.streams.accounts.max_length",
+                45,
+                "BROKER_ACCOUNT_STREAM_MAXLEN",
+            ),
+            ("services.live_trading.streams.workspace.max_length", 67, "WORKSPACE_STREAM_MAXLEN"),
             ("services.broker_service.streams.ticks.queue_size", 37, "BROKER_TICK_QUEUE_SIZE"),
             ("services.broker_service.streams.ticks.max_length", 321, "BROKER_TICK_STREAM_MAXLEN"),
             (
@@ -142,6 +160,7 @@ class NetworkPortConfigurationTests(unittest.TestCase):
             "database-accessor-api": ("DATABASE_ACCESSOR", 18000, 8080),
             "indicator-api": ("INDICATOR_API", 18001, 8080),
             "backtester-api": ("BACKTESTER_API", 18002, 8080),
+            "live-trading-service": ("LIVE_TRADING", 18006, 8080),
             "broker-service": ("BROKER_SERVICE", 18003, 8080),
             "ingestion-service": ("INGESTION_API", 18004, 8080),
             "realtime-service": ("REALTIME_SERVICE_WS", 18005, 8080),

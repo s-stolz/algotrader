@@ -129,6 +129,13 @@ class LiveIndicatorManager:
         self.market_resolver = market_resolver or BrokerMarketResolver(
             os.getenv("ACCOUNT_ID", ""), os.getenv("CTRADER_HOST_TYPE", "")
         )
+        self.resolvers = {
+            account: BrokerMarketResolver(account, environment)
+            for account, environment in json.loads(
+                os.getenv("BROKER_ADDITIONAL_ROUTES", "{}")
+            ).items()
+        }
+        self.resolvers[self.market_resolver.account_id] = self.market_resolver
         self.redis_host = os.getenv("REDIS_HOST", "redis")
         self.redis_port = int(os.getenv("REDIS_PORT", "6379"))
         self.redis_block_ms = int(os.getenv("INDICATOR_REDIS_BLOCK_MS", "5000"))
@@ -215,11 +222,12 @@ class LiveIndicatorManager:
     async def _resolve_market_request(
         self, request: LiveIndicatorStreamRequest
     ) -> tuple[LiveIndicatorStreamRequest, dict, list[dict]]:
-        if request.account_id != self.market_resolver.account_id:
+        if request.account_id not in self.resolvers:
             raise ValueError("Live indicator account must match the connected broker account")
-        market = await self.market_resolver.resolve(request.market_id)
+        resolver = self.resolvers[request.account_id]
+        market = await resolver.resolve(request.market_id)
         required = ENGINE_REGISTRY.get(get_engine_id(request.indicator_id)).spec.required_assets
-        dependencies = await self.market_resolver.dependencies(market, required or [])
+        dependencies = await resolver.dependencies(market, required or [])
         if request.symbol.upper() != market["symbol"].upper():
             raise ValueError("Live indicator symbol does not match market_id")
         if request.exchange is not None and request.exchange != market["exchange"]:
@@ -234,7 +242,7 @@ class LiveIndicatorManager:
         self,
         request: LiveIndicatorStreamRequest,
     ) -> LiveIndicatorStopResponse:
-        if request.account_id != self.market_resolver.account_id:
+        if request.account_id not in self.resolvers:
             raise ValueError("Live indicator account must match the connected broker account")
         spec = LiveStreamSpec.from_request(request)
 
@@ -367,6 +375,7 @@ class LiveIndicatorManager:
         handoff = None
         if resumable:
             handoff = self.candle_cache.get_handoff(
+                market_id=spec.market_id,
                 exchange=spec.exchange,
                 symbol=spec.symbol,
                 timeframe=spec.timeframe,
@@ -428,6 +437,7 @@ class LiveIndicatorManager:
         warmup = plan.predecessor_bars + 1
 
         warmup_df = self.candle_cache.get_tail(
+            market_id=spec.market_id,
             exchange=spec.exchange,
             symbol=spec.symbol,
             timeframe=spec.timeframe,
@@ -460,6 +470,7 @@ class LiveIndicatorManager:
                         warmup_df = pd.concat([warmup_df, extra]).tail(warmup)
             source = "database"
             self.candle_cache.put_current(
+                market_id=spec.market_id,
                 exchange=spec.exchange,
                 symbol=spec.symbol,
                 timeframe=spec.timeframe,

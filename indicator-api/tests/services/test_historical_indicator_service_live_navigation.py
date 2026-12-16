@@ -35,6 +35,7 @@ class LiveHistoryNavigationTests(unittest.IsolatedAsyncioTestCase):
         ):
             await run_historical_indicator(
                 indicator_id=1,
+                market_id=1,
                 symbol="BTCUSD",
                 exchange="BROKER",
                 timeframe="M1",
@@ -140,6 +141,7 @@ class LiveHistoryNavigationTests(unittest.IsolatedAsyncioTestCase):
             for window in (5, 20):
                 await run_historical_indicator(
                     indicator_id=1,
+                    market_id=1,
                     symbol="BTCUSD",
                     exchange=None,
                     timeframe="M1",

@@ -9,6 +9,8 @@ from app.domain.models.deal import ClosePositionDetail
 from app.domain.models.position import TradeData
 from app.domain.value_objects import SymbolDescriptor, Timeframe
 from ctrader_open_api.messages.OpenApiModelMessages_pb2 import (
+    ProtoOAAccessRights,
+    ProtoOAAccountType,
     ProtoOACommissionType,
     ProtoOADeal,
     ProtoOADealStatus,
@@ -26,11 +28,14 @@ from ctrader_open_api.messages.OpenApiModelMessages_pb2 import (
 SymbolLookup = Callable[[int], SymbolDescriptor | None]
 
 
-def map_trader(trader, is_live: bool = False) -> Account:
+def map_trader(trader, is_live: bool = False, permission_scope: str | None = None) -> Account:
     """Map a ProtoOATrader to an Account domain model."""
     digits = trader.moneyDigits or 2
     return Account(
         broker_name=trader.brokerName,
+        mode=ProtoOAAccountType.Name(trader.accountType).lower(),
+        access_rights=ProtoOAAccessRights.Name(trader.accessRights),
+        permission_scope=permission_scope,
         account_id=trader.ctidTraderAccountId,
         trader_login=trader.traderLogin,
         currency=trader.depositAssetId,  # TODO: map id to currency

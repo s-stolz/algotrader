@@ -94,6 +94,7 @@ export async function reloadPrivateStrategies(): Promise<string[]> {
     !errors.every((error): error is string => typeof error === 'string')
   )
     throw new Error('Invalid strategy reload response');
+  window.dispatchEvent(new Event('strategies-reloaded'));
   return errors;
 }
 

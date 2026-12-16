@@ -160,6 +160,7 @@ export interface IndicatorResponse {
 }
 
 export interface IndicatorQuery {
+  market_id?: number | null;
   symbol: string;
   timeframe: TimeframeCode | string;
   exchange?: string | null;

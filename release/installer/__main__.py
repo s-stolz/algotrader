@@ -66,6 +66,7 @@ def main() -> int:
             "start",
             "stop",
             "status",
+            "add-account",
             "reconnect",
             "upgrade",
             "apply-bundle",
@@ -100,7 +101,7 @@ def main() -> int:
                     apply_bundle(lifecycle, args.command, image)
                     return 0
                 else:
-                    getattr(lifecycle, args.command)()
+                    getattr(lifecycle, args.command.replace("-", "_"))()
                     return 0
             # The verified target controller takes the installation lock itself.
             docker.apply_upgrade(directory, release, installed)

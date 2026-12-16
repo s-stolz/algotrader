@@ -1,6 +1,6 @@
 import json
 import unittest
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from main import WebSocketServer
 
@@ -16,6 +16,61 @@ class MarketMessageTests(unittest.IsolatedAsyncioTestCase):
         )
         self.server.subscription_manager = self.manager
         self.socket = Mock(send=AsyncMock())
+
+    async def test_chart_and_indicator_follow_the_market_even_when_symbols_match(self):
+        self.server.config.update(
+            account_id="42",
+            broker_environment="demo",
+            broker_service_url="http://broker",
+            indicator_api_url="http://indicator",
+            redis_host="localhost",
+            redis_port=6379,
+            redis_block_ms=100,
+            redis_batch_size=10,
+        )
+        with (
+            patch.dict("os.environ", {"BROKER_ADDITIONAL_ROUTES": '{"23":"live"}'}),
+            patch("main.RedisConsumer.connect", AsyncMock()),
+            patch("main.BacktestEventBridge.start"),
+            patch("main.HistoryDownloadEventBridge.start"),
+        ):
+            await self.server.initialize()
+        self.addAsyncCleanup(self.server.shutdown)
+        seen = []
+
+        async def route(manager, *args, **kwargs):
+            seen.append(manager.market_resolver.account_id)
+            return {"stream_id": "stream"}
+
+        with (
+            patch("main.SubscriptionManager.subscribe_candles", route),
+            patch("main.SubscriptionManager.subscribe_indicator", route),
+            patch(
+                "db_accessor_client.AsyncDatabaseAccessorClient.get_market_by_id",
+                AsyncMock(
+                    side_effect=lambda market_id: {
+                        "broker_account_id": "42" if market_id == 1 else "23"
+                    }
+                ),
+            ),
+        ):
+            for kind in ("subscribeCandles", "subscribeIndicator"):
+                for market in (1, 2):
+                    await self.server.handle_message(
+                        self.socket,
+                        1,
+                        json.dumps(
+                            dict(
+                                type=kind,
+                                market_id=market,
+                                timeframe="M5",
+                                symbol="BTCUSD",
+                                indicatorId=1,
+                                clientIndicatorId="a",
+                            )
+                        ),
+                    )
+        self.assertEqual(seen, ["42", "23", "42", "23"])
 
     async def test_market_id_required_for_all_live_commands(self):
         for command in (

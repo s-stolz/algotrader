@@ -38,6 +38,7 @@ export async function requestIndicator(
         `${INDICATORS_BASE_URL}/${encodeURIComponent(String(indicatorId))}`,
         {
           symbol: query.symbol,
+          market_id: query.market_id,
           timeframe: query.timeframe,
           exchange: query.exchange,
           start_ms: query.startMs,

@@ -9,7 +9,8 @@ from domain.enums import (
     OrderSide,
     TradeDirection,
 )
-from domain.types import (
+from domain.types import StrategyConfig
+from run_domain.types import (
     BacktestFillRecord,
     BacktestRequest,
     BacktestRequestSnapshot,
@@ -17,7 +18,6 @@ from domain.types import (
     BacktestRunRecord,
     BacktestTradeRecord,
     ExecutionConfig,
-    StrategyConfig,
 )
 
 

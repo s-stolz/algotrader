@@ -18,6 +18,9 @@ TrendbarHandler = Callable[[Trendbar, str], Awaitable[None]]
 
 class BrokerPort(Protocol):
     @abstractmethod
+    async def configured_snapshot(self, history_from: int | None = None) -> dict[str, Any]: ...
+
+    @abstractmethod
     async def list_accounts(self) -> list[Account]: ...
 
     @abstractmethod

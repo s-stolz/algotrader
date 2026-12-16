@@ -16,13 +16,13 @@ from domain.enums import (
     OrderSide,
     TradeDirection,
 )
-from domain.types import (
+from domain.types import StrategyConfig
+from run_domain.types import (
     BacktestRequest,
     BacktestResult,
     ExecutionConfig,
     Fill,
     PortfolioSnapshot,
-    StrategyConfig,
     Trade,
 )
 

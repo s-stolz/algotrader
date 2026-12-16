@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Dict
-
 import numpy as np
 import pandas as pd
 from domain.enums import (
@@ -18,25 +16,19 @@ from domain.enums import (
     StrategySignal,
     TradeAccountingPolicy,
 )
-from domain.progress import report_progress
-from domain.types import (
-    BacktestRequest,
-    BacktestResult,
-    ExecutionArrayBundle,
-    FeatureMatrix,
-    Fill,
-    ProtectiveExitSpec,
-    SignalMatrix,
-)
-from execution.fills import (
+from domain.types import ExecutionArrayBundle, ProtectiveExitSpec, SignalMatrix
+from reporting.metrics import compute_metrics
+from run_domain.progress import report_progress
+from run_domain.types import BacktestRequest, BacktestResult, Fill
+from run_execution.fills import (
     FillGenerationResult,
     generate_fills_from_targets,
     generate_fills_from_targets_with_protective_exits,
 )
-from execution.portfolio import build_equity_curve
-from execution.trades import build_trades_from_fills
-from reporting.metrics import compute_metrics
+from run_execution.portfolio import build_equity_curve
+from run_execution.trades import build_trades_from_fills
 from strategies.base import StrategyDefinition
+from strategy_engine.order_bars import feature_matrix as build_feature_matrix
 
 REQUIRED_BAR_COLUMNS = {
     "timestamp_ms",
@@ -83,7 +75,7 @@ def run_vectorized_backtest(
     normalized = _normalize_bars(bars=bars, symbol=symbol)
 
     report_progress("simulating")
-    feature_matrix = _build_feature_matrix(normalized)
+    feature_matrix = build_feature_matrix(normalized, symbol)
     model = strategy.bar_model
     has_position_rules = model is not None and model.position_rules is not None
     signal_matrix = None
@@ -139,8 +131,8 @@ def run_vectorized_backtest(
     ):
         raise ValueError("Feature-based protection requires Setup sizing")
     if request.execution.sizing is not None:
-        from data.order_bars import close_timestamps
-        from execution.target_arrays import TargetExecutionArrays
+        from run_execution.target_arrays import TargetExecutionArrays
+        from strategy_engine.order_bars import close_timestamps
 
         from engines.sized_targets_vectorized import run_sized_targets
 
@@ -428,17 +420,3 @@ def _normalize_bars(*, bars: pd.DataFrame, symbol: str) -> pd.DataFrame:
     filtered = filtered.reset_index(drop=True)
 
     return filtered
-
-
-def _build_feature_matrix(bars: pd.DataFrame) -> FeatureMatrix:
-    symbol = str(bars["symbol"].iloc[0])
-
-    feature_columns = [col for col in bars.columns if col not in {"timestamp_ms", "symbol"}]
-    features: Dict[str, Dict[str, list[float]]] = {
-        symbol: {col: bars[col].astype(float).to_list() for col in feature_columns}
-    }
-
-    return FeatureMatrix(
-        timestamp_ms=bars["timestamp_ms"].astype(int).to_list(),
-        features_by_symbol=features,
-    )

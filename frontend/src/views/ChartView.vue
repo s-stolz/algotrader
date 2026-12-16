@@ -32,7 +32,6 @@ import {
   type ChartInteractionMode,
 } from '@/components/Chart/chartInteractionMode';
 import TheTopBar from '@/components/TopBar/TheTopBar.vue';
-import { useCurrentMarketStore } from '@/stores/currentMarketStore';
 import { useIndicatorsStore } from '@/stores/indicatorsStore';
 import { useBacktestOverlayStore } from '@/stores/backtestOverlayStore';
 import { useMarketsStore } from '@/stores/marketsStore';
@@ -59,24 +58,13 @@ onBeforeUnmount(() => {
 const indicatorsStore = useIndicatorsStore();
 const overlayStore = useBacktestOverlayStore();
 const marketsStore = useMarketsStore();
-const currentMarketStore = useCurrentMarketStore();
 const chartInteractionMode = ref<ChartInteractionMode>(
   DEFAULT_CHART_INTERACTION_MODE,
 );
 
-async function fetchMarketsAndInitCurrent(): Promise<void> {
+async function loadMarkets(): Promise<void> {
   await marketsStore.fetch();
   if (marketsStore.fetchError) throw new Error(marketsStore.fetchError);
-
-  if (marketsStore.all.length === 0) {
-    return;
-  }
-
-  if (currentMarketStore.isValid(marketsStore.all)) {
-    return;
-  }
-
-  currentMarketStore.setMarket(marketsStore.all[0]);
 }
 
 async function initializeChartView(): Promise<void> {
@@ -84,7 +72,7 @@ async function initializeChartView(): Promise<void> {
   initializing = true;
   initializationFailed.value = false;
   const results = await Promise.allSettled([
-    fetchMarketsAndInitCurrent(),
+    loadMarkets(),
     indicatorsStore.restorePersistedIndicators(),
   ]);
   initializing = false;

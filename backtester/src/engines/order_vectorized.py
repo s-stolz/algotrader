@@ -1,22 +1,22 @@
 """Array strategy evaluation and minute execution for order-based strategies."""
 
 import pandas as pd
-from data.order_bars import (
+from domain.enums import IntrabarExitPolicy
+from domain.orders import IntrabarExecutionPolicy
+from reporting.metrics import compute_metrics
+from run_domain.progress import report_progress
+from run_domain.types import BacktestRequest, BacktestResult
+from run_execution.order_scan import scan_orders
+from run_execution.orders import OrderExecutionConfig
+from run_execution.portfolio import build_equity_curve
+from run_execution.trades import build_trades_from_fills
+from strategies.base import StrategyDefinition
+from strategy_engine.order_bars import (
     close_timestamps,
     feature_matrix,
     resolve_order_expiry,
     resolve_order_ticks,
 )
-from domain.enums import IntrabarExitPolicy
-from domain.orders import IntrabarExecutionPolicy
-from domain.progress import report_progress
-from domain.types import BacktestRequest, BacktestResult
-from execution.order_scan import scan_orders
-from execution.orders import OrderExecutionConfig
-from execution.portfolio import build_equity_curve
-from execution.trades import build_trades_from_fills
-from reporting.metrics import compute_metrics
-from strategies.base import StrategyDefinition
 
 
 def run_order_vectorized(

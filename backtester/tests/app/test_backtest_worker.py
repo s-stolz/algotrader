@@ -22,7 +22,8 @@ from app.backtest_child import (
 )
 from app.backtest_worker import BacktestWorker, ExecutionOperationalError
 from domain.enums import BacktestRunStatus
-from domain.types import (
+from domain.types import StrategyConfig
+from run_domain.types import (
     BacktestRequest,
     BacktestRequestSnapshot,
     BacktestResult,
@@ -30,7 +31,6 @@ from domain.types import (
     BacktestRunRecord,
     ExecutionConfig,
     PortfolioSnapshot,
-    StrategyConfig,
 )
 
 

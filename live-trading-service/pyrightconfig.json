@@ -1,0 +1,7 @@
+{
+  "typeCheckingMode": "basic",
+  "venvPath": ".",
+  "extraPaths": ["src", "../libs/strategy_engine/src", "../libs/indicator_engine"],
+  "venv": ".venv",
+  "pythonVersion": "3.12"
+}

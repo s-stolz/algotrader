@@ -9,7 +9,7 @@ from typing import Any, Mapping, Sequence
 
 import pandas as pd
 from domain.enums import DataGranularity, OrderSide
-from domain.types import BacktestFillRecord, BacktestRequest
+from run_domain.types import BacktestFillRecord, BacktestRequest
 
 ALGORITHM = "sha256-ts-close-v1"
 DOMAIN_MARKER = b"algotrader/equity-replay/sha256-ts-close-v1\x00"

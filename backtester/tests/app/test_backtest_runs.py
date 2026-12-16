@@ -17,7 +17,8 @@ from domain.enums import (
     PriceSource,
     TradeDirection,
 )
-from domain.types import (
+from domain.types import StrategyConfig
+from run_domain.types import (
     BacktestFillRecord,
     BacktestRequest,
     BacktestRunCancellation,
@@ -25,7 +26,6 @@ from domain.types import (
     BacktestRunRecord,
     BacktestTradeRecord,
     ExecutionConfig,
-    StrategyConfig,
 )
 
 
@@ -324,7 +324,7 @@ def _seed_run(service: BacktestRunService, request: BacktestRequest):
 
     from app.backtest_runs import _validate_submission
     from domain.enums import BacktestRunStatus
-    from domain.types import BacktestRequestSnapshot, BacktestRunRecord
+    from run_domain.types import BacktestRequestSnapshot, BacktestRunRecord
 
     run = BacktestRunRecord(
         run_id="run-1",

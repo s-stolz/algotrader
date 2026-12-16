@@ -26,12 +26,13 @@ class DatabaseClient:
             raise
 
     def get_latest_m1_candle(
-        self, symbol: str, exchange: str | None = None
+        self, symbol: str, exchange: str | None = None, market_id: int | None = None
     ) -> dict[str, Any] | None:
         try:
             return self._client.get_latest_m1_candle(
                 symbol=symbol,
                 exchange=exchange,
+                **({"market_id": market_id} if market_id is not None else {}),
             )
         except DatabaseAccessorClientError as exc:
             logger.error("Error fetching latest M1 candle for symbol %s: %s", symbol, exc)

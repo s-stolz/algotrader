@@ -161,6 +161,10 @@ export class ChartSession {
     const indicatorCleanup =
       previousKey || nextKey ? this.startIndicatorCleanup() : Promise.resolve();
 
+    if (revision === this.revision && !nextKey && previousKey) {
+      this.adapter.preparePreview?.();
+      this.adapter.resetIndicatorHistory?.();
+    }
     if (revision !== this.revision || !nextKey) {
       await indicatorCleanup;
       return;

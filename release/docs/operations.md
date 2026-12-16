@@ -32,11 +32,13 @@ A v0.0.2 or newer launcher uses the currently installed version, even if the
 launcher's folder name contains an older version number.
 
 `stop` preserves volumes. Services resume when Docker restarts unless explicitly
-stopped. `reconnect` can change access permissions or application credentials, but
-must authorize the same account and environment. Create a separate installation
-to use another account. If reconnect fails, the broker stays stopped; rerun
-`reconnect` to finish before using `start`. The private `broker.env` intermediate
-file is retained if token replacement could not be confirmed.
+stopped. Use `add-account` to enroll another account or `reconnect` to change
+access for the same account and environment. Both can briefly interrupt feeds.
+
+If reauthorization fails, retry `reconnect` for the paused account. Other accounts
+remain available. On a single-account installation, finish `reconnect` before
+using `start`. The private `broker.env` file is retained if token replacement
+could not be confirmed.
 
 The launcher runs a temporary installer container with access to the local Docker
 socket so it can manage this installation. Application containers have no socket

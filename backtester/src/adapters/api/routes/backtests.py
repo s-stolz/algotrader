@@ -20,17 +20,14 @@ from app.config import BacktesterConfig
 from app.execution_log import ExecutionLogService
 from db_accessor_client import DatabaseAccessorClient, DatabaseAccessorClientError
 from domain.enums import BacktestEngine, BacktestRunStatus
-from domain.types import BacktestRunQuery
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
+from run_domain.types import BacktestRunQuery
 from strategies.registry import (
     InvalidParameterCombinationError,
     InvalidStrategyParameterError,
     StrategyVersionUnavailableError,
-    reload_private_strategies,
-    strategy_catalog,
 )
-from strategies.source_archive import archive_path
 
 from adapters.api.execution_log import ExecutionLogPageSchema, get_execution_log_service
 from adapters.api.schemas import (
@@ -48,6 +45,8 @@ from adapters.persistence import (
     DatabaseAccessorQueueStateReader,
     _run_record_from_response,
 )
+from adapters.source_archive import archive_path
+from adapters.strategy_catalog import reload_private_strategies, strategy_catalog
 
 router = APIRouter(prefix="/backtests", tags=["backtests"])
 

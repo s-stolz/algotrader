@@ -10,13 +10,13 @@ from domain.orders import (
     OrderProtection,
     target_signal_applies,
 )
-from domain.progress import report_progress
-from domain.types import BacktestResult
-from execution.orders import OrderExecutionConfig, OrderExecutionState, execute_minute
-from execution.portfolio import build_equity_curve
-from execution.target_arrays import TargetExecutionArrays
-from execution.trades import build_trades_from_fills
 from reporting.metrics import compute_metrics
+from run_domain.progress import report_progress
+from run_domain.types import BacktestResult
+from run_execution.orders import OrderExecutionConfig, OrderExecutionState, execute_minute
+from run_execution.portfolio import build_equity_curve
+from run_execution.target_arrays import TargetExecutionArrays
+from run_execution.trades import build_trades_from_fills
 
 
 def run_sized_targets(request, strategy, arrays: TargetExecutionArrays):  # noqa: C901

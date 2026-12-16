@@ -5,7 +5,14 @@
       round
       @click="modalStore.openModal('symbolSearch')"
     >
-      {{ currentSymbol }}
+      {{ currentSymbol || 'Select market' }}
+      <span
+        v-if="currentMarketStore.source_type === 'broker' && markets.viewed"
+        class="source-account"
+      >
+        · {{ markets.viewed.account_id }} ·
+        {{ markets.viewed.environment === 'live' ? 'Live' : 'Demo' }}</span
+      >
     </n-button>
 
     <TimeframeDropdown />
@@ -16,6 +23,11 @@
       >Indicator</n-button
     >
 
+    <n-button
+      round
+      @click="modalStore.openModal('createBot')"
+      >Create Bot</n-button
+    >
     <div
       class="chart-interaction-controls"
       role="group"
@@ -89,6 +101,7 @@ import TimeframeDropdown from '@/components/TopBar/TimeframeDropdown.vue';
 import TopBarModals from '@/components/TopBar/Modals/TopBarModals.vue';
 import HandRightOutline from '@vicons/ionicons5/es/HandRightOutline';
 import ResizeOutline from '@vicons/ionicons5/es/ResizeOutline';
+import { useMarketsStore } from '@/stores/marketsStore';
 import { useCurrentMarketStore } from '@/stores/currentMarketStore';
 import { useModalStore } from '@/stores/modalStore';
 
@@ -109,6 +122,7 @@ const emit = defineEmits<{
   'update:chart-interaction-mode': [mode: ChartInteractionMode];
 }>();
 
+const markets = useMarketsStore();
 const currentMarketStore = useCurrentMarketStore();
 const modalStore = useModalStore();
 const currentSymbol = computed(() => currentMarketStore.symbol);
@@ -132,6 +146,9 @@ function selectChartInteractionMode(mode: ChartInteractionMode): void {
 </script>
 
 <style scoped>
+.source-account {
+  margin-left: 4px;
+}
 #wrapper-select {
   flex-shrink: 0;
   margin-bottom: var(--design-space-xl);

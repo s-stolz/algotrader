@@ -64,12 +64,13 @@ export async function uploadCandleBatch(
 
 export async function deleteCandles(
   symbol: string,
-  options: Pick<CandleFetchOptions, 'exchange'> = {},
+  options: { exchange: string; marketId: number },
 ): Promise<DeleteResponse> {
   const payload = await parseJsonResponse(
     await fetch(
       withQuery(`${CANDLES_BASE_URL}/${encodeURIComponent(symbol)}`, {
         exchange: options.exchange,
+        market_id: options.marketId,
       }),
       {
         method: 'DELETE',

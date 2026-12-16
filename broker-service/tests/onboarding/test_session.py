@@ -1,15 +1,23 @@
 from __future__ import annotations
 
+import secrets
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 from app.domain.models import Account
+from app.infrastructure.ctrader_client import CtraderClient
 from app.infrastructure.ctrader_oauth_client import RefreshResult
 from app.infrastructure.token_repository import CtraderTokenState
-from app.onboarding.session import persist_connection, select_account
+from app.onboarding.session import (
+    authorized_credentials,
+    discover_accounts,
+    persist_connection,
+    select_account,
+)
 from app.settings import CtraderCredentials
+from ctrader_open_api.messages import OpenApiMessages_pb2 as messages
 
 
 class OnboardingSessionTests(unittest.IsolatedAsyncioTestCase):
@@ -22,6 +30,43 @@ class OnboardingSessionTests(unittest.IsolatedAsyncioTestCase):
             "client", "secret", "demo", "", "", "https://example.com", 120, 10
         )
         self.token = RefreshResult("access", "refresh", 120, 100)
+
+    async def test_mixed_grant_preserves_available_accounts_and_pins_reconnect(self):
+        attempted = []
+
+        async def broker(client, request):
+            if isinstance(request, messages.ProtoOAGetAccountListByAccessTokenReq):
+                response = messages.ProtoOAGetAccountListByAccessTokenRes(permissionScope=1)
+                for account_id in (12, 42):
+                    response.ctidTraderAccount.add(ctidTraderAccountId=account_id, isLive=False)
+                return response
+            account_id = request.ctidTraderAccountId
+            if isinstance(request, messages.ProtoOAAccountAuthReq):
+                attempted.append(account_id)
+                if account_id == 12:
+                    raise RuntimeError("Account unavailable")
+                return messages.ProtoOAAccountAuthRes(ctidTraderAccountId=account_id)
+            response = messages.ProtoOATraderRes(ctidTraderAccountId=account_id)
+            response.trader.ctidTraderAccountId = account_id
+            response.trader.brokerName = "Broker"
+            return response
+
+        credentials = authorized_credentials(
+            self.credentials, RefreshResult(secrets.token_hex(), secrets.token_hex(), 120, 100)
+        )
+        with (
+            patch.object(CtraderClient, "connect", AsyncMock()),
+            patch.object(CtraderClient, "disconnect", AsyncMock()),
+            patch.object(CtraderClient, "_send_request", broker),
+        ):
+            enrolled = await discover_accounts(credentials)
+            self.assertEqual([account.account_id for account in enrolled], [42])
+            attempted.clear()
+            matched = await discover_accounts(credentials, expected_account_id="42")
+            self.assertEqual(matched, enrolled)
+            self.assertEqual(attempted, [42])
+            with self.assertRaisesRegex(RuntimeError, "verification failed"):
+                await discover_accounts(credentials, expected_account_id="12")
 
     def test_single_account_accepts_enter_as_confirmation(self) -> None:
         account = Account(account_id=12, broker_name="Broker", trader_login=99)

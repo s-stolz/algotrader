@@ -4,7 +4,8 @@ from dataclasses import replace
 import pandas as pd
 from app.backtest_runner import run_backtest_with_market_data
 from domain.enums import BacktestEngine
-from domain.types import BacktestRequest, ExecutionConfig, StrategyConfig
+from domain.types import StrategyConfig
+from run_domain.types import BacktestRequest, ExecutionConfig
 from strategies.examples.sma_crossover import build_sma_crossover_strategy
 
 

@@ -1,3 +1,4 @@
+import { useCurrentMarketStore } from '@/stores/currentMarketStore';
 import type { IndicatorQuery } from '@/types/contracts';
 import type { WebSocketSendPayload } from '@/utils/websocketService';
 import type { IndicatorLiveSubscription, IndicatorStoreQuery } from './types';
@@ -14,6 +15,13 @@ export function toClientQuery(
     timeframe: query.timeframe,
   };
 
+  const current = useCurrentMarketStore();
+  if (
+    current.symbol_id &&
+    current.symbol === query.symbol &&
+    (!query.exchange || current.exchange === query.exchange)
+  )
+    clientQuery.market_id = current.symbol_id;
   if (query.exchange !== undefined) {
     clientQuery.exchange = query.exchange;
   }

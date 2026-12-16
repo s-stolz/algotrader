@@ -74,11 +74,16 @@ def _prompt_account(
             announce(f"Enter a number from 1 to {len(candidates)}, or q to cancel.")
 
 
-async def discover_accounts(credentials: CtraderCredentials) -> list[Account]:
+async def discover_accounts(
+    credentials: CtraderCredentials, *, expected_account_id: str | None = None
+) -> list[Account]:
     client = CtraderClient(credentials)
     try:
         await asyncio.wait_for(client.connect(), timeout=45)
-        return await asyncio.wait_for(client.list_accounts(), timeout=45)
+        selected = int(expected_account_id) if expected_account_id is not None else None
+        # Each broker request has its own timeout. A slow sibling must not consume
+        # the verification budget of every other account in the grant.
+        return await client.list_accounts(selected)
     except Exception:
         raise RuntimeError(
             "Broker account verification failed; "

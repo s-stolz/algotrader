@@ -50,7 +50,6 @@ markets = Table(
         "AND live_start_ms IS NOT NULL AND live_start_ms >= 0 AND live_start_ms % 60000 = 0)",
         name="markets_source_check",
     ),
-    UniqueConstraint("symbol", "exchange", name="markets_symbol_exchange_key"),
     CheckConstraint(
         "contract_multiplier > 0 AND minimum_quantity > 0 AND quantity_step > 0 AND min_move > 0",
         name="markets_positive_specification",
@@ -61,6 +60,8 @@ Index(
     "markets_normalized_identity_key",
     func.upper(func.trim(markets.c.symbol)),
     func.upper(func.trim(markets.c.exchange)),
+    func.coalesce(markets.c.broker_environment, ""),
+    func.coalesce(markets.c.broker_account_id, ""),
     unique=True,
 )
 candles = Table(

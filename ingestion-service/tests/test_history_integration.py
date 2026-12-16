@@ -132,7 +132,7 @@ class HistoricalIngestionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_boundary_overlap_completed_download_and_uncertain_persistence_replay(self):
         service = self.service
-        watermarks = {self.symbol_id: service._get_frozen_watermark(self.symbol, "VIBE9")}
+        watermarks = {self.symbol_id: service._get_frozen_watermark(service.runtime_states[0])}
         self.assertEqual(watermarks, {self.symbol_id: BOUNDARY})
         await service.write_candles_callback(self.symbol_id, [compact(RESUMED, 1)])
         service.db_client._client.client.close()
@@ -166,7 +166,9 @@ class HistoricalIngestionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_incomplete_download_propagates_without_persisting_partial_history(self):
         self.complete = False
-        watermarks = {self.symbol_id: self.service._get_frozen_watermark(self.symbol, "VIBE9")}
+        watermarks = {
+            self.symbol_id: self.service._get_frozen_watermark(self.service.runtime_states[0])
+        }
         with patch.object(IngestionService, "_utc_now_ms", return_value=NOW):
             with self.assertRaises(RuntimeError):
                 await self.service._backfill_symbol(

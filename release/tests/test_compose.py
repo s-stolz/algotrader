@@ -29,6 +29,7 @@ class ReleaseComposeTests(unittest.TestCase):
             "database-accessor-api",
             "backtester-api",
             "indicator-api",
+            "live-trading-service",
             "broker-service",
             "ingestion-service",
             "realtime-service",
@@ -39,6 +40,28 @@ class ReleaseComposeTests(unittest.TestCase):
             "REALTIME_SERVICE_HEALTH_PORT:-8081",
             str(compose["services"]["realtime-service"]["healthcheck"]),
         )
+
+    def test_broker_proxy_allows_only_exact_connection_paths(self):
+        nginx = (ROOT / "release/nginx.conf").read_text()
+        broker_route = next(
+            line.split()[2] for line in nginx.splitlines() if "location ~ ^/api/broker/" in line
+        )
+        for path in ("connection", "connections"):
+            self.assertRegex(f"/api/broker/{path}", broker_route)
+        for path in ("connections/", "connections/123", "connectionss", "accounts/actions"):
+            self.assertNotRegex(f"/api/broker/{path}", broker_route)
+
+    def test_only_reload_can_change_the_shared_strategy_archive(self):
+        services = yaml.safe_load((ROOT / "release/compose.yaml").read_text())["services"]
+        writer = services["backtester-api"]
+        archive = writer["environment"]["STRATEGY_ARCHIVE_DIR"]
+        mount = next(v for v in writer["volumes"] if v["target"] == archive)
+        self.assertFalse(mount["read_only"])
+        for name in ("backtester-worker", "live-trading-service"):
+            reader = services[name]
+            self.assertEqual(reader["environment"]["STRATEGY_ARCHIVE_DIR"], archive)
+            self.assertNotIn("STRATEGY_PRIVATE_DIR", reader["environment"])
+            self.assertEqual(reader["volumes"], [{**mount, "read_only": True}])
 
     def test_persistent_state_is_independent_of_release_files(self):
         compose = yaml.safe_load((ROOT / "release/compose.yaml").read_text())

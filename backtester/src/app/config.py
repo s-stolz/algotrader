@@ -5,7 +5,7 @@ import os
 from dataclasses import dataclass
 
 from domain.enums import DataGranularity
-from domain.types import ExecutionConfig
+from run_domain.types import ExecutionConfig
 
 
 @dataclass(frozen=True)

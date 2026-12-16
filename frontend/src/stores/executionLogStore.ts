@@ -17,7 +17,7 @@ export interface ExecutionLogSelection {
 export const useExecutionLogStore = defineStore('executionLog', () => {
   const selectedRun = shallowRef<ExecutionLogSelection | null>(null);
   const isOpen = ref(false);
-  const splitSize = ref(0.48);
+  const splitSize = ref(0.65);
   const page = ref(1);
   const includeUnexecuted = ref(false);
   const items = shallowRef<ExecutionLogItem[]>([]);
@@ -61,7 +61,15 @@ export const useExecutionLogStore = defineStore('executionLog', () => {
   }
   function selectRun(run: BacktestRun, open = true): void {
     isOpen.value = open;
-    if (selectedRun.value?.run_id === run.run_id) {
+    const sameRun = selectedRun.value?.run_id === run.run_id;
+    selectedRun.value = {
+      run_id: run.run_id,
+      backtest_id: run.backtest_id,
+      run_ordinal: run.run_ordinal,
+      symbols: [...run.request.symbols],
+      currency: run.request.instrument?.settlement_currency ?? null,
+    };
+    if (sameRun) {
       if (error.value) void load();
       return;
     }
@@ -71,13 +79,6 @@ export const useExecutionLogStore = defineStore('executionLog', () => {
     error.value = null;
     items.value = [];
     hasLoaded = false;
-    selectedRun.value = {
-      run_id: run.run_id,
-      backtest_id: run.backtest_id,
-      run_ordinal: run.run_ordinal,
-      symbols: [...run.request.symbols],
-      currency: run.request.instrument?.settlement_currency ?? null,
-    };
     page.value = 1;
     total.value = 0;
     includeUnexecuted.value = false;

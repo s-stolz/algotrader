@@ -15,7 +15,8 @@ from domain.enums import (
     OrderSide,
     TradeDirection,
 )
-from domain.types import (
+from fastapi.testclient import TestClient
+from run_domain.types import (
     BacktestFillRecord,
     BacktestRequest,
     BacktestRequestSnapshot,
@@ -24,7 +25,6 @@ from domain.types import (
     BacktestRunRecord,
     BacktestTradeRecord,
 )
-from fastapi.testclient import TestClient
 
 
 class _FakeRunRepository:
@@ -630,7 +630,7 @@ def _seed_run(service: BacktestRunService, request: BacktestRequest):
 
     from app.backtest_runs import _validate_submission
     from domain.enums import BacktestRunStatus
-    from domain.types import BacktestRequestSnapshot, BacktestRunRecord
+    from run_domain.types import BacktestRequestSnapshot, BacktestRunRecord
 
     run = BacktestRunRecord(
         run_id="run-1",

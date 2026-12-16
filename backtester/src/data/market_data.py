@@ -9,19 +9,19 @@ from adapters.db_accessor import (
     DatabaseAccessorHistoricalDataAdapter,
     HistoricalBarDataAdapter,
 )
-from domain.progress import report_progress
-from domain.types import BacktestRequest
 from indicator_engine import get_registry
+from run_domain.progress import report_progress
+from run_domain.types import BacktestRequest
 from strategies.base import StrategyDefinition
-
-from data.indicator_inputs import needs_source_inputs
-from data.indicators import build_feature_frame
-from data.normalization import normalize_bar_data
-from data.warmup import (
+from strategy_engine.indicator_inputs import needs_source_inputs
+from strategy_engine.indicators import build_feature_frame
+from strategy_engine.warmup import (
     compute_fetch_start_ms,
     compute_required_warmup_bars,
     trim_bars_for_execution,
 )
+
+from data.normalization import normalize_bar_data
 
 
 def load_market_data(

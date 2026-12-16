@@ -270,9 +270,9 @@ class DatabaseAccessorClient(_BaseClient):
         return candles.iloc[0].to_dict()
 
     def get_latest_m1_candle(
-        self, symbol: str, exchange: str | None = None
+        self, symbol: str, exchange: str | None = None, market_id: int | None = None
     ) -> dict[str, Any] | None:
-        params = _build_params(exchange=exchange)
+        params = _build_params(exchange=exchange, market_id=market_id)
         try:
             return self._request("GET", f"/candles/{symbol}/latest", params=params)
         except DatabaseAccessorClientError as exc:
@@ -721,9 +721,9 @@ class AsyncDatabaseAccessorClient(_BaseClient):
         return candles.iloc[0].to_dict()
 
     async def get_latest_m1_candle(
-        self, symbol: str, exchange: str | None = None
+        self, symbol: str, exchange: str | None = None, market_id: int | None = None
     ) -> dict[str, Any] | None:
-        params = _build_params(exchange=exchange)
+        params = _build_params(exchange=exchange, market_id=market_id)
         try:
             return await self._request("GET", f"/candles/{symbol}/latest", params=params)
         except DatabaseAccessorClientError as exc:

@@ -11,14 +11,11 @@ from typing import Sequence
 
 from domain.enums import AllowedDirections, ExitReason, GapPolicy, OrderSide
 from domain.orders import (
-    CandleQuotes,
     EntryOrder,
     IntrabarExecutionPolicy,
     OrderAction,
     OrderCommand,
     OrderProtection,
-    average_entry_after_fill,
-    executable_fill_price,
 )
 from domain.risk import (
     CommissionPolicy,
@@ -28,7 +25,8 @@ from domain.risk import (
     size_entry,
 )
 from domain.schedule import DAY_MS, DailyTradingSchedule
-from domain.types import Fill
+from run_domain.pricing import CandleQuotes, average_entry_after_fill, executable_fill_price
+from run_domain.types import Fill
 
 
 @dataclass(frozen=True)
@@ -579,35 +577,19 @@ def _at_price(  # noqa: C901
                 )
             state.record(timestamp, key, rejection)
             continue
-        fill = _fill(
-            state,
-            symbol,
-            timestamp,
-            order.side,
-            quantity,
-            fill_price,
-            config,
-            order_id=key,
-        )
-        if increasing:
-            state.entries_today += 1
-            if order.strategy_exit_at_ms is not None and (
-                config.take_profit is None or config.take_profit.mode == "strategy"
-            ):
-                state.strategy_exit_at_ms = order.strategy_exit_at_ms
+        fill_risk: dict[str, float | None] = {}
         if config.instrument is not None and increasing:
-            fill_price = fill.price
             risk_at_fill = (
                 (
                     direction
                     * (fill_price - stop)
-                    * min(quantity, abs(state.position))
+                    * min(quantity, abs(new_position))
                     * config.instrument.contract_multiplier
                 )
                 if stop is not None
                 else None
             )
-            state.events[-1].update(
+            fill_risk.update(
                 stop_price=stop,
                 risk_at_fill=risk_at_fill,
                 risk_difference=(
@@ -616,6 +598,23 @@ def _at_price(  # noqa: C901
                     else None
                 ),
             )
+        _fill(
+            state,
+            symbol,
+            timestamp,
+            order.side,
+            quantity,
+            fill_price,
+            config,
+            order_id=key,
+            fill_risk=fill_risk,
+        )
+        if increasing:
+            state.entries_today += 1
+            if order.strategy_exit_at_ms is not None and (
+                config.take_profit is None or config.take_profit.mode == "strategy"
+            ):
+                state.strategy_exit_at_ms = order.strategy_exit_at_ms
         if order.oco_group is not None:
             for sibling, pending in list(state.active.items()):
                 if pending.oco_group == order.oco_group:
@@ -719,7 +718,8 @@ def _fill(
     reason: ExitReason | None = None,
     take_profit_override: float | None = None,
     order_id: str | None = None,
-) -> Fill:
+    fill_risk: dict[str, float | None] | None = None,
+) -> None:
     direction = 1 if side == OrderSide.BUY else -1
     if price <= 0:
         raise ValueError("Execution costs produced a nonpositive fill price")
@@ -752,6 +752,13 @@ def _fill(
     if order_id is not None:
         state.record(timestamp, order_id, "filled")
         state.events[-1].update(fill_price=fill.price, quantity=fill.quantity)
+        if fill_risk:
+            state.events[-1].update(fill_risk)
+    if before and before * state.position <= 0:
+        for key, pending in list(state.active.items()):
+            if pending.reduce_only:
+                del state.active[key]
+                state.record(timestamp, key, "reduce_only_cancelled")
     if before * state.position <= 0:
         state.strategy_exit_at_ms = None
         state.stop_price = None
@@ -763,7 +770,6 @@ def _fill(
     else:
         state.entry_timestamp_ms = None
         state.average_entry = 0.0
-    return fill
 
 
 def _deplete(

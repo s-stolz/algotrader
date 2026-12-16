@@ -4,9 +4,10 @@ from dataclasses import replace
 import pandas as pd
 from app.backtest_runner import run_backtest
 from domain.enums import BacktestEngine
-from domain.progress import observe_progress
 from domain.risk import InstrumentSpec, ProtectionSetting, SizingPolicy
-from domain.types import BacktestRequest, ExecutionConfig, StrategyConfig
+from domain.types import StrategyConfig
+from run_domain.progress import observe_progress
+from run_domain.types import BacktestRequest, ExecutionConfig
 
 
 class SizedTargetTests(unittest.TestCase):

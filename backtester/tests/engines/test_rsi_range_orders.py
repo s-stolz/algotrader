@@ -6,15 +6,16 @@ from datetime import datetime, timezone
 from typing import Any
 
 import pandas as pd
-from data.order_bars import resolve_order_expiry
 from domain.enums import BacktestEngine, OrderSide
 from domain.orders import LimitOrder, OrderAction, OrderCommand, OrderProtection
-from domain.progress import observe_progress
-from domain.types import BacktestRequest, ExecutionConfig, StrategyConfig
+from domain.types import StrategyConfig
 from engines.order_event_driven import run_order_event_driven
 from engines.order_events import EventOrderConfig, EventOrderState, execute_order_event
 from engines.order_vectorized import run_order_vectorized
-from execution.orders import OrderExecutionConfig, OrderExecutionState, execute_minute
+from run_domain.progress import observe_progress
+from run_domain.types import BacktestRequest, ExecutionConfig
+from run_execution.orders import OrderExecutionConfig, OrderExecutionState, execute_minute
+from strategy_engine.order_bars import resolve_order_expiry
 from tests.strategies.range_limit_fixture import build_rsi_range_limit
 
 

@@ -22,6 +22,8 @@ vi.mock('@/utils/websocketService', () => ({
   },
 }));
 
+const chartSource = { market_id: 1, symbol: 'EURUSD', exchange: 'FX' };
+
 const indicatorInfo: IndicatorInfo = {
   id: 1,
   indicator_id: 'sma',
@@ -92,9 +94,8 @@ describe('indicators store', () => {
       expect(requestIndicatorClient).toHaveBeenCalledWith(
         1,
         {
-          symbol: 'EURUSD',
+          ...chartSource,
           timeframe: 'M5',
-          exchange: 'FX',
           endMs: null,
           limit: 500,
         },
@@ -185,9 +186,8 @@ describe('indicators store', () => {
         1,
         1,
         {
-          symbol: 'EURUSD',
+          ...chartSource,
           timeframe: 'M1',
-          exchange: 'FX',
           endMs: 5_000,
           limit: 2,
         },
@@ -197,9 +197,8 @@ describe('indicators store', () => {
         2,
         1,
         {
-          symbol: 'EURUSD',
+          ...chartSource,
           timeframe: 'M1',
-          exchange: 'FX',
           endMs: 3_000,
           limit: 2,
         },
@@ -390,9 +389,8 @@ describe('indicators store', () => {
       expect(requestIndicatorClient).toHaveBeenCalledWith(
         1,
         {
-          symbol: 'EURUSD',
+          ...chartSource,
           timeframe: 'M1',
-          exchange: 'FX',
           endMs: 3_000,
           limit: 3,
         },

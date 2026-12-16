@@ -4,7 +4,8 @@ import numpy as np
 import pandas as pd
 from data.market_data import load_market_data, load_raw_market_data
 from data.normalization import normalize_bar_data
-from domain.types import BacktestRequest, ExecutionConfig, StrategyConfig
+from domain.types import StrategyConfig
+from run_domain.types import BacktestRequest, ExecutionConfig
 from strategies.examples.sma_crossover import build_sma_crossover_strategy
 
 

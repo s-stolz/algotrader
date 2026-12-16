@@ -73,6 +73,7 @@ class CurrentCandleCacheTests(unittest.TestCase):
         with patch("app.services.candle_cache.time.time", return_value=125.0) as clock:
             cache.put_current(
                 **market,
+                market_id=None,
                 candles=frame(120_000),
                 end_ms=None,
                 read_started_at=125.0,

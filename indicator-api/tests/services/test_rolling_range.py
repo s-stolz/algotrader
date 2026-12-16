@@ -50,7 +50,7 @@ class RollingRangeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows[-1]["highest_high"], 9)
         self.assertEqual(rows[-1]["lowest_low"], 1)
         cache = CandleCache()
-        cache.put(exchange="BROKER", symbol="TEST", timeframe="M1", candles=candles)
+        cache.put(market_id=1, exchange="BROKER", symbol="TEST", timeframe="M1", candles=candles)
         queue = asyncio.Queue()
 
         async def read(*args, **kwargs):

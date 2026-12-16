@@ -6,7 +6,7 @@ from typing import Dict, Literal, Sequence
 
 import numpy as np
 from domain.enums import TradeDirection
-from domain.types import PortfolioSnapshot, Trade
+from run_domain.types import PortfolioSnapshot, Trade
 
 
 def compute_metrics(

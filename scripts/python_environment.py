@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SERVICES = (
     "broker-service",
     "indicator-api",
+    "live-trading-service",
     "database-accessor-api",
     "ingestion-service",
     "realtime-service",

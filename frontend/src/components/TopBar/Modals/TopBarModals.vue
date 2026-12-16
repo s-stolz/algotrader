@@ -38,6 +38,7 @@ import { h, ref, watch } from 'vue';
 import { useCurrentMarketStore } from '@/stores/currentMarketStore';
 import { lazyComponent } from '@/components/Common/lazyComponent';
 import BaseModal from '@/components/Common/BaseModal.vue';
+import { useMarketsStore } from '@/stores/marketsStore';
 import { useModalStore } from '@/stores/modalStore';
 import type { Market } from '@/types/contracts';
 
@@ -95,6 +96,7 @@ defineOptions({
 });
 
 const modalStore = useModalStore();
+const markets = useMarketsStore();
 const marketToDownload = ref<Market | null>(null);
 const offerDownload = ref(false);
 const hasOpenedSymbolSearch = ref(false);
@@ -118,7 +120,11 @@ function onDownloadHistory(market: Market): void {
 }
 
 function onMarketCreated(market: Market): void {
-  if (market.source_type !== 'broker') return;
+  if (
+    market.source_type !== 'broker' ||
+    !markets.visible.some((item) => item.symbol_id === market.symbol_id)
+  )
+    return;
   onDownloadHistory(market);
   offerDownload.value = true;
 }

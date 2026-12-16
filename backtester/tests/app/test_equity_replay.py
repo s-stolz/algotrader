@@ -10,13 +10,13 @@ from app.backtest_runs import (
 )
 from app.equity_replay import ReplayUnavailableError, descriptor, replay, sample
 from domain.enums import BacktestRunStatus, OrderSide
-from domain.types import (
+from domain.types import StrategyConfig
+from run_domain.types import (
     BacktestFillRecord,
     BacktestRequest,
     BacktestRequestSnapshot,
     BacktestRunRecord,
     ExecutionConfig,
-    StrategyConfig,
 )
 
 

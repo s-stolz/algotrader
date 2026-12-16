@@ -31,7 +31,9 @@ async def authorize(args: argparse.Namespace) -> None:
     token = await CtraderOAuthClient(credentials).exchange_authorization_code(
         callback.code, REDIRECT_URI
     )
-    accounts = await discover_accounts(authorized_credentials(credentials, token))
+    accounts = await discover_accounts(
+        authorized_credentials(credentials, token), expected_account_id=args.expected_account_id
+    )
     selected = select_account(
         accounts,
         credentials.host_type,

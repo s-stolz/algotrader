@@ -2,8 +2,8 @@ import json
 import unittest
 
 from domain.enums import TradeDirection
-from domain.types import PortfolioSnapshot, Trade
 from reporting.metrics import compute_metrics
+from run_domain.types import PortfolioSnapshot, Trade
 
 
 class TestReportingMetrics(unittest.TestCase):

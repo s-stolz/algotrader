@@ -101,7 +101,7 @@ class Docker:
         stdout: BinaryIO | None = None,
     ) -> str:
         folder = self.locations.release_dir(record["version"])
-        release = Release.read(folder / "release.json")
+        release = Release.read(folder / "release.json", installed=True)
         display_data = self.display_data_directory()
         environment = {
             **os.environ,

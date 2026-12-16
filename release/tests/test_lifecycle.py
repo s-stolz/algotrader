@@ -1,15 +1,19 @@
 """Upgrade admission, backup ordering and failure containment."""
 
 import io
+import json
+import secrets
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from release.installer.configuration import render_configuration
 from release.installer.lifecycle import ADMISSION_SERVICES, APPLICATION_SERVICES, Lifecycle
 from release.installer.model import InstallationError, Locations, Release, write_json
 from release.tests.test_model import manifest
+from scripts import generate_env
 
 
 class LifecycleTests(unittest.TestCase):
@@ -35,6 +39,23 @@ class LifecycleTests(unittest.TestCase):
         self.prepare = patch("release.installer.lifecycle.prepare_release").start()
         self.render = patch("release.installer.lifecycle.render_configuration").start()
         self.addCleanup(patch.stopall)
+
+    def test_add_account_updates_all_market_routes_before_verification(self):
+        with (
+            patch("release.installer.lifecycle.require_callback_port"),
+            patch("release.installer.lifecycle.authorize", return_value="23"),
+            patch.object(self.lifecycle, "check_account"),
+        ):
+            self.lifecycle.add_account()
+        services = self.docker.compose.call_args.args[1]
+        for service in (
+            "broker-service",
+            "database-accessor-api",
+            "ingestion-service",
+            "indicator-api",
+            "realtime-service",
+        ):
+            self.assertIn(service, services)
 
     def test_busy_backtests_do_not_stop_worker_or_take_backup(self):
         self.docker.sql.return_value = "t"
@@ -100,12 +121,74 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.locations.installed()["ui_port"], 8088)
         self.assertEqual(self.locations.installed()["project"], self.record["project"])
 
+    def test_upgrade_from_release_without_live_trading(self):
+        old = manifest()
+        old["images"].pop("live-trading-service")
+        write_json(self.locations.release_dir("v1.0.0") / "release.json", old)
+        with (
+            patch.object(self.lifecycle, "backup", return_value=self.locations.state / "backup"),
+            patch.object(self.lifecycle, "check_ready"),
+        ):
+            self.lifecycle.upgrade(self.target)
+        for call in self.docker.compose.call_args_list:
+            record, args = call.args
+            if record["version"] == "v1.0.0":
+                self.assertNotIn("live-trading-service", args)
+        self.assertEqual(self.locations.installed()["version"], self.target.version)
+
     def test_downgrade_is_rejected_before_docker_mutation(self):
         old = manifest("v0.9.0")
         with self.assertRaisesRegex(InstallationError, "newer"):
             self.lifecycle.upgrade(Release(old["version"], old["images"], 18))
         self.docker.pull.assert_not_called()
         self.docker.compose.assert_not_called()
+
+    def test_failed_and_cancelled_reconnect_keep_original_account_online(self):
+        self.record.update(account_id="12", environment="demo")
+        write_json(self.locations.record, self.record)
+        self.locations.config.mkdir()
+        topology = self.locations.release_dir("v1.0.0") / "topology.yaml"
+        topology.write_bytes(generate_env.TOPOLOGY_PATH.read_bytes())
+        values = {key: secrets.token_hex() for key in generate_env.REQUIRED_SECRETS}
+        values.update(
+            ACCOUNT_ID="12",
+            CTRADER_HOST_TYPE="demo",
+            CTRADER_ADDITIONAL_ACCOUNTS=json.dumps({"23": {"CTRADER_HOST_TYPE": "demo"}}),
+        )
+        source = self.locations.config / ".env.secrets.local"
+        source.write_text(generate_env.format_env(values))
+        self.render.side_effect = render_configuration
+        online = {"12", "23"}
+
+        def compose(record, args, **kwargs):
+            if args[0] == "stop" and "broker-service" in args:
+                online.clear()
+            if args[0] == "up" and ("broker-service" in args or "360" in args):
+                broker = generate_env.read_env(self.locations.config / ".env.secrets.broker")
+                online.update({"12", "23"})
+                online.difference_update(broker.get("BROKER_PENDING_RECONNECTS", "").split(","))
+            if args[0] == "exec":
+                self.assertIn("12", online)
+                return json.dumps({"account_id": "12", "environment": "demo"})
+
+        self.docker.compose.side_effect = compose
+        with (
+            patch("release.installer.lifecycle.choose", return_value="23"),
+            patch("release.installer.lifecycle.authorize") as authorize,
+        ):
+            for error in (KeyboardInterrupt(), InstallationError("Redis unavailable")):
+                authorize.side_effect = error
+                with self.assertRaises(type(error)):
+                    self.lifecycle.reconnect()
+                self.assertEqual(online, {"12"})
+                self.lifecycle.check_ready(self.lifecycle.current())
+                self.lifecycle.start()
+                self.assertEqual(online, {"12"})
+            authorize.side_effect = None
+            with patch.object(self.lifecycle, "check_account") as check:
+                self.lifecycle.reconnect()
+                check.assert_called_once_with("23")
+            self.assertEqual(online, {"12", "23"})
 
     def test_failed_reconnect_never_restarts_broker_or_promotes_configuration(self):
         with patch(

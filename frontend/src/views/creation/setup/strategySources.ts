@@ -4,25 +4,43 @@ import type {
   SetupSource,
   StrategyCatalogEntry,
 } from '@/types/backtest/requests';
+type Protection<Amount> = {
+  mode: ProtectionSetting['mode'];
+  value: Amount | null;
+};
+export type RiskSettings<Amount extends number | string = number | string> = {
+  sizing?: {
+    mode: NonNullable<BacktestExecutionPayload['sizing']>['mode'];
+    value: Amount | null;
+    leverage: Amount;
+  };
+  stop_loss?: Protection<Amount>;
+  take_profit?: Protection<Amount>;
+};
+export function unitAmount(leverage: number | string) {
+  return typeof leverage === 'string' ? '1' : 1;
+}
+export type StrategySources = Pick<StrategyCatalogEntry, 'provides'>;
+
 export function supportsStrategySource(
-  strategy: StrategyCatalogEntry | undefined,
+  strategy: StrategySources | undefined,
   source: SetupSource,
 ) {
   return strategy?.provides?.includes(source) ?? true;
 }
 
 export function usesStrategySource(
-  execution: BacktestExecutionPayload,
+  execution: RiskSettings,
   source: SetupSource,
 ) {
   return (execution[source]?.mode ?? 'strategy') === 'strategy';
 }
 
-export function effectiveProtection(
-  execution: BacktestExecutionPayload,
+export function effectiveProtection<Amount extends number | string>(
+  execution: RiskSettings<Amount>,
   source: 'stop_loss' | 'take_profit',
-  strategy: StrategyCatalogEntry | undefined,
-): ProtectionSetting | undefined {
+  strategy: StrategySources | undefined,
+): Protection<Amount> | undefined {
   if (
     usesStrategySource(execution, source) &&
     !supportsStrategySource(strategy, source)
@@ -32,8 +50,8 @@ export function effectiveProtection(
 }
 
 export function reconcileStrategySizing(
-  execution: BacktestExecutionPayload,
-  strategy: StrategyCatalogEntry,
+  execution: RiskSettings,
+  strategy: StrategySources,
 ) {
   if (
     usesStrategySource(execution, 'sizing') &&
@@ -41,7 +59,7 @@ export function reconcileStrategySizing(
   ) {
     execution.sizing = {
       mode: 'units',
-      value: 1,
+      value: unitAmount(execution.sizing?.leverage ?? 1),
       leverage: execution.sizing?.leverage ?? 1,
     };
   }

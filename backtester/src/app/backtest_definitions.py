@@ -9,16 +9,17 @@ from decimal import Decimal, InvalidOperation
 from itertools import product
 from typing import Any, Callable, Iterable, Mapping, TypeVar, cast
 
+from adapters.strategy_catalog import strategy_catalog
 from db_accessor_client import normalize_timeframe_code
 from domain.enums import AllowedDirections
 from domain.risk import InstrumentSpec, SizingPolicy
 from domain.schedule import DailyTradingSchedule
-from domain.types import BacktestRequest, BacktestRequestSnapshot, StrategyConfig
+from domain.types import StrategyConfig
+from run_domain.types import BacktestRequest, BacktestRequestSnapshot
 from strategies.registry import (
     InvalidParameterCombinationError,
     InvalidStrategyParameterError,
     StrategyVersionUnavailableError,
-    strategy_catalog,
     validate_parameter_value,
 )
 

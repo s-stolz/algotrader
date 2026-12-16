@@ -38,9 +38,13 @@ async def source_error(request: Request, exc: Exception) -> JSONResponse:
 def register_chart_coverage(app: FastAPI, service: IngestionService) -> None:
     @app.get("/chart-coverage/{market_id}")
     async def chart_coverage(market_id: int, start_ms: int, end_ms: int):
-        recovering = await recovery_overlaps(
-            market_id, service.config.broker_account_id, start_ms, end_ms
-        )
+        account = service.config.broker_account_id
+        if service.config.additional_routes:
+            if service.history is None:
+                raise HTTPException(503, "Ingestion is starting")
+            market = await service.history.store.get_market_by_id(market_id)
+            account, _, _ = service.history.source(market)
+        recovering = await recovery_overlaps(market_id, account, start_ms, end_ms)
         return {"recovering": recovering}
 
 

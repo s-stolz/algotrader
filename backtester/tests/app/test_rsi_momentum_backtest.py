@@ -8,7 +8,8 @@ import pandas as pd
 from app.backtest_runner import run_backtest, run_backtest_with_market_data
 from domain.enums import BacktestEngine
 from domain.risk import InstrumentSpec, ProtectionSetting, SizingPolicy
-from domain.types import BacktestRequest, ExecutionConfig, StrategyConfig
+from domain.types import StrategyConfig
+from run_domain.types import BacktestRequest, ExecutionConfig
 
 
 class RsiMomentumBacktestTests(unittest.TestCase):

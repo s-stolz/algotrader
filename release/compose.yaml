@@ -150,6 +150,27 @@ services:
     stop_grace_period: 60s
     volumes:
     - timescaledb_data:/var/lib/postgresql
+  live-trading-service:
+    environment:
+      STRATEGY_ARCHIVE_DIR: /strategy-archive
+    volumes:
+    - type: bind
+      source: ${STRATEGY_DATA_MOUNT:?Use the release launcher}/strategy-archive
+      target: /strategy-archive
+      read_only: true
+    cpus: ${COMPOSE_LIVE_TRADING_SERVICE_CPUS:?Run make config}
+    mem_reservation: ${COMPOSE_LIVE_TRADING_SERVICE_MEMORY_RESERVATION:?Run make config}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:${LIVE_TRADING_PORT:-8080}/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    image: ${IMAGE_LIVE_TRADING_SERVICE:?Use the release launcher}
+    env_file:
+    - path: /config/.env.shared
+      format: raw
+    stop_grace_period: 60s
   broker-service:
     cpus: ${COMPOSE_BROKER_SERVICE_CPUS:?Run make config}
     mem_reservation: ${COMPOSE_BROKER_SERVICE_MEMORY_RESERVATION:?Run make config}
@@ -246,6 +267,8 @@ services:
       database-accessor-api:
         condition: service_healthy
       backtester-api:
+        condition: service_healthy
+      live-trading-service:
         condition: service_healthy
       indicator-api:
         condition: service_healthy

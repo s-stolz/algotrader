@@ -12,11 +12,7 @@ from uuid import uuid4
 
 from adapters.backtest_events import BacktestControlInbox, BacktestEventPublisher
 from domain.enums import BacktestRunStatus
-from domain.types import (
-    BacktestRequestSnapshot,
-    BacktestResult,
-    BacktestRunRecord,
-)
+from run_domain.types import BacktestRequestSnapshot, BacktestResult, BacktestRunRecord
 
 from app.backtest_child import (
     _DEFAULT_FAILURE_CODE,

@@ -8,19 +8,19 @@ from typing import Mapping
 
 import pandas as pd
 from adapters.db_accessor import DatabaseAccessorHistoricalDataAdapter, HistoricalBarDataAdapter
-from data.indicator_inputs import needs_source_inputs
-from data.indicators import build_feature_frame
+from adapters.strategy_catalog import resolve_strategy
 from data.market_data import load_market_data, load_market_data_bundle, load_raw_market_data
 from data.normalization import normalize_bar_data
-from data.warmup import trim_bars_for_execution
 from domain.enums import BacktestEngine, DataGranularity
-from domain.progress import report_progress
-from domain.types import BacktestRequest, BacktestResult
 from engines.event_driven import run_event_driven_backtest
 from engines.vectorized import run_vectorized_backtest
+from run_domain.progress import report_progress
+from run_domain.types import BacktestRequest, BacktestResult
 from strategies.base import StrategyDefinition
 from strategies.chart import snapshot_chart_indicators
-from strategies.registry import resolve_strategy
+from strategy_engine.indicator_inputs import needs_source_inputs
+from strategy_engine.indicators import build_feature_frame
+from strategy_engine.warmup import trim_bars_for_execution
 
 from app.equity_replay import descriptor, executable_closes
 

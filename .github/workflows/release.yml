@@ -90,6 +90,8 @@ jobs:
             file: database-accessor-api/Dockerfile
           - name: backtester
             file: backtester/Dockerfile
+          - name: live-trading-service
+            file: live-trading-service/Dockerfile
           - name: indicator-api
             file: indicator-api/Dockerfile
           - name: timescaledb
